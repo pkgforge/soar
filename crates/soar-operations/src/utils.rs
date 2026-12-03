@@ -270,6 +270,25 @@ pub async fn mangle_package_symlinks(
             .collect();
         (!entries.is_empty()).then_some(entries)
     });
+    // Wrapper lives in install_dir, keeping removal's ownership check unaffected.
+    let mut env_wrappers: HashMap<String, PathBuf> = HashMap::new();
+    if let Some(files) = files {
+        for f in files.iter().filter(|f| !f.env.is_empty()) {
+            let Some(name) = f.to.strip_prefix("bin/") else {
+                continue;
+            };
+            if !is_safe_component(name) {
+                continue;
+            }
+            let wrapper = install_dir.join(".wrappers").join(name);
+            env_wrappers.insert(name.to_string(), wrapper.clone());
+            for alias in &f.alias {
+                if let Some(alias_name) = alias.strip_prefix("bin/") {
+                    env_wrappers.insert(alias_name.to_string(), wrapper.clone());
+                }
+            }
+        }
+    }
     if let Some(listed) = listed {
         for path in &listed {
             {
@@ -282,7 +301,10 @@ pub async fn mangle_package_symlinks(
                     warn!(entry = name, "skipping file list entry with unsafe name");
                     continue;
                 }
-                let source_path = install_dir.join(path);
+                let source_path = env_wrappers
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| install_dir.join(path));
                 if !source_path.exists() {
                     continue;
                 }
@@ -1192,6 +1214,7 @@ mod tests {
             source: String::new(),
             to: "bin/tool".to_string(),
             alias: Vec::new(),
+            env: Vec::new(),
         }];
         let created = mangle_package_symlinks(
             &install,
@@ -1216,6 +1239,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn env_files_link_to_their_wrapper() {
+        let (_root, install, bin) = setup();
+        let packaged_bin = install.join("bin");
+        fs::create_dir_all(&packaged_bin).unwrap();
+        fs::write(packaged_bin.join("tool"), b"#!/bin/sh\n").unwrap();
+        let wrappers = install.join(".wrappers");
+        fs::create_dir_all(&wrappers).unwrap();
+        fs::write(wrappers.join("tool"), b"#!/bin/sh\n").unwrap();
+
+        let files = vec![PackageFile {
+            source: String::new(),
+            to: "bin/tool".to_string(),
+            alias: vec!["bin/alias".to_string()],
+            env: vec!["A=1".to_string()],
+        }];
+        let created = mangle_package_symlinks(
+            &install,
+            &bin,
+            None,
+            "pkg",
+            "1.0",
+            None,
+            None,
+            None,
+            Some(&files),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(created.len(), 2);
+        assert_eq!(
+            fs::read_link(bin.join("tool")).unwrap(),
+            wrappers.join("tool")
+        );
+        assert_eq!(
+            fs::read_link(bin.join("alias")).unwrap(),
+            wrappers.join("tool")
+        );
+    }
+
+    #[tokio::test]
     async fn an_alias_beside_its_target_still_links() {
         use std::os::unix::fs::symlink;
         let (_root, install, bin) = setup();
@@ -1228,6 +1292,7 @@ mod tests {
             source: String::new(),
             to: "bin/alias".to_string(),
             alias: Vec::new(),
+            env: Vec::new(),
         }];
         let created = mangle_package_symlinks(
             &install,
@@ -1261,6 +1326,7 @@ mod tests {
             source: String::new(),
             to: "bin/../evil".to_string(),
             alias: Vec::new(),
+            env: Vec::new(),
         }];
         let created = mangle_package_symlinks(
             &install,

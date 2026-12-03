@@ -288,8 +288,59 @@ fn place_files(
                 std::os::unix::fs::symlink(&target, &link).ok();
             }
         }
+
+        if !file.env.is_empty() {
+            write_env_wrapper(file, install_dir, staging)?;
+        }
     }
     Ok(placed)
+}
+
+/// Wrapper links keep env out of the user's shell; a bad entry forfeits only that variable.
+fn write_env_wrapper(file: &PackageFile, install_dir: &Path, staging: &Path) -> SoarResult<()> {
+    let Some(name) = file
+        .to
+        .strip_prefix("bin/")
+        .filter(|name| is_safe_component(name))
+    else {
+        warn!(
+            to = file.to,
+            "env only applies to bin/ files with a safe name"
+        );
+        return Ok(());
+    };
+    let install_dir = install_dir.display().to_string();
+    let mut script = String::from("#!/bin/sh\n");
+    let mut exports = 0;
+    let valid_key = |k: &str| {
+        !k.is_empty()
+            && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !k.starts_with(|c: char| c.is_ascii_digit())
+    };
+    for entry in &file.env {
+        let Some((key, value)) = entry.split_once('=').filter(|(k, _)| valid_key(k)) else {
+            warn!(entry, "skipping malformed env entry");
+            continue;
+        };
+        let value = value.replace("{install_dir}", &install_dir);
+        script.push_str(&format!(
+            "export {key}='{}'\n",
+            value.replace('\'', "'\\''")
+        ));
+        exports += 1;
+    }
+    if exports == 0 {
+        return Ok(());
+    }
+    script.push_str(&format!("exec \"{install_dir}/{}\" \"$@\"\n", file.to));
+    let wrapper_dir = staging.join(".wrappers");
+    fs::create_dir_all(&wrapper_dir)
+        .with_context(|| format!("creating {}", wrapper_dir.display()))?;
+    let wrapper = wrapper_dir.join(name);
+    fs::write(&wrapper, script).with_context(|| format!("writing {}", wrapper.display()))?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
+        .with_context(|| format!("making {} executable", wrapper.display()))?;
+    Ok(())
 }
 
 /// The path `target` has when read from the directory holding `link`.
@@ -1780,11 +1831,63 @@ mod tests {
             source: "tool".to_string(),
             to: "bin/tool".to_string(),
             alias: Vec::new(),
+            env: Vec::new(),
         }];
         apply_file_layout(&files, &install, &install.join("tool")).unwrap();
 
         assert!(install.join("bin").join("tool").exists());
         assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
         assert!(!install.join(".soar-layout").exists());
+    }
+
+    #[test]
+    fn env_files_get_a_wrapper_in_the_layout() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+
+        let files = vec![PackageFile {
+            source: "tool".to_string(),
+            to: "bin/tool".to_string(),
+            alias: Vec::new(),
+            env: vec![
+                "TOOL_HOME={install_dir}/share".to_string(),
+                "plain=it's fine".to_string(),
+                "no-equals-sign".to_string(),
+            ],
+        }];
+        apply_file_layout(&files, &install, &install.join("tool")).unwrap();
+
+        let wrapper = install.join(".wrappers").join("tool");
+        assert!(install.join("bin").join("tool").exists());
+        let script = fs::read_to_string(&wrapper).unwrap();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains(&format!("export TOOL_HOME='{}/share'", install.display())));
+        assert!(script.contains("export plain='it'\\''s fine'"));
+        assert!(!script.contains("no-equals-sign"));
+        assert!(script.contains(&format!("exec \"{}/bin/tool\" \"$@\"", install.display())));
+        let mode = wrapper.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111);
+    }
+
+    #[test]
+    fn env_outside_bin_writes_no_wrapper() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("share"), b"share").unwrap();
+
+        let files = vec![PackageFile {
+            source: "share".to_string(),
+            to: "share/tool".to_string(),
+            alias: Vec::new(),
+            env: vec!["A=1".to_string()],
+        }];
+        apply_file_layout(&files, &install, &install.join("share")).unwrap();
+
+        assert!(install.join("share").join("tool").exists());
+        assert!(!install.join(".wrappers").exists());
     }
 }
