@@ -101,30 +101,8 @@ pub struct PackageFile {
     pub to: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alias: Vec<String>,
-    /// Accepts a bare "KEY=VALUE" as well as a list.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deserialize_env"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum EnvOneOrMany {
-    One(String),
-    Many(Vec<String>),
-}
-
-fn deserialize_env<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(match EnvOneOrMany::deserialize(deserializer)? {
-        EnvOneOrMany::One(entry) => vec![entry],
-        EnvOneOrMany::Many(entries) => entries,
-    })
 }
 
 /// A side file installed alongside the artifact, pinned by hash.
@@ -146,13 +124,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn env_accepts_a_single_string_or_a_list() {
-        let one: PackageFile = serde_json::from_str(
-            r#"{"source": "xyz", "to": "bin/xyz", "env": "XYZ_HOME={install_dir}/share/xyz"}"#,
-        )
-        .unwrap();
-        assert_eq!(one.env, vec!["XYZ_HOME={install_dir}/share/xyz"]);
-
+    fn env_accepts_a_list_or_nothing() {
         let many: PackageFile =
             serde_json::from_str(r#"{"source": "xyz", "to": "bin/xyz", "env": ["A=1", "B=two"]}"#)
                 .unwrap();

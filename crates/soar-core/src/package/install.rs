@@ -296,7 +296,6 @@ fn place_files(
     Ok(placed)
 }
 
-/// Wrapper links keep env out of the user's shell; a bad entry forfeits only that variable.
 fn write_env_wrapper(file: &PackageFile, install_dir: &Path, staging: &Path) -> SoarResult<()> {
     let Some(name) = file
         .to
@@ -309,9 +308,15 @@ fn write_env_wrapper(file: &PackageFile, install_dir: &Path, staging: &Path) -> 
         );
         return Ok(());
     };
+    let mut names = vec![name];
+    for alias in &file.alias {
+        match alias.strip_prefix("bin/").filter(|a| is_safe_component(a)) {
+            Some(alias) => names.push(alias),
+            None => warn!(alias, "skipping env wrapper for alias outside bin/"),
+        }
+    }
     let install_dir = install_dir.display().to_string();
-    let mut script = String::from("#!/bin/sh\n");
-    let mut exports = 0;
+    let mut exports = String::new();
     let valid_key = |k: &str| {
         !k.is_empty()
             && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -319,27 +324,28 @@ fn write_env_wrapper(file: &PackageFile, install_dir: &Path, staging: &Path) -> 
     };
     for entry in &file.env {
         let Some((key, value)) = entry.split_once('=').filter(|(k, _)| valid_key(k)) else {
-            warn!(entry, "skipping malformed env entry");
-            continue;
+            return Err(SoarError::Custom(format!(
+                "invalid env entry {entry:?}; expected KEY=VALUE with a shell variable name"
+            )));
         };
         let value = value.replace("{install_dir}", &install_dir);
-        script.push_str(&format!(
-            "export {key}='{}'\n",
-            value.replace('\'', "'\\''")
-        ));
-        exports += 1;
+        // Double quotes keep $VAR and $(...) live for expansion at run time.
+        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+        exports.push_str(&format!("export {key}=\"{escaped}\"\n"));
     }
-    if exports == 0 {
-        return Ok(());
-    }
-    script.push_str(&format!("exec \"{install_dir}/{}\" \"$@\"\n", file.to));
     let wrapper_dir = staging.join(".wrappers");
     fs::create_dir_all(&wrapper_dir)
         .with_context(|| format!("creating {}", wrapper_dir.display()))?;
-    let wrapper = wrapper_dir.join(name);
-    fs::write(&wrapper, script).with_context(|| format!("writing {}", wrapper.display()))?;
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
-        .with_context(|| format!("making {} executable", wrapper.display()))?;
+    // One wrapper per name, each exec'ing its own bin path, so a multi-call
+    // binary still sees the invoked name in argv[0].
+    for name in names {
+        let target = format!("{install_dir}/bin/{name}").replace('\'', "'\\''");
+        let script = format!("#!/bin/sh\n{exports}exec '{target}' \"$@\"\n");
+        let wrapper = wrapper_dir.join(name);
+        fs::write(&wrapper, script).with_context(|| format!("writing {}", wrapper.display()))?;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("making {} executable", wrapper.display()))?;
+    }
     Ok(())
 }
 
@@ -1851,11 +1857,11 @@ mod tests {
         let files = vec![PackageFile {
             source: "tool".to_string(),
             to: "bin/tool".to_string(),
-            alias: Vec::new(),
+            alias: vec!["bin/tool-alias".to_string()],
             env: vec![
                 "TOOL_HOME={install_dir}/share".to_string(),
                 "plain=it's fine".to_string(),
-                "no-equals-sign".to_string(),
+                "CFG=$HOME/.config/tool".to_string(),
             ],
         }];
         apply_file_layout(&files, &install, &install.join("tool")).unwrap();
@@ -1864,12 +1870,17 @@ mod tests {
         assert!(install.join("bin").join("tool").exists());
         let script = fs::read_to_string(&wrapper).unwrap();
         assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains(&format!("export TOOL_HOME='{}/share'", install.display())));
-        assert!(script.contains("export plain='it'\\''s fine'"));
-        assert!(!script.contains("no-equals-sign"));
-        assert!(script.contains(&format!("exec \"{}/bin/tool\" \"$@\"", install.display())));
+        assert!(script.contains(&format!("export TOOL_HOME=\"{}/share\"", install.display())));
+        assert!(script.contains("export plain=\"it's fine\""));
+        assert!(script.contains("export CFG=\"$HOME/.config/tool\""));
+        assert!(script.contains(&format!("exec '{}/bin/tool' \"$@\"", install.display())));
         let mode = wrapper.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111);
+
+        let alias_wrapper = install.join(".wrappers").join("tool-alias");
+        let alias_script = fs::read_to_string(&alias_wrapper).unwrap();
+        assert!(alias_script.contains("export TOOL_HOME="));
+        assert!(alias_script.contains(&format!("exec '{}/bin/tool-alias' \"$@\"", install.display())));
     }
 
     #[test]
@@ -1889,5 +1900,23 @@ mod tests {
 
         assert!(install.join("share").join("tool").exists());
         assert!(!install.join(".wrappers").exists());
+    }
+
+    #[test]
+    fn invalid_env_entry_fails_the_install() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+
+        let files = vec![PackageFile {
+            source: "tool".to_string(),
+            to: "bin/tool".to_string(),
+            alias: Vec::new(),
+            env: vec!["no-equals-sign".to_string()],
+        }];
+        assert!(apply_file_layout(&files, &install, &install.join("tool")).is_err());
+        assert!(install.join("tool").exists());
+        assert!(!install.join(".soar-layout").exists());
     }
 }

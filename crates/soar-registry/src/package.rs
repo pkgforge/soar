@@ -253,6 +253,8 @@ pub struct RemoteFile {
     /// Extra paths, relative to the package directory, resolving to this file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alias: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
 }
 
 /// A pinned side file as published in the index.
