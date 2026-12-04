@@ -294,7 +294,11 @@ pub async fn mangle_package_symlinks(
                 // it, so relink paths without the file list stay covered.
                 let wrapper = install_dir.join(".wrappers").join(name);
                 let real_path = install_dir.join(path);
-                let source_path = if wrapper.exists() { wrapper } else { real_path.clone() };
+                let source_path = if wrapper.exists() {
+                    wrapper
+                } else {
+                    real_path.clone()
+                };
                 if !source_path.exists() {
                     continue;
                 }

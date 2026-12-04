@@ -1880,7 +1880,10 @@ mod tests {
         let alias_wrapper = install.join(".wrappers").join("tool-alias");
         let alias_script = fs::read_to_string(&alias_wrapper).unwrap();
         assert!(alias_script.contains("export TOOL_HOME="));
-        assert!(alias_script.contains(&format!("exec '{}/bin/tool-alias' \"$@\"", install.display())));
+        assert!(alias_script.contains(&format!(
+            "exec '{}/bin/tool-alias' \"$@\"",
+            install.display()
+        )));
     }
 
     #[test]

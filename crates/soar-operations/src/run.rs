@@ -190,10 +190,9 @@ pub async fn prepare_run(
         if f.env.is_empty() {
             return real;
         }
-        let wrapper = f
-            .to
-            .strip_prefix("bin/")
-            .map(|name| cache_dir.join(".wrappers").join(name));
+        let wrapper =
+            f.to.strip_prefix("bin/")
+                .map(|name| cache_dir.join(".wrappers").join(name));
         wrapper.filter(|w| w.exists()).unwrap_or(real)
     };
     let laid_out = package.files.as_deref().and_then(|files| {
@@ -225,8 +224,7 @@ pub async fn prepare_run(
                 .as_deref()
                 .and_then(|files| {
                     files.iter().find(|f| {
-                        f.to.strip_prefix("bin/")
-                            .is_some_and(is_safe_component)
+                        f.to.strip_prefix("bin/").is_some_and(is_safe_component)
                             && cache_dir.join(&f.to) == *binary
                     })
                 })
