@@ -1,4 +1,10 @@
 
+## [0.7.3](https://github.com/pkgforge/soar/compare/soar-operations-v0.7.2...soar-operations-v0.7.3) - 2026-12-04
+
+### ⛰️  Features
+
+- *(package)* Support per-file environment variables via bin wrappers ([#246](https://github.com/pkgforge/soar/pull/246)) - ([abd1d9b](https://github.com/pkgforge/soar/commit/abd1d9b9ee549b49d9fa263030f160db43ea366b))
+
 ## [0.7.2](https://github.com/pkgforge/soar/compare/soar-operations-v0.7.1...soar-operations-v0.7.2) - 2026-11-15
 
 ### ⛰️  Features
