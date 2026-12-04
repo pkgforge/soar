@@ -316,6 +316,12 @@ fn write_env_wrapper(file: &PackageFile, install_dir: &Path, staging: &Path) -> 
         }
     }
     let install_dir = install_dir.display().to_string();
+    // The install path is data, so nothing in it may expand inside the quotes.
+    let literal_dir = install_dir
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`");
     let mut exports = String::new();
     let valid_key = |k: &str| {
         !k.is_empty()
@@ -328,9 +334,11 @@ fn write_env_wrapper(file: &PackageFile, install_dir: &Path, staging: &Path) -> 
                 "invalid env entry {entry:?}; expected KEY=VALUE with a shell variable name"
             )));
         };
-        let value = value.replace("{install_dir}", &install_dir);
         // Double quotes keep $VAR and $(...) live for expansion at run time.
-        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped = value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace("{install_dir}", &literal_dir);
         exports.push_str(&format!("export {key}=\"{escaped}\"\n"));
     }
     let wrapper_dir = staging.join(".wrappers");
@@ -1903,6 +1911,26 @@ mod tests {
 
         assert!(install.join("share").join("tool").exists());
         assert!(!install.join(".wrappers").exists());
+    }
+
+    #[test]
+    fn install_dir_stays_literal_in_env_values() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("in$stall`x`");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+
+        let files = vec![PackageFile {
+            source: "tool".to_string(),
+            to: "bin/tool".to_string(),
+            alias: Vec::new(),
+            env: vec!["H={install_dir}/$HOME".to_string()],
+        }];
+        apply_file_layout(&files, &install, &install.join("tool")).unwrap();
+
+        let script = fs::read_to_string(install.join(".wrappers").join("tool")).unwrap();
+        let dir = root.path().display();
+        assert!(script.contains(&format!("export H=\"{dir}/in\\$stall\\`x\\`/$HOME\"")));
     }
 
     #[test]
