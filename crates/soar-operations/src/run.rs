@@ -228,7 +228,7 @@ pub async fn prepare_run(
                             && cache_dir.join(&f.to) == *binary
                     })
                 })
-                .map(&exec_path)
+                .map(exec_path)
                 .unwrap_or_else(|| binary.clone());
             return Ok(PrepareRunResult::Ready {
                 path,
