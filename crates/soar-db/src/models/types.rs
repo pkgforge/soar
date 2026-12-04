@@ -101,6 +101,10 @@ pub struct PackageFile {
     pub to: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alias: Vec<String>,
+    /// `KEY=VALUE` pairs exported by a wrapper that runs a `bin/` file.
+    ///
+    /// `{install_dir}` becomes the package directory; anything else, such as
+    /// `$HOME`, is expanded by the shell when the wrapper runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<String>,
 }
