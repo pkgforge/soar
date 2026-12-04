@@ -1,4 +1,10 @@
 
+## [0.9.0](https://github.com/pkgforge/soar/compare/soar-db-v0.8.1...soar-db-v0.9.0) - 2026-12-04
+
+### ⛰️  Features
+
+- *(package)* Support per-file environment variables via bin wrappers ([#246](https://github.com/pkgforge/soar/pull/246)) - ([abd1d9b](https://github.com/pkgforge/soar/commit/abd1d9b9ee549b49d9fa263030f160db43ea366b))
+
 ## [0.8.1](https://github.com/pkgforge/soar/compare/soar-db-v0.8.0...soar-db-v0.8.1) - 2026-11-14
 
 ### ⚙️ Miscellaneous Tasks
