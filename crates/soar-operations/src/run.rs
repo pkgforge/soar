@@ -183,6 +183,18 @@ pub async fn prepare_run(
     // published checksum still describes it, and a cache entry is only reused
     // once it matches; a binary taken out of an archive has no checksum of its
     // own, and the content-addressed directory is what stands in for one.
+    // An env-declaring bin file runs through its wrapper; the real file
+    // stays the verification target since the checksum describes it.
+    let exec_path = |f: &soar_db::models::types::PackageFile| {
+        let real = cache_dir.join(&f.to);
+        if f.env.is_empty() {
+            return real;
+        }
+        let wrapper =
+            f.to.strip_prefix("bin/")
+                .map(|name| cache_dir.join(".wrappers").join(name));
+        wrapper.filter(|w| w.exists()).unwrap_or(real)
+    };
     let laid_out = package.files.as_deref().and_then(|files| {
         files.iter().find_map(|f| {
             f.to.strip_prefix("bin/")
@@ -207,8 +219,19 @@ pub async fn prepare_run(
             _ => true,
         };
         if verified {
+            let path = package
+                .files
+                .as_deref()
+                .and_then(|files| {
+                    files.iter().find(|f| {
+                        f.to.strip_prefix("bin/").is_some_and(is_safe_component)
+                            && cache_dir.join(&f.to) == *binary
+                    })
+                })
+                .map(exec_path)
+                .unwrap_or_else(|| binary.clone());
             return Ok(PrepareRunResult::Ready {
-                path: binary.clone(),
+                path,
                 downloaded: false,
             });
         }
@@ -261,14 +284,14 @@ pub async fn prepare_run(
     // wherever the package says it is rather than the download itself.
     if let Some(files) = package.files.as_deref().filter(|f| !f.is_empty()) {
         apply_file_layout(files, &cache_dir, &output_path)?;
-        if let Some(binary) = files.iter().find_map(|f| {
+        if let Some(path) = files.iter().find_map(|f| {
             f.to.strip_prefix("bin/")
                 .filter(|rest| is_safe_component(rest))
-                .map(|_| cache_dir.join(&f.to))
-        }) && binary.exists()
+                .map(|_| exec_path(f))
+        }) && path.exists()
         {
             return Ok(PrepareRunResult::Ready {
-                path: binary,
+                path,
                 downloaded: true,
             });
         }

@@ -101,6 +101,12 @@ pub struct PackageFile {
     pub to: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alias: Vec<String>,
+    /// `KEY=VALUE` pairs exported by a wrapper that runs a `bin/` file.
+    ///
+    /// `{install_dir}` becomes the package directory; anything else, such as
+    /// `$HOME`, is expanded by the shell when the wrapper runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
 }
 
 /// A side file installed alongside the artifact, pinned by hash.
@@ -120,6 +126,18 @@ pub struct PackageExtra {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_accepts_a_list_or_nothing() {
+        let many: PackageFile =
+            serde_json::from_str(r#"{"source": "xyz", "to": "bin/xyz", "env": ["A=1", "B=two"]}"#)
+                .unwrap();
+        assert_eq!(many.env, vec!["A=1", "B=two"]);
+
+        let none: PackageFile =
+            serde_json::from_str(r#"{"source": "xyz", "to": "bin/xyz"}"#).unwrap();
+        assert!(none.env.is_empty());
+    }
 
     #[test]
     fn test_bin_symlink_names_plain() {
