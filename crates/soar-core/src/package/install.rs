@@ -380,13 +380,14 @@ fn relative_to(link: &str, target: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-/// Whether a path stays inside the directory it is joined to.
+/// Whether a path stays inside the directory it is joined to, and out of
+/// `.wrappers`, which belongs to the env wrappers soar writes there.
 fn is_safe_relative(path: &str) -> bool {
+    let mut components = Path::new(path).components();
     !path.is_empty()
         && !Path::new(path).is_absolute()
-        && Path::new(path)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
+        && components.clone().next() != Some(Component::Normal(".wrappers".as_ref()))
+        && components.all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Every regular file under `dir`, skipping the staging directory.
@@ -1911,6 +1912,49 @@ mod tests {
 
         assert!(install.join("share").join("tool").exists());
         assert!(!install.join(".wrappers").exists());
+    }
+
+    #[test]
+    fn files_cannot_occupy_the_wrapper_dir() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+        fs::write(install.join("data"), b"data").unwrap();
+        fs::write(install.join("extra"), b"extra").unwrap();
+
+        let files = vec![
+            PackageFile {
+                source: "data".to_string(),
+                to: "share/data".to_string(),
+                alias: vec![".wrappers/tool".to_string()],
+                env: Vec::new(),
+            },
+            PackageFile {
+                source: "extra".to_string(),
+                to: ".wrappers/extra".to_string(),
+                alias: Vec::new(),
+                env: Vec::new(),
+            },
+            PackageFile {
+                source: "tool".to_string(),
+                to: "bin/tool".to_string(),
+                alias: Vec::new(),
+                env: vec!["A=1".to_string()],
+            },
+        ];
+        apply_file_layout(&files, &install, &install.join("tool")).unwrap();
+
+        let wrappers = install.join(".wrappers");
+        assert_eq!(fs::read(install.join("share/data")).unwrap(), b"data");
+        let wrapper = wrappers.join("tool");
+        assert!(fs::symlink_metadata(&wrapper).unwrap().is_file());
+        assert!(
+            fs::read_to_string(&wrapper)
+                .unwrap()
+                .contains("export A=\"1\"")
+        );
+        assert!(!wrappers.join("extra").exists());
     }
 
     #[test]
