@@ -24,7 +24,7 @@ use soar_db::{
     repository::core::{CoreRepository, SortDirection},
 };
 use soar_utils::{
-    fs::{is_elf, make_executable_contained},
+    fs::{is_elf, make_executable_contained, read_file_signature},
     path::is_safe_component,
 };
 use tracing::{debug, warn};
@@ -499,6 +499,8 @@ pub async fn mangle_package_symlinks(
                 )
             })?;
             symlinks.push((executable, symlink_name));
+        } else {
+            warn!("{pkg_name}: no executable found to link into the bin directory");
         }
     }
     Ok(symlinks)
@@ -539,6 +541,16 @@ fn find_executable(
             if entrypoint_in_syms.is_file() {
                 return Ok(Some(entrypoint_in_syms));
             }
+        }
+    }
+
+    // A file named for the package is its command, script or not. A single
+    // file installed from a path or URL is kept under that name. The ELF
+    // checks below only pick a binary out of an archive.
+    if is_safe_component(pkg_name) {
+        let named = binaries_dir.join(pkg_name);
+        if named.is_file() && (is_elf(&named) || is_script(&named)) {
+            return Ok(Some(named));
         }
     }
 
@@ -591,6 +603,11 @@ fn find_executable(
     }
 
     Ok(all_files.into_iter().next())
+}
+
+/// Whether `path` starts with a `#!` interpreter line.
+fn is_script(path: &Path) -> bool {
+    read_file_signature(path, 2).is_ok_and(|magic| magic == b"#!")
 }
 
 fn collect_executables_recursive(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -1380,6 +1397,35 @@ mod tests {
             victim.symlink_metadata().unwrap().file_type().is_file(),
             "unsafe link name must not replace the file outside bin"
         );
+    }
+
+    #[tokio::test]
+    async fn a_script_named_for_the_package_is_linked() {
+        let (_root, install, bin) = setup();
+        let script = install.join("tool.sh");
+        fs::write(&script, b"#!/bin/sh\n").unwrap();
+
+        let created = mangle_package_symlinks(
+            &install, &bin, None, "tool.sh", "1.0", None, None, None, None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(created.len(), 1);
+        assert_eq!(fs::read_link(bin.join("tool.sh")).unwrap(), script);
+    }
+
+    #[tokio::test]
+    async fn a_script_with_another_name_is_not_linked() {
+        let (_root, install, bin) = setup();
+        fs::write(install.join("install.sh"), b"#!/bin/sh\n").unwrap();
+
+        let created =
+            mangle_package_symlinks(&install, &bin, None, "tool", "1.0", None, None, None, None)
+                .await
+                .unwrap();
+
+        assert!(created.is_empty());
     }
 
     /// The fallback link deletes first, so an unsafe name is refused here.
