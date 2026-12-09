@@ -732,6 +732,7 @@ impl PackageInstaller {
                 install_patterns: Some(json!(globs)),
                 download_url: None,
                 update_info: None,
+                file_stamps: None,
             };
 
             db.with_conn(|conn| CoreRepository::insert(conn, &new_package))?;
@@ -1495,6 +1496,7 @@ impl PackageInstaller {
         }
     }
 
+    /// Marks the install as finished and returns the id of its row.
     pub async fn record(
         &self,
         unlinked: bool,
@@ -1503,7 +1505,7 @@ impl PackageInstaller {
         portable_config: Option<&str>,
         portable_share: Option<&str>,
         portable_cache: Option<&str>,
-    ) -> SoarResult<()> {
+    ) -> SoarResult<i32> {
         debug!(
             pkg_name = self.package.pkg_name,
             pkg_id = self.package.pkg_id,
@@ -1633,7 +1635,7 @@ impl PackageInstaller {
 
         self.remove_marker()?;
 
-        Ok(())
+        Ok(record_id)
     }
 }
 

@@ -28,9 +28,12 @@ use soar_core::{
         url::UrlPackage,
     },
 };
-use soar_db::repository::{
-    core::{CoreRepository, SortDirection},
-    metadata::{MetadataRepository, narrow_by_pkg_id},
+use soar_db::{
+    models::types::FileStamp,
+    repository::{
+        core::{CoreRepository, SortDirection},
+        metadata::{MetadataRepository, narrow_by_pkg_id},
+    },
 };
 use soar_events::{InstallStage, SoarEvent, VerifyStage};
 use soar_package::integrate_package;
@@ -910,6 +913,52 @@ fn clear_superseded(
     Ok(())
 }
 
+/// Stamps the files a package runs from: its main binary and whatever its
+/// commands link to.
+///
+/// Self-updaters replace the file that is launched, so these are where an
+/// outside change shows. The rest of the tree is left out because packages
+/// write caches and logs next to themselves.
+///
+/// An env wrapper is soar's own, so the `bin/` file it runs is stamped in its
+/// place. A symlink is followed one hop at a time and every hop is stamped, so
+/// repointing any link in a chain shows, as does changing the file at its end.
+fn stamp_run_files(
+    install_dir: &Path,
+    real_bin: &Path,
+    symlinks: &[(PathBuf, PathBuf)],
+) -> Vec<FileStamp> {
+    let wrappers = install_dir.join(".wrappers");
+    let mut stamps: Vec<FileStamp> = Vec::new();
+    let mut push = |path: &Path| {
+        if let Ok(stamp) = FileStamp::of(path)
+            && !stamps.iter().any(|s| s.path == stamp.path)
+        {
+            stamps.push(stamp);
+        }
+    };
+    for path in std::iter::once(real_bin).chain(symlinks.iter().map(|(src, _)| src.as_path())) {
+        let path = match (path.strip_prefix(&wrappers), path.file_name()) {
+            (Ok(_), Some(name)) => install_dir.join("bin").join(name),
+            _ => path.to_path_buf(),
+        };
+        // Bounded the way the kernel bounds it, so a loop cannot hang here:
+        // 40 links followed, plus the file at the end of them.
+        let mut hop = path;
+        for _ in 0..=40 {
+            push(&hop);
+            let Ok(target) = fs::read_link(&hop) else {
+                break;
+            };
+            hop = match hop.parent() {
+                Some(dir) => dir.join(target),
+                None => target,
+            };
+        }
+    }
+    stamps
+}
+
 #[allow(clippy::too_many_arguments)]
 // Reads install_patterns while the OCI path exists; see the field's deprecation.
 #[allow(deprecated)]
@@ -1345,7 +1394,7 @@ async fn install_single_package(
         stage: InstallStage::RecordingDatabase,
     });
 
-    installer
+    let record_id = installer
         .record(
             unlinked,
             eff_portable,
@@ -1357,6 +1406,13 @@ async fn install_single_package(
         .await?;
 
     installer.run_post_install_hook()?;
+
+    // Taken after the hook, which is the last thing soar does to the files.
+    // An integrated file is the user's to replace, so it is not stamped.
+    if !target.integrate {
+        let stamps = stamp_run_files(&install_dir, &real_bin, &symlinks);
+        core_db.with_conn(|conn| CoreRepository::set_file_stamps(conn, record_id, &stamps))?;
+    }
 
     events.emit(SoarEvent::OperationComplete {
         op_id,
@@ -1450,6 +1506,87 @@ fn cleanup_sig_files(install_dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_files_are_stamped_once_with_wrappers_and_links_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = fs::canonicalize(dir.path()).unwrap();
+        let wrappers = install.join(".wrappers");
+        fs::create_dir_all(&wrappers).unwrap();
+        fs::create_dir_all(install.join("bin")).unwrap();
+        fs::write(install.join("app"), b"bin").unwrap();
+        fs::write(install.join("bin/tool"), b"bin").unwrap();
+        fs::write(wrappers.join("tool"), b"#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink("app", install.join("alias")).unwrap();
+
+        let bin = PathBuf::from("bin");
+        let symlinks = [
+            (install.join("app"), bin.join("app")),
+            (install.join("alias"), bin.join("alias")),
+            (wrappers.join("tool"), bin.join("tool")),
+        ];
+        let stamps = stamp_run_files(&install, &install.join("app"), &symlinks);
+
+        let paths: Vec<PathBuf> = stamps.iter().map(|s| PathBuf::from(&s.path)).collect();
+        assert_eq!(
+            paths,
+            [
+                install.join("app"),
+                install.join("alias"),
+                install.join("bin/tool")
+            ]
+        );
+    }
+
+    #[test]
+    fn every_link_in_a_chain_is_stamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = fs::canonicalize(dir.path()).unwrap();
+        fs::write(install.join("v1"), b"v1").unwrap();
+        fs::write(install.join("v2"), b"v2").unwrap();
+        std::os::unix::fs::symlink("v1", install.join("current")).unwrap();
+        std::os::unix::fs::symlink("current", install.join("app")).unwrap();
+
+        let stamps = stamp_run_files(&install, &install.join("app"), &[]);
+
+        let paths: Vec<PathBuf> = stamps.iter().map(|s| PathBuf::from(&s.path)).collect();
+        assert_eq!(
+            paths,
+            [
+                install.join("app"),
+                install.join("current"),
+                install.join("v1")
+            ]
+        );
+
+        // An updater that repoints only the middle link keeps `v1` around.
+        let next = install.join("current.new");
+        std::os::unix::fs::symlink("v2", &next).unwrap();
+        fs::rename(&next, install.join("current")).unwrap();
+        assert!(stamps.iter().any(FileStamp::is_stale));
+    }
+
+    #[test]
+    fn a_chain_of_forty_links_still_stamps_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = fs::canonicalize(dir.path()).unwrap();
+        fs::write(install.join("file"), b"bin").unwrap();
+        let mut next = "file".to_string();
+        for i in 0..40 {
+            let link = format!("link{i}");
+            std::os::unix::fs::symlink(&next, install.join(&link)).unwrap();
+            next = link;
+        }
+
+        let stamps = stamp_run_files(&install, &install.join(&next), &[]);
+
+        assert_eq!(stamps.len(), 41);
+        assert!(
+            stamps
+                .iter()
+                .any(|s| Path::new(&s.path) == install.join("file"))
+        );
+    }
 
     fn pkg(repo_name: &str, ghcr: Option<&str>, bsum: Option<&str>) -> Package {
         Package {

@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 use soar_db::{
-    models::types::{PackageExtra, PackageFile, PackageProvide},
+    models::types::{FileStamp, PackageExtra, PackageFile, PackageProvide},
     repository::core::InstalledPackageWithPortable,
 };
 use soar_package::PackageExt;
@@ -165,6 +165,18 @@ pub struct InstalledPackage {
     pub download_url: Option<String>,
     /// The AppImage `.upd_info` string, which names a zsync feed.
     pub update_info: Option<String>,
+    /// The files the package runs from, as soar left them.
+    pub file_stamps: Option<Vec<FileStamp>>,
+}
+
+impl InstalledPackage {
+    /// Whether something other than soar has changed the files the package
+    /// runs from since it was installed, such as the package updating itself.
+    pub fn is_modified(&self) -> bool {
+        self.file_stamps
+            .as_ref()
+            .is_some_and(|stamps| stamps.iter().any(FileStamp::is_stale))
+    }
 }
 
 impl PackageExt for InstalledPackage {
@@ -218,6 +230,7 @@ impl From<InstalledPackageWithPortable> for InstalledPackage {
             install_patterns: pkg.install_patterns,
             download_url: pkg.download_url,
             update_info: pkg.update_info,
+            file_stamps: pkg.file_stamps,
         }
     }
 }
@@ -251,6 +264,7 @@ impl From<soar_db::repository::core::InstalledPackage> for InstalledPackage {
             install_patterns: pkg.install_patterns,
             download_url: pkg.download_url,
             update_info: pkg.update_info,
+            file_stamps: pkg.file_stamps,
         }
     }
 }

@@ -1,7 +1,11 @@
 use diesel::{prelude::*, sqlite::Sqlite};
 use serde_json::Value;
 
-use crate::{json_vec, models::types::PackageProvide, schema::core::*};
+use crate::{
+    json_vec,
+    models::types::{FileStamp, PackageProvide},
+    schema::core::*,
+};
 
 #[derive(Debug, Selectable)]
 pub struct Package {
@@ -27,6 +31,8 @@ pub struct Package {
     pub download_url: Option<String>,
     /// The AppImage `.upd_info` string, which names a zsync feed.
     pub update_info: Option<String>,
+    /// The files the package runs from, as soar left them.
+    pub file_stamps: Option<Vec<FileStamp>>,
 }
 
 impl Queryable<packages::SqlType, Sqlite> for Package {
@@ -51,6 +57,7 @@ impl Queryable<packages::SqlType, Sqlite> for Package {
         Option<Value>,
         Option<String>,
         Option<String>,
+        Option<Value>,
     );
 
     fn build(row: Self::Row) -> diesel::deserialize::Result<Self> {
@@ -75,6 +82,7 @@ impl Queryable<packages::SqlType, Sqlite> for Package {
             install_patterns: json_vec!(row.17),
             download_url: row.18,
             update_info: row.19,
+            file_stamps: json_vec!(row.20),
         })
     }
 }
@@ -113,6 +121,7 @@ pub struct NewPackage<'a> {
     pub install_patterns: Option<Value>,
     pub download_url: Option<&'a str>,
     pub update_info: Option<&'a str>,
+    pub file_stamps: Option<Value>,
 }
 
 #[derive(Default, Insertable)]

@@ -210,12 +210,14 @@ pub fn list_installed(
             let installed_path = PathBuf::from(&package.installed_path);
             let disk_size = dir_size(&installed_path).unwrap_or(0);
             let is_healthy = package.is_installed && installed_path.exists();
+            let is_modified = package.is_installed && package.is_modified();
             total_size += disk_size;
 
             InstalledEntry {
                 package,
                 disk_size,
                 is_healthy,
+                is_modified,
             }
         })
         .collect();

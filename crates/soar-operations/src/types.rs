@@ -163,6 +163,8 @@ pub struct InstalledEntry {
     pub package: InstalledPackage,
     pub disk_size: u64,
     pub is_healthy: bool,
+    /// Changed by something other than soar since it was installed.
+    pub is_modified: bool,
 }
 
 // ---- Health ----
@@ -177,6 +179,9 @@ pub struct HealthReport {
     pub man_path_configured: bool,
     pub broken_packages: Vec<BrokenPackage>,
     pub broken_symlinks: Vec<PathBuf>,
+    /// Packages changed by something other than soar since they were
+    /// installed, which `update` leaves alone.
+    pub modified_packages: Vec<InstalledPackage>,
 }
 
 pub struct BrokenPackage {

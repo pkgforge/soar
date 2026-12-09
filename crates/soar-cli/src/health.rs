@@ -62,6 +62,17 @@ pub async fn display_health(ctx: &SoarContext) -> SoarResult<()> {
     };
     builder.push_record(["Broken Symlinks".to_string(), sym_status]);
 
+    let modified_status = if report.modified_packages.is_empty() {
+        format!("{} None", Colored(Green, icon_or(Icons::CHECK, "OK")))
+    } else {
+        format!(
+            "{} {} found",
+            Colored(Yellow, icon_or(Icons::WARNING, "!")),
+            Colored(Yellow, report.modified_packages.len())
+        )
+    };
+    builder.push_record(["Modified Packages".to_string(), modified_status]);
+
     let table = builder
         .build()
         .with(Panel::header("System Health Check"))
@@ -94,6 +105,20 @@ pub async fn display_health(ctx: &SoarContext) -> SoarResult<()> {
             "Run {} to remove",
             Colored(Green, "soar clean --broken-symlinks")
         );
+    }
+
+    if !report.modified_packages.is_empty() {
+        info!("\nModified outside soar:");
+        for pkg in &report.modified_packages {
+            info!(
+                "  {} {}@{}: {}",
+                Icons::ARROW,
+                Colored(Blue, &pkg.pkg_name),
+                Colored(Yellow, &pkg.version),
+                Colored(Yellow, &pkg.installed_path)
+            );
+        }
+        info!("These are skipped by update; reinstall one to have soar manage it again");
     }
 
     Ok(())
