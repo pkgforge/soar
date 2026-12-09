@@ -20,6 +20,7 @@ diesel::table! {
         install_patterns -> Nullable<Jsonb>,
         download_url -> Nullable<Text>,
         update_info -> Nullable<Text>,
+        file_stamps -> Nullable<Jsonb>,
     }
 
 }

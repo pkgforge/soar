@@ -9,7 +9,7 @@ use diesel::{
 use crate::{
     models::{
         core::{NewPackage, NewPortablePackage, Package, PortablePackage},
-        types::PackageProvide,
+        types::{FileStamp, PackageProvide},
     },
     schema::core::{packages, portable_package},
 };
@@ -83,6 +83,7 @@ pub struct InstalledPackageWithPortable {
     pub portable_cache: Option<String>,
     pub download_url: Option<String>,
     pub update_info: Option<String>,
+    pub file_stamps: Option<Vec<FileStamp>>,
 }
 
 impl From<(Package, Option<PortablePackage>)> for InstalledPackageWithPortable {
@@ -113,6 +114,7 @@ impl From<(Package, Option<PortablePackage>)> for InstalledPackageWithPortable {
             portable_cache: portable.as_ref().and_then(|p| p.portable_cache.clone()),
             download_url: pkg.download_url,
             update_info: pkg.update_info,
+            file_stamps: pkg.file_stamps,
         }
     }
 }
@@ -814,6 +816,18 @@ impl CoreRepository {
                 packages::download_url.eq(download_url),
                 packages::update_info.eq(update_info),
             ))
+            .execute(conn)
+    }
+
+    /// Record the files an install runs from, as soar left them.
+    pub fn set_file_stamps(
+        conn: &mut SqliteConnection,
+        id: i32,
+        stamps: &[FileStamp],
+    ) -> QueryResult<usize> {
+        let stamps = serde_json::to_value(stamps).unwrap_or_default();
+        diesel::update(packages::table.filter(packages::id.eq(id)))
+            .set(packages::file_stamps.eq(stamps))
             .execute(conn)
     }
 

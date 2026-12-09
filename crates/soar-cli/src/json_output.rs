@@ -80,6 +80,8 @@ pub struct InstalledJson {
     pub pinned: bool,
     /// False when the install did not finish.
     pub healthy: bool,
+    /// True when something other than soar changed it after install.
+    pub modified: bool,
 }
 
 impl From<&InstalledEntry> for InstalledJson {
@@ -96,6 +98,7 @@ impl From<&InstalledEntry> for InstalledJson {
             disk_size: entry.disk_size,
             pinned: package.pinned,
             healthy: entry.is_healthy,
+            modified: entry.is_modified,
         }
     }
 }

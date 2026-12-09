@@ -411,16 +411,30 @@ pub async fn list_installed_packages(
                 let package = &entry.package;
                 let size = entry.disk_size;
 
-                let status = if entry.is_healthy {
-                    String::new()
-                } else if use_icons {
-                    format!(
-                        " {} {}",
-                        icon_or(Icons::BROKEN, "!"),
-                        Colored(Red, "Broken")
-                    )
+                // A broken install says more than a modified one, since its
+                // files are gone.
+                let status = if !entry.is_healthy {
+                    if use_icons {
+                        format!(
+                            " {} {}",
+                            icon_or(Icons::BROKEN, "!"),
+                            Colored(Red, "Broken")
+                        )
+                    } else {
+                        Colored(Red, " [Broken]").to_string()
+                    }
+                } else if entry.is_modified {
+                    if use_icons {
+                        format!(
+                            " {} {}",
+                            icon_or(Icons::WARNING, "!"),
+                            Colored(Yellow, "Modified")
+                        )
+                    } else {
+                        Colored(Yellow, " [Modified]").to_string()
+                    }
                 } else {
-                    Colored(Red, " [Broken]").to_string()
+                    String::new()
                 };
 
                 info!(

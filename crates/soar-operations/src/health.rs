@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use soar_core::{SoarResult, package::remove::PackageRemover};
+use soar_core::{SoarResult, database::models::InstalledPackage, package::remove::PackageRemover};
 use soar_db::repository::core::CoreRepository;
 use soar_events::{RemoveStage, SoarEvent};
 use soar_utils::{error::FileSystemResult, fs::walk_dir, path::resolve_path};
@@ -51,6 +51,7 @@ pub fn check_health(ctx: &SoarContext) -> SoarResult<HealthReport> {
 
     let broken_packages = get_broken_packages(ctx)?;
     let broken_symlinks = get_broken_symlinks(ctx)?;
+    let modified_packages = get_modified_packages(ctx)?;
 
     Ok(HealthReport {
         path_configured,
@@ -59,6 +60,7 @@ pub fn check_health(ctx: &SoarContext) -> SoarResult<HealthReport> {
         man_path_configured,
         broken_packages,
         broken_symlinks,
+        modified_packages,
     })
 }
 
@@ -164,6 +166,19 @@ fn get_broken_packages(ctx: &SoarContext) -> SoarResult<Vec<BrokenPackage>> {
                 installed_path: p.installed_path,
             }
         })
+        .collect())
+}
+
+fn get_modified_packages(ctx: &SoarContext) -> SoarResult<Vec<InstalledPackage>> {
+    let diesel_db = ctx.diesel_core_db()?;
+    let installed = diesel_db.with_conn(|conn| {
+        CoreRepository::list_filtered(conn, None, None, None, None, Some(true), None, None, None)
+    })?;
+
+    Ok(installed
+        .into_iter()
+        .map(InstalledPackage::from)
+        .filter(InstalledPackage::is_modified)
         .collect())
 }
 
