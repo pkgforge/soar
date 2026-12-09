@@ -92,6 +92,8 @@ pub enum RemoveResolveResult {
 pub struct RemoveReport {
     pub removed: Vec<RemovedInfo>,
     pub failed: Vec<FailedInfo>,
+    /// Installs linked in place of a removed one that was linked.
+    pub relinked: Vec<RemovedInfo>,
 }
 
 pub struct RemovedInfo {

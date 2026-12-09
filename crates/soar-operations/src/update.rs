@@ -378,6 +378,7 @@ fn check_local_update(
         package: updated_url_pkg.to_package(),
         existing_install: Some(pkg.clone()),
         pinned: resolved.pinned,
+        keep_others: false,
         profile: resolved.profile.clone(),
         portable: resolved.portable.as_ref().and_then(|p| p.path.clone()),
         portable_home: resolved.portable.as_ref().and_then(|p| p.home.clone()),

@@ -348,7 +348,9 @@ async fn install_with_show(
             // The query cannot narrow by family, and an uninstalled row of the
             // same name would otherwise stand in for the installed one.
             .filter(|ip| ip.pkg_family.as_deref() == pkg.pkg_family.as_deref())
-            .find(|ip| ip.is_installed)
+            // Naming a version asks for that one, which another version
+            // already installed does not satisfy.
+            .find(|ip| ip.is_installed && query.version.as_deref().is_none_or(|v| ip.version == v))
             .map(Into::into);
 
         if let Some(ref existing) = existing_install
@@ -373,6 +375,7 @@ async fn install_with_show(
             package: pkg,
             existing_install,
             pinned: query.version.is_some(),
+            keep_others: query.version.is_some(),
             profile: None,
             ..Default::default()
         });

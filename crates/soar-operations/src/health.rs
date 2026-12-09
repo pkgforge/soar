@@ -123,6 +123,7 @@ pub async fn remove_broken_packages(ctx: &SoarContext) -> SoarResult<RemoveRepor
     Ok(RemoveReport {
         removed,
         failed,
+        relinked: Vec::new(),
     })
 }
 
