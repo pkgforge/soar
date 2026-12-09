@@ -4,6 +4,7 @@ use soar_core::{
     SoarResult,
     database::models::{InstalledPackage, Package},
     error::SoarError,
+    package::remove::remove_install_links,
 };
 use soar_db::repository::{
     core::{CoreRepository, SortDirection},
@@ -14,7 +15,7 @@ use tracing::debug;
 
 use crate::{
     SoarContext, VariantInfo,
-    utils::{has_desktop_integration, mangle_package_symlinks},
+    utils::{has_desktop_integration, link_shared_files, mangle_package_symlinks},
 };
 
 /// List all installed variants (pkg_ids) for a given package name.
@@ -73,21 +74,31 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
 
     // Atomically unlink other variants and link the selected one so the DB
     // is never left in a state where all variants are unlinked.
-    diesel_db.transaction(|conn| {
-        CoreRepository::unlink_others(
+    let others = diesel_db.transaction(|conn| {
+        let others = CoreRepository::unlink_others(
             conn,
             pkg_name,
             &selected_package.repo_name,
             pkg_id,
             selected_package.pkg_family.as_deref(),
-            None,
+            &selected_package.version,
         )?;
-        CoreRepository::link_by_row_id(conn, selected_package.id)
+        CoreRepository::link_by_row_id(conn, selected_package.id)?;
+        Ok(others)
     })?;
 
     let config = ctx.config();
     let bin_dir = config.get_bin_path()?;
     let install_dir = PathBuf::from(&selected_package.installed_path);
+
+    // A command only the previous variant had would otherwise keep running
+    // it after the switch.
+    for path in others {
+        let path = PathBuf::from(path);
+        if path != install_dir {
+            remove_install_links(config, &path, None)?;
+        }
+    }
 
     // Re-create symlinks
     let symlinks = mangle_package_symlinks(
@@ -102,6 +113,7 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
         None,
     )
     .await?;
+    link_shared_files(&install_dir, &bin_dir, &config.completion_shells())?;
 
     let actual_bin = symlinks.first().map(|(src, _)| src.as_path());
 
@@ -186,7 +198,17 @@ mod tests {
     }
 
     fn add(ctx: &SoarContext, root: &Path, repo: &str, installed: bool) -> u64 {
-        let dir = root.join("packages").join(repo);
+        add_version(ctx, root, repo, "1", installed)
+    }
+
+    fn add_version(
+        ctx: &SoarContext,
+        root: &Path,
+        repo: &str,
+        version: &str,
+        installed: bool,
+    ) -> u64 {
+        let dir = root.join("packages").join(format!("{repo}-{version}"));
         fs::create_dir_all(dir.join("bin")).unwrap();
         let bin = dir.join("bin/foo");
         fs::write(&bin, "#!/bin/sh\n").unwrap();
@@ -202,7 +224,7 @@ mod tests {
                         repo_name: repo,
                         pkg_id: Some(repo),
                         pkg_name: "foo",
-                        version: "1",
+                        version,
                         installed_path: &dir,
                         installed_date: "2026-10-19 00:00:00",
                         profile: "default",
@@ -244,7 +266,37 @@ mod tests {
         assert_eq!(active, [last]);
         assert_eq!(
             fs::read_link(root.path().join("bin/foo")).unwrap(),
-            root.path().join("packages/last/bin/foo")
+            root.path().join("packages/last-1/bin/foo")
         );
+    }
+
+    #[tokio::test]
+    async fn switching_versions_moves_every_command() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = context(root.path());
+        let old = root.path().join("packages/repo-1/bin");
+        let bin = root.path().join("bin");
+        add_version(&ctx, root.path(), "repo", "1", true);
+        fs::write(old.join("only-old"), "#!/bin/sh\n").unwrap();
+        symlink(old.join("foo"), bin.join("foo")).unwrap();
+        symlink(old.join("only-old"), bin.join("only-old")).unwrap();
+        let new = add_version(&ctx, root.path(), "repo", "2", true);
+
+        switch_variant(&ctx, new).await.unwrap();
+
+        let active: Vec<u64> = list_variants(&ctx, "foo")
+            .unwrap()
+            .iter()
+            .filter(|v| v.is_active)
+            .map(|v| v.package.id)
+            .collect();
+        assert_eq!(active, [new]);
+        assert_eq!(
+            fs::read_link(bin.join("foo")).unwrap(),
+            root.path().join("packages/repo-2/bin/foo")
+        );
+        assert!(fs::symlink_metadata(bin.join("only-old")).is_err());
     }
 }

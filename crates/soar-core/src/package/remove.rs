@@ -90,6 +90,68 @@ pub(crate) fn remove_provide_symlinks(
     Ok(removed)
 }
 
+/// Removes the links soar made into `installed_path`: commands, shared files
+/// such as manual pages, desktop entries and icons.
+///
+/// Links pointing anywhere else belong to another install and are kept.
+/// Returns the links that were removed.
+pub fn remove_install_links(
+    config: &Config,
+    installed_path: &Path,
+    provides: Option<&[PackageProvide]>,
+) -> SoarResult<Vec<PathBuf>> {
+    let mut removed_symlinks = Vec::new();
+    let bin_path = config.get_bin_path()?;
+
+    // An empty list is stored rather than null once nothing declares
+    // provides, and it must not stand in for "this package has links".
+    if let Some(provides) = provides.filter(|p| !p.is_empty()) {
+        let removed = remove_provide_symlinks(&bin_path, provides, installed_path)?;
+        removed_symlinks.extend(removed);
+    } else {
+        // Nothing declares the links anymore, so they are found by
+        // where they point. This also catches aliases, which a name
+        // built from pkg_name alone would miss.
+        remove_links_into(&bin_path, installed_path, &mut removed_symlinks);
+    }
+
+    for dir in shared_link_dirs(&bin_path) {
+        remove_links_into(&dir, installed_path, &mut removed_symlinks);
+    }
+
+    let mut remove_action = |path: &Path| -> FileSystemResult<()> {
+        if path.extension() == Some(&OsString::from("desktop"))
+            && let Ok(real_path) = fs::read_link(path)
+            && real_path.parent() == Some(installed_path)
+        {
+            trace!("removing desktop file: {}", path.display());
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
+    };
+    // A missing desktop or icon directory means there is nothing of
+    // ours in it, not a reason to abandon the removal half-done.
+    let desktop_path = config.get_desktop_path()?;
+    if desktop_path.is_dir() {
+        walk_dir(&desktop_path, &mut remove_action)?;
+    }
+
+    let mut remove_action = |path: &Path| -> FileSystemResult<()> {
+        if let Ok(real_path) = fs::read_link(path)
+            && real_path.parent() == Some(installed_path)
+        {
+            trace!("removing icon symlink: {}", path.display());
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
+    };
+    let icons_path = config.get_icons_path();
+    if icons_path.is_dir() {
+        walk_dir(icons_path, &mut remove_action)?;
+    }
+    Ok(removed_symlinks)
+}
+
 /// Formats bytes into human-readable string (e.g., "1.5 MiB")
 fn format_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
@@ -237,55 +299,12 @@ impl PackageRemover {
         // remove only if the installation was successful
         if self.package.is_installed {
             trace!("package was installed, removing binaries and links");
-            let bin_path = self.config.get_bin_path()?;
             let installed_path = PathBuf::from(&self.package.installed_path);
-
-            // An empty list is stored rather than null once nothing declares
-            // provides, and it must not stand in for "this package has links".
-            if let Some(provides) = self.package.provides.as_deref().filter(|p| !p.is_empty()) {
-                let removed = remove_provide_symlinks(&bin_path, provides, &installed_path)?;
-                removed_symlinks.extend(removed);
-            } else {
-                // Nothing declares the links anymore, so they are found by
-                // where they point. This also catches aliases, which a name
-                // built from pkg_name alone would miss.
-                remove_links_into(&bin_path, &installed_path, &mut removed_symlinks);
-            }
-
-            for dir in shared_link_dirs(&bin_path) {
-                remove_links_into(&dir, &installed_path, &mut removed_symlinks);
-            }
-
-            let mut remove_action = |path: &Path| -> FileSystemResult<()> {
-                if path.extension() == Some(&OsString::from("desktop"))
-                    && let Ok(real_path) = fs::read_link(path)
-                    && real_path.parent() == Some(&installed_path)
-                {
-                    trace!("removing desktop file: {}", path.display());
-                    let _ = fs::remove_file(path);
-                }
-                Ok(())
-            };
-            // A missing desktop or icon directory means there is nothing of
-            // ours in it, not a reason to abandon the removal half-done.
-            let desktop_path = self.config.get_desktop_path()?;
-            if desktop_path.is_dir() {
-                walk_dir(&desktop_path, &mut remove_action)?;
-            }
-
-            let mut remove_action = |path: &Path| -> FileSystemResult<()> {
-                if let Ok(real_path) = fs::read_link(path)
-                    && real_path.parent() == Some(&installed_path)
-                {
-                    trace!("removing icon symlink: {}", path.display());
-                    let _ = fs::remove_file(path);
-                }
-                Ok(())
-            };
-            let icons_path = self.config.get_icons_path();
-            if icons_path.is_dir() {
-                walk_dir(icons_path, &mut remove_action)?;
-            }
+            removed_symlinks.extend(remove_install_links(
+                &self.config,
+                &installed_path,
+                self.package.provides.as_deref(),
+            )?);
         }
 
         // Calculate directory size before removal for logging

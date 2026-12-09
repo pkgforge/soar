@@ -17,7 +17,7 @@ use soar_config::{
 };
 use soar_db::{
     models::types::PackageFile,
-    repository::core::{CoreRepository, InstalledPackageWithPortable, NewInstalledPackage},
+    repository::core::{CoreRepository, NewInstalledPackage},
 };
 use soar_dl::{
     download::Download,
@@ -27,12 +27,7 @@ use soar_dl::{
     types::{OverwriteMode, Progress},
 };
 use soar_events::{BuildStage, EventSinkHandle, InstallStage, OperationId, SoarEvent};
-use soar_utils::{
-    error::FileSystemResult,
-    fs::{safe_remove, walk_dir},
-    hash::calculate_checksum,
-    path::is_safe_component,
-};
+use soar_utils::{hash::calculate_checksum, path::is_safe_component};
 use tracing::{debug, trace, warn};
 
 use crate::{
@@ -40,9 +35,7 @@ use crate::{
     constants::INSTALL_MARKER_FILE,
     database::{connection::DieselDatabase, models::Package},
     error::{ErrorContext, SoarError},
-    package::{
-        local::local_path_from_url, remove::remove_provide_symlinks, update_info::UpdateInfo,
-    },
+    package::{local::local_path_from_url, remove::remove_install_links, update_info::UpdateInfo},
     utils::get_extract_dir,
 };
 
@@ -611,6 +604,9 @@ pub struct InstallTarget {
     pub package: Package,
     pub existing_install: Option<crate::database::models::InstalledPackage>,
     pub pinned: bool,
+    /// Install beside the package's other versions instead of replacing
+    /// them, as asking for a version by name does.
+    pub keep_others: bool,
     pub profile: Option<String>,
     pub portable: Option<String>,
     pub portable_home: Option<String>,
@@ -1614,62 +1610,23 @@ impl PackageInstaller {
         }
 
         if !unlinked {
-            self.db.with_conn(|conn| {
+            let others = self.db.with_conn(|conn| {
                 CoreRepository::unlink_others(
                     conn,
                     pkg_name,
                     &self.package.repo_name,
                     pkg_id,
                     self.package.pkg_family.as_deref(),
-                    Some(version),
+                    version,
                 )
             })?;
 
-            let alternate_packages: Vec<InstalledPackageWithPortable> =
-                self.db.with_conn(|conn| {
-                    CoreRepository::find_alternates(
-                        conn,
-                        pkg_name,
-                        pkg_id,
-                        self.package.pkg_family.as_deref(),
-                        version,
-                    )
-                })?;
-
-            for alt_pkg in alternate_packages {
-                let installed_path = PathBuf::from(&alt_pkg.installed_path);
-
-                let mut remove_action = |path: &Path| -> FileSystemResult<()> {
-                    if let Ok(real_path) = fs::read_link(path)
-                        && real_path.parent() == Some(&installed_path)
-                    {
-                        safe_remove(path)?;
-                    }
-                    Ok(())
-                };
-                // A directory that was never created holds none of our links,
-                // which is not a reason to fail an install that worked.
-                let desktop_path = self.config.get_desktop_path()?;
-                if desktop_path.is_dir() {
-                    walk_dir(&desktop_path, &mut remove_action)?;
-                }
-
-                let mut remove_action = |path: &Path| -> FileSystemResult<()> {
-                    if let Ok(real_path) = fs::read_link(path)
-                        && real_path.parent() == Some(&installed_path)
-                    {
-                        safe_remove(path)?;
-                    }
-                    Ok(())
-                };
-                let icons_path = self.config.get_icons_path();
-                if icons_path.is_dir() {
-                    walk_dir(&icons_path, &mut remove_action)?;
-                }
-
-                if let Some(ref provides) = alt_pkg.provides {
-                    let bin_path = self.config.get_bin_path()?;
-                    remove_provide_symlinks(&bin_path, provides, &installed_path)?;
+            // This install's links are already in place, so only what still
+            // points into another install is left to remove.
+            for path in others {
+                let path = PathBuf::from(path);
+                if path != self.install_dir {
+                    remove_install_links(&self.config, &path, None)?;
                 }
             }
         }

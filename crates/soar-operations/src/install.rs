@@ -10,7 +10,7 @@ use std::{
 };
 
 use minisign_verify::{PublicKey, Signature};
-use soar_config::utils::default_install_patterns;
+use soar_config::{config::Config, utils::default_install_patterns};
 use soar_core::{
     SoarResult,
     database::{
@@ -393,7 +393,7 @@ fn resolve_all_variants(
     for pkg in all_pkgs {
         let existing_install = installed_packages
             .iter()
-            .find(|ip| ip.pkg_name == pkg.pkg_name)
+            .find(|ip| ip.pkg_name == pkg.pkg_name && is_requested_version(ip, query))
             .cloned();
 
         if let Some(ref existing) = existing_install
@@ -409,6 +409,7 @@ fn resolve_all_variants(
             package: pkg,
             existing_install,
             pinned: query.version.is_some(),
+            keep_others: query.version.is_some(),
             profile: None,
             ..Default::default()
         });
@@ -499,7 +500,7 @@ fn resolve_by_pkg_id(
 
         let existing_install = installed_packages
             .iter()
-            .find(|ip| ip.pkg_name == pkg.pkg_name)
+            .find(|ip| ip.pkg_name == pkg.pkg_name && is_requested_version(ip, query))
             .cloned();
 
         if let Some(ref existing) = existing_install
@@ -513,6 +514,7 @@ fn resolve_by_pkg_id(
             package: pkg,
             existing_install,
             pinned: query.version.is_some(),
+            keep_others: query.version.is_some(),
             profile: None,
             ..Default::default()
         });
@@ -571,9 +573,9 @@ fn resolve_normal(
             let pkg = candidates.into_iter().next().unwrap();
             // Same name from another repository is a different package, so it
             // must not be mistaken for this one already being installed.
-            let installed_pkg = installed_packages
-                .iter()
-                .find(|ip| ip.is_installed && ip.repo_name == pkg.repo_name);
+            let installed_pkg = installed_packages.iter().find(|ip| {
+                ip.is_installed && ip.repo_name == pkg.repo_name && is_requested_version(ip, query)
+            });
 
             if let Some(installed) = installed_pkg
                 && !options.force
@@ -585,6 +587,10 @@ fn resolve_normal(
                 });
             }
 
+            // Resolved first: a snapshot is asked for by a version other than
+            // the one the metadata row carries.
+            let pkg = pkg.resolve(query.version.as_deref());
+
             let existing_install = installed_packages
                 .iter()
                 .find(|ip| {
@@ -594,12 +600,11 @@ fn resolve_normal(
                 })
                 .cloned();
 
-            let pkg = pkg.resolve(query.version.as_deref());
-
             Ok(ResolveResult::Resolved(vec![InstallTarget {
                 package: pkg,
                 existing_install,
                 pinned: query.version.is_some(),
+                keep_others: query.version.is_some(),
                 profile: None,
                 ..Default::default()
             }]))
@@ -611,6 +616,17 @@ fn resolve_normal(
             }))
         }
     }
+}
+
+/// Whether `installed` is what `query` asks for, as far as its version goes.
+///
+/// Naming a version asks for that version, so another installed version does
+/// not satisfy the request. Without one, any installed version does.
+fn is_requested_version(installed: &InstalledPackage, query: &PackageQuery) -> bool {
+    query
+        .version
+        .as_deref()
+        .is_none_or(|version| installed.version == version)
 }
 
 /// The newest version of each distinct package among `packages`.
@@ -801,7 +817,7 @@ pub async fn perform_installation(
                             notes: target.package.notes.clone(),
                         });
                     }
-                    let cleaned = remove_old_versions(&target.package, &db, false, ctx.config());
+                    let cleaned = clear_superseded(&target, &db, ctx.config());
                     if let Err(err) = cleaned {
                         warn!(error = %err, "could not remove the superseded version");
                     }
@@ -810,8 +826,7 @@ pub async fn perform_installation(
                     match err {
                         SoarError::Warning(msg) => {
                             warnings.lock().unwrap().push(msg);
-                            let cleaned =
-                                remove_old_versions(&target.package, &db, false, ctx.config());
+                            let cleaned = clear_superseded(&target, &db, ctx.config());
                             if let Err(err) = cleaned {
                                 warn!(error = %err, "could not remove the superseded version");
                             }
@@ -868,6 +883,31 @@ pub async fn perform_installation(
 /// enforced by checksum verification.
 fn source_skips_integrity_gate(pkg: &Package) -> bool {
     pkg.repo_name == "local" || pkg.ghcr_pkg.is_some()
+}
+
+/// Clears what a finished install of `target` replaces.
+///
+/// An install beside other versions replaces none of them, only an older
+/// record for its own directory.
+fn clear_superseded(
+    target: &InstallTarget,
+    db: &DieselDatabase,
+    config: &Config,
+) -> SoarResult<()> {
+    if !target.keep_others {
+        return remove_old_versions(&target.package, db, false, config);
+    }
+    let pkg = &target.package;
+    db.with_conn(|conn| {
+        CoreRepository::delete_replaced(
+            conn,
+            pkg.pkg_id.as_deref(),
+            pkg.pkg_family.as_deref(),
+            &pkg.pkg_name,
+            &pkg.repo_name,
+        )
+    })?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

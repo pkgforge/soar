@@ -77,6 +77,13 @@ pub async fn remove_packages(
         );
     }
 
+    for linked in &report.relinked {
+        info!(
+            "Linked {}:{} ({}) in its place",
+            linked.pkg_name, linked.repo_name, linked.version
+        );
+    }
+
     for failed in &report.failed {
         error!("Failed to remove {}: {}", failed.pkg_name, failed.error);
     }
