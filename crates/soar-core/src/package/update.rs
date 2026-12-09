@@ -110,6 +110,13 @@ pub fn remove_old_versions(
         for id in &cleared {
             CoreRepository::delete(conn, *id)?;
         }
+        CoreRepository::delete_replaced(
+            conn,
+            pkg_id.as_deref(),
+            pkg_family.as_deref(),
+            pkg_name,
+            repo_name,
+        )?;
         Ok::<_, diesel::result::Error>(())
     })?;
 

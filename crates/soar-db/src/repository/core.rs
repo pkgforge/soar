@@ -752,6 +752,44 @@ impl CoreRepository {
             .load(conn)
     }
 
+    /// Deletes older records that point at the newest record's directory.
+    ///
+    /// Reinstalling into the same directory replaces what is in it, so an
+    /// older record there describes files that are gone. Only the record is
+    /// removed: the directory is the newest install's.
+    pub fn delete_replaced(
+        conn: &mut SqliteConnection,
+        pkg_id: Option<&str>,
+        pkg_family: Option<&str>,
+        pkg_name: &str,
+        repo_name: &str,
+    ) -> QueryResult<usize> {
+        let latest: Option<(i32, String)> = packages::table
+            .filter(match_pkg_id(pkg_id))
+            .filter(match_pkg_family(pkg_family))
+            .filter(packages::pkg_name.eq(pkg_name))
+            .filter(packages::repo_name.eq(repo_name))
+            .order(packages::id.desc())
+            .select((packages::id, packages::installed_path))
+            .first(conn)
+            .optional()?;
+
+        let Some((latest_id, latest_path)) = latest else {
+            return Ok(0);
+        };
+
+        diesel::delete(
+            packages::table
+                .filter(match_pkg_id(pkg_id))
+                .filter(match_pkg_family(pkg_family))
+                .filter(packages::pkg_name.eq(pkg_name))
+                .filter(packages::repo_name.eq(repo_name))
+                .filter(packages::id.ne(latest_id))
+                .filter(packages::installed_path.eq(latest_path)),
+        )
+        .execute(conn)
+    }
+
     /// Deletes old package versions (all except the newest one).
     /// If `force` is true, deletes pinned packages too. Otherwise only unpinned packages.
     pub fn delete_old_packages(
@@ -834,5 +872,50 @@ impl CoreRepository {
         diesel::update(packages::table.filter(packages::id.eq(id)))
             .set(packages::unlinked.eq(false))
             .execute(conn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{connection::DbConnection, migration::DbType};
+
+    fn add(conn: &mut SqliteConnection, version: &str, path: &str) -> i32 {
+        CoreRepository::insert(
+            conn,
+            &NewPackage {
+                repo_name: "local",
+                pkg_name: "demo",
+                version,
+                installed_path: path,
+                installed_date: "2026-12-09 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn ids(conn: &mut SqliteConnection) -> Vec<i32> {
+        packages::table
+            .select(packages::id)
+            .order(packages::id.asc())
+            .load(conn)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reinstall_replaces_the_record_for_its_directory() {
+        let mut db = DbConnection::open(":memory:", DbType::Core).unwrap();
+        let conn = db.conn();
+        let other = add(conn, "1", "/packages/demo-1");
+        add(conn, "2", "/packages/demo-2");
+        let latest = add(conn, "2", "/packages/demo-2");
+
+        let deleted = CoreRepository::delete_replaced(conn, None, None, "demo", "local").unwrap();
+
+        assert_eq!(deleted, 1);
+        assert_eq!(ids(conn), [other, latest]);
     }
 }
