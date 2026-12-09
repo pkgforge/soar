@@ -27,6 +27,15 @@ fn get_migrations(db_type: &DbType) -> EmbeddedMigrations {
     }
 }
 
+/// Whether `conn` has migrations still to run.
+///
+/// A check that cannot complete counts as pending, so a caller falls back to
+/// migrating rather than reading a schema it does not know.
+pub(crate) fn has_pending(conn: &mut SqliteConnection, db_type: &DbType) -> bool {
+    conn.has_pending_migration(get_migrations(db_type))
+        .unwrap_or(true)
+}
+
 /// The date prefix of the migrations that create the schema soar had before it
 /// used Diesel. A database from then already holds those tables.
 const PRE_DIESEL_BASELINE: &str = "20251019";
