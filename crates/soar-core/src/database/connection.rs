@@ -29,9 +29,12 @@ impl DieselDatabase {
         })
     }
 
-    /// Opens a core database connection in read-only mode (no WAL, no migrations).
+    /// Opens a core database connection in read-only mode.
+    ///
+    /// A schema older than this soar's is migrated in a private copy, since
+    /// the file cannot be written.
     pub fn open_core_readonly<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let conn = DbConnection::open_readonly(path)
+        let conn = DbConnection::open_readonly_migrated(path, DbType::Core)
             .map_err(|e| SoarError::Custom(format!("opening core database (readonly): {}", e)))?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),

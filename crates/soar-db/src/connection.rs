@@ -6,12 +6,12 @@
 //! - **Core database**: Tracks installed packages
 //! - **Metadata databases**: One per repository, contains package metadata
 
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, fs, io, path::Path};
 
 use diesel::{Connection, ConnectionError, RunQueryDsl, SqliteConnection, sql_query};
 use tracing::{debug, trace};
 
-use crate::migration::{DbType, apply_migrations, migrate_metadata_json_to_jsonb};
+use crate::migration::{DbType, apply_migrations, has_pending, migrate_metadata_json_to_jsonb};
 
 /// How long to wait for another process to let go of the database.
 ///
@@ -103,6 +103,46 @@ impl DbConnection {
         trace!("read-only database connection established");
 
         debug!(path = %path_str, "read-only database opened successfully");
+        Ok(Self {
+            conn,
+        })
+    }
+
+    /// Opens a database in read-only mode with its schema brought up to date.
+    ///
+    /// A database written by an older soar can lack columns this one reads,
+    /// and without write access it cannot be migrated in place. Such a
+    /// database is copied, the copy is migrated, and the result is read from
+    /// memory. The file itself is left for a privileged run to migrate.
+    pub fn open_readonly_migrated<P: AsRef<Path>>(
+        path: P,
+        db_type: DbType,
+    ) -> Result<Self, ConnectionError> {
+        let mut db = Self::open_readonly(&path)?;
+        if !has_pending(&mut db.conn, &db_type) {
+            return Ok(db);
+        }
+        debug!(
+            path = %path.as_ref().display(),
+            "read-only database needs migrating; migrating a copy"
+        );
+
+        let bad = |e: &dyn std::fmt::Display| ConnectionError::BadConnection(e.to_string());
+        let mut copy = tempfile::NamedTempFile::new().map_err(|e| bad(&e))?;
+        let mut source = fs::File::open(&path).map_err(|e| bad(&e))?;
+        io::copy(&mut source, copy.as_file_mut()).map_err(|e| bad(&e))?;
+        let mut migrated = SqliteConnection::establish(&copy.path().to_string_lossy())?;
+        // An in-memory database cannot read a WAL-mode header.
+        sql_query("PRAGMA journal_mode = DELETE;")
+            .execute(&mut migrated)
+            .map_err(|e| bad(&e))?;
+        apply_migrations(&mut migrated, &db_type).map_err(|e| bad(&e))?;
+        let bytes = migrated.serialize_database_to_buffer();
+        let bytes = bytes.try_as_slice().map_err(|e| bad(&e))?;
+
+        let mut conn = SqliteConnection::establish(":memory:")?;
+        conn.deserialize_readonly_database_from_buffer(bytes)
+            .map_err(|e| bad(&e))?;
         Ok(Self {
             conn,
         })
@@ -439,5 +479,48 @@ mod tests {
         .get_result::<Count>(db.conn())
         .unwrap();
         assert_eq!(tables.n, 1);
+    }
+
+    /// A read-only WAL core database one migration behind this soar, holding
+    /// one package.
+    fn database_one_migration_behind(path: &Path) {
+        let mut conn = SqliteConnection::establish(&path.to_string_lossy()).unwrap();
+        prepare(&mut conn).unwrap();
+        while conn.pending_migrations(CORE_MIGRATIONS).unwrap().len() > 1 {
+            conn.run_next_migration(CORE_MIGRATIONS).unwrap();
+        }
+        add_package(&mut conn, 1, false);
+        drop(conn);
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[test]
+    fn readonly_reads_an_older_schema_through_a_migrated_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("soar.db");
+        database_one_migration_behind(&path);
+        let before = fs::read(&path).unwrap();
+
+        let mut db = DbConnection::open_readonly_migrated(&path, DbType::Core).unwrap();
+
+        assert!(!has_pending(db.conn(), &DbType::Core));
+        let rows = sql_query("SELECT count(*) AS n FROM packages")
+            .get_result::<Count>(db.conn())
+            .unwrap();
+        assert_eq!(rows.n, 1);
+        assert_eq!(fs::read(&path).unwrap(), before, "the file was written");
+    }
+
+    #[test]
+    fn readonly_sees_a_current_schema_as_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("soar.db");
+        drop(DbConnection::open(&path, DbType::Core).unwrap());
+
+        let mut db = DbConnection::open_readonly(&path).unwrap();
+
+        assert!(!has_pending(db.conn(), &DbType::Core));
     }
 }
