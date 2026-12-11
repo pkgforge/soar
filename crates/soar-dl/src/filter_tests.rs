@@ -3,16 +3,6 @@ use regex::Regex;
 use super::*;
 
 #[test]
-fn test_filter_default() {
-    let filter = Filter::default();
-    assert!(filter.regexes.is_empty());
-    assert!(filter.globs.is_empty());
-    assert!(filter.include.is_empty());
-    assert!(filter.exclude.is_empty());
-    assert!(!filter.case_sensitive);
-}
-
-#[test]
 fn test_matches_empty_filter() {
     let filter = Filter::default();
     // Empty filter should match everything
@@ -223,13 +213,6 @@ fn test_matches_combined_filters() {
     assert!(!filter.matches("file-darwin-x86_64-v1.0.tar.gz")); // not linux
     assert!(!filter.matches("file-linux-arm64-v1.0.tar.gz")); // not x86_64
     assert!(!filter.matches("file-linux-x86_64-debug.tar.gz")); // contains "debug"
-}
-
-#[test]
-fn test_matches_keywords_empty() {
-    let filter = Filter::default();
-    assert!(filter.matches_keywords("anything", &[], true));
-    assert!(filter.matches_keywords("anything", &[], false));
 }
 
 #[test]

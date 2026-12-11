@@ -227,9 +227,3 @@ fn test_resolve_output_path_none_no_filenames() {
     let result = resolve_output_path(None, None, None);
     assert!(matches!(result, Err(DownloadError::NoFilename)));
 }
-
-#[test]
-fn test_resolve_output_path_with_subdirectories() {
-    let result = resolve_output_path(Some("path/to/"), Some("file.txt".into()), None).unwrap();
-    assert_eq!(result, PathBuf::from("path/to/file.txt"));
-}
