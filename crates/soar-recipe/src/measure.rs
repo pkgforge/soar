@@ -35,9 +35,8 @@ pub struct Measured {
 /// be in it. Every ELF file that is installed must be built for the
 /// artifact's architecture.
 pub fn measure(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measured, String> {
-    let packing = packing_of(path)?;
-    let abi = match packing {
-        Packing::Plain => single_abi(path, artifact)?,
+    let (format, abi) = match packing_of(path)? {
+        Packing::Plain => (Format::Binary, single_abi(path, artifact)?),
         Packing::Compressed => {
             fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
             compak::extract_archive(path, scratch).map_err(|e| e.to_string())?;
@@ -46,24 +45,19 @@ pub fn measure(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measu
             let [file] = files.as_slice() else {
                 return Err("it decompresses to more than one file".to_owned());
             };
-            single_abi(file, artifact)?
+            (Format::Binary, single_abi(file, artifact)?)
         }
-        Packing::Archive => archive_abi(path, artifact, scratch)?,
+        Packing::Archive => return archive(path, artifact, scratch),
         Packing::Appimage => {
             installs_whole(artifact, "an AppImage")?;
             outer_machine(path, artifact.arch)?;
-            appimage_abi(path, artifact.arch)?
+            (Format::Appimage, appimage_abi(path, artifact.arch)?)
         }
         Packing::Onelf => {
             installs_whole(artifact, "a onelf")?;
             outer_machine(path, artifact.arch)?;
-            Abi::Bundled
+            (Format::Onelf, Abi::Bundled)
         }
-    };
-    let format = match packing {
-        Packing::Plain | Packing::Compressed | Packing::Archive => Format::Binary,
-        Packing::Appimage => Format::Appimage,
-        Packing::Onelf => Format::Onelf,
     };
     Ok(Measured {
         format,
@@ -345,7 +339,9 @@ fn find_all(path: &Path, magic: &[u8], from: u64) -> Result<Vec<u64>, String> {
     }
 }
 
-fn archive_abi(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Abi, String> {
+/// Measures an archive by the files it installs: a onelf or an AppImage
+/// among them makes the artifact one, and plain programs keep it a binary.
+fn archive(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measured, String> {
     if artifact.install.is_empty() {
         return Err("it is an archive, so it needs `install`".to_owned());
     }
@@ -375,20 +371,34 @@ fn archive_abi(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Abi, 
             .and_then(|n| n.to_str())
             .is_some_and(is_loader)
     });
+    let mut format = Format::Binary;
     let mut abi = Abi::Static;
     for file in files {
         let opened = File::open(&file).map_err(|e| e.to_string())?;
         let relative = file.strip_prefix(scratch).unwrap_or(&file);
         let at = |e: String| format!("{}: {e}", relative.display());
-        if let Some(elf) = elf::read(&opened).map_err(at)? {
-            if bundles_loader {
-                check_machine(&elf, artifact.arch).map_err(at)?;
-            } else {
-                abi = combine(abi, elf_abi(&elf, artifact.arch).map_err(at)?);
+        let Some(elf) = elf::read(&opened).map_err(at)? else {
+            continue;
+        };
+        check_machine(&elf, artifact.arch).map_err(at)?;
+        let found = match packing_of(&file).map_err(at)? {
+            Packing::Onelf => {
+                format = Format::Onelf;
+                Abi::Bundled
             }
-        }
+            Packing::Appimage => {
+                format = Format::Appimage;
+                appimage_abi(&file, artifact.arch).map_err(at)?
+            }
+            _ if bundles_loader => Abi::Bundled,
+            _ => elf_abi(&elf, artifact.arch).map_err(at)?,
+        };
+        abi = combine(abi, found);
     }
-    Ok(if bundles_loader { Abi::Bundled } else { abi })
+    Ok(Measured {
+        format,
+        abi,
+    })
 }
 
 fn join(root: &str, path: &str) -> String {

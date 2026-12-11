@@ -209,3 +209,31 @@ fn a_onelf_or_appimage_installs_whole() {
     assert!(installs_whole(&artifact, "a onelf").is_err());
     assert!(installs_whole(&installing(&[]), "a onelf").is_ok());
 }
+
+#[test]
+fn an_archive_is_measured_by_what_it_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut onelf = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let mut footer = [0u8; ONELF_FOOTER_SIZE];
+    footer[..8].copy_from_slice(&ONELF_MAGIC);
+    footer[68..76].copy_from_slice(&ONELF_END_MAGIC);
+    onelf.extend_from_slice(&footer);
+    let archive = tarball(
+        dir.path(),
+        &[("tool", onelf), ("LICENSE", b"text".to_vec())],
+    );
+
+    let measured = measure(
+        &archive,
+        &installing(&["tool", "LICENSE"]),
+        &dir.path().join("scratch"),
+    )
+    .unwrap();
+    assert_eq!(
+        measured,
+        Measured {
+            format: Format::Onelf,
+            abi: Abi::Bundled,
+        }
+    );
+}

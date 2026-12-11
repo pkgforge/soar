@@ -17,7 +17,9 @@ type Format =
   ## Plain executables, whether the file is one, is compressed, or is an
   ## archive that `install` takes them out of.
   | binary
+  ## An AppImage, as the file itself or taken out of an archive.
   | appimage
+  ## A onelf, as the file itself or taken out of an archive.
   | onelf
 
 ## Where releases come from, and how a release becomes a version.
