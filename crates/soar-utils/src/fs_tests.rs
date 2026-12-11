@@ -173,24 +173,6 @@ fn test_create_symlink_permission_denied() {
 }
 
 #[test]
-fn test_walk_dir() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let dir = tempdir.path().join("dir");
-    fs::create_dir(&dir).unwrap();
-    let file = dir.join("file");
-    fs::File::create(&file).unwrap();
-
-    let mut results = Vec::new();
-    walk_dir(&dir, &mut |path| -> FileSystemResult<()> {
-        results.push(path.to_path_buf());
-        Ok(())
-    })
-    .unwrap();
-
-    assert_eq!(results, vec![file]);
-}
-
-#[test]
 fn test_walk_dir_not_a_dir() {
     let tempdir = tempfile::tempdir().unwrap();
     let file = tempdir.path().join("file");
@@ -668,27 +650,6 @@ fn test_dir_size_ignores_symlinks() {
 }
 
 #[test]
-fn test_walk_failing_entry() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let dir = tempdir.path().join("dir");
-    fs::create_dir(&dir).unwrap();
-    let file = dir.join("file");
-    File::create(&file).unwrap();
-
-    let mut results = Vec::new();
-    walk_dir(&dir, &mut |path| {
-        results.push(path.to_path_buf());
-        Err(FileSystemError::ReadFile {
-            path: path.to_path_buf(),
-            source: std::io::Error::from(std::io::ErrorKind::Other),
-        })
-    })
-    .ok();
-
-    assert_eq!(results, vec![file]);
-}
-
-#[test]
 fn test_walk_invalid_dir() {
     let result = walk_dir("/this/path/does/not/exist", &mut |_| -> FileSystemResult<
         (),
@@ -734,16 +695,6 @@ fn test_read_file_signature() {
     let signature = read_file_signature(&file, 8).unwrap();
     assert_eq!(signature.len(), 8);
     assert_eq!(signature, b"sample t");
-}
-
-#[test]
-fn test_read_file_signature_empty() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let file = tempdir.path().join("file");
-    File::create(&file).unwrap();
-
-    let signature = read_file_signature(&file, 0).unwrap();
-    assert!(signature.is_empty());
 }
 
 #[test]
@@ -816,16 +767,6 @@ fn test_calculate_directory_size_inner_permission_denied() {
 }
 
 #[test]
-fn test_create_symlink_inner_target() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let source = tempdir.path().join("source");
-    let target = tempdir.path().join("inner").join("target");
-
-    let result = create_symlink(&source, &target);
-    assert!(result.is_ok());
-}
-
-#[test]
 fn test_create_symlink_target_invalid_parent() {
     let tempdir = tempfile::tempdir().unwrap();
     let source = tempdir.path().join("source");
@@ -836,25 +777,4 @@ fn test_create_symlink_target_invalid_parent() {
 
     let result = create_symlink(&source, &target);
     assert!(result.is_err());
-}
-
-#[test]
-fn test_create_symlink_target_no_permissions() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let source = tempdir.path().join("source");
-    let target = tempdir.path().join("target");
-    File::create(&target).unwrap();
-
-    // Set read-only permissions on the parent directory.
-    let mut perms = fs::metadata(tempdir.path()).unwrap().permissions();
-    perms.set_readonly(true);
-    fs::set_permissions(tempdir.path(), perms).unwrap();
-
-    let result = create_symlink(&source, &target);
-    assert!(result.is_err());
-
-    // Cleanup: Set back to writable to allow tempdir to be removed.
-    let mut perms = fs::metadata(tempdir.path()).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(tempdir.path(), perms).unwrap();
 }

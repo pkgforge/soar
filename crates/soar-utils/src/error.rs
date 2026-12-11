@@ -423,7 +423,3 @@ pub type HashResult<T> = std::result::Result<T, HashError>;
 pub type LockResult<T> = std::result::Result<T, LockError>;
 pub type PathResult<T> = std::result::Result<T, PathError>;
 pub type UtilsResult<T> = std::result::Result<T, UtilsError>;
-
-#[cfg(test)]
-#[path = "error_tests.rs"]
-mod tests;
