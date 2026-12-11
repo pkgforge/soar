@@ -146,7 +146,6 @@ impl UrlPackage {
             .map(|s| s.to_lowercase())
             .unwrap_or_else(|| package.rsplit('/').next().unwrap_or(package).to_lowercase());
 
-        // Normalize version by stripping "v" prefix for consistency
         let version = version_override
             .map(|v| v.strip_prefix('v').unwrap_or(v).to_string())
             .unwrap_or_else(|| tag.strip_prefix('v').unwrap_or(&tag).to_string());
@@ -194,11 +193,10 @@ impl UrlPackage {
             return Err(SoarError::Custom(format!("Invalid URL: {}", url)));
         }
 
-        // Extract filename from URL path
         let filename = url
             .rsplit('/')
             .next()
-            .and_then(|s| s.split('?').next()) // Remove query params
+            .and_then(|s| s.split('?').next())
             .ok_or_else(|| SoarError::Custom("Could not extract filename from URL".into()))?;
 
         if filename.is_empty() {
@@ -207,15 +205,12 @@ impl UrlPackage {
             ));
         }
 
-        // Detect package type from extension or use override
         let pkg_type = pkg_type_override
             .map(|s| s.to_lowercase())
             .or_else(|| detect_pkg_type(filename));
 
-        // Extract name and version from filename
         let (extracted_name, extracted_version) = parse_filename(filename);
 
-        // Apply overrides or use extracted values
         let pkg_name = name_override
             .map(|s| s.to_lowercase())
             .unwrap_or(extracted_name);
@@ -305,15 +300,12 @@ fn strip_ghcr_prefix(input: &str) -> Option<&str> {
 fn extract_family_from_url(url: &str) -> Option<String> {
     let url = url.trim().to_lowercase();
 
-    // Remove protocol
     let without_protocol = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
 
-    // Split into host and path
     let (host, path) = without_protocol.split_once('/')?;
 
-    // Take first two path segments
     let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).take(2).collect();
 
     if parts.len() >= 2 {
@@ -449,7 +441,6 @@ pub fn parse_filename(filename: &str) -> (String, String) {
         .unwrap()
     });
 
-    // Remove extension(s) for parsing
     let base = strip_platform_words(&remove_extensions(filename));
 
     if let Some(caps) = re.captures(&base) {
@@ -465,7 +456,6 @@ pub fn parse_filename(filename: &str) -> (String, String) {
 
         (name, version)
     } else {
-        // Fallback: use entire base as name, unknown version
         (base.to_lowercase(), "unknown".to_string())
     }
 }

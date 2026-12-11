@@ -5,7 +5,6 @@ use super::*;
 #[test]
 fn test_matches_empty_filter() {
     let filter = Filter::default();
-    // Empty filter should match everything
     assert!(filter.matches("anything"));
     assert!(filter.matches(""));
     assert!(filter.matches("test.tar.gz"));

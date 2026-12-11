@@ -100,7 +100,6 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
         }
     }
 
-    // Re-create symlinks
     let symlinks = mangle_package_symlinks(
         &install_dir,
         &bin_dir,

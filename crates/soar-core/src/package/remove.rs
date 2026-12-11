@@ -301,7 +301,6 @@ impl PackageRemover {
 
         self.run_pre_remove_hook()?;
 
-        // Track removed symlinks for logging
         let mut removed_symlinks: Vec<PathBuf> = Vec::new();
 
         // to prevent accidentally removing required files by other package,
@@ -316,7 +315,6 @@ impl PackageRemover {
             )?);
         }
 
-        // Calculate directory size before removal for logging
         let dir_size = fs::read_dir(&self.package.installed_path)
             .ok()
             .map(|entries| {
@@ -382,7 +380,6 @@ impl PackageRemover {
             CoreRepository::delete(conn, package_id)
         })?;
 
-        // Log removed symlinks at debug level
         for symlink in &removed_symlinks {
             debug!("removed symlink: {}", symlink.display());
         }

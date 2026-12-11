@@ -68,7 +68,6 @@ pub fn format_bytes(bytes: u64, precision: usize) -> String {
 pub fn parse_bytes(s: &str) -> BytesResult<u64> {
     let mut size = s.trim().to_uppercase();
 
-    // If it's a number, just return it
     if let Ok(v) = size.parse::<u64>() {
         return Ok(v);
     };

@@ -177,7 +177,6 @@ fn test_resolve_output_path_trailing_slash() {
         Some("from_header.txt".into()),
     )
     .unwrap();
-    // Should prefer header filename
     assert_eq!(result, PathBuf::from("downloads/from_header.txt"));
 }
 

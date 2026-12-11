@@ -320,7 +320,6 @@ impl Config {
         let selected_set: HashSet<&str> = selected_repos.iter().map(|s| s.as_ref()).collect();
 
         for repo_info in get_platform_repositories().into_iter() {
-            // Check if repository supports the current platform
             if !repo_info.platforms.contains(&current_platform.as_str()) {
                 continue;
             }
@@ -340,7 +339,6 @@ impl Config {
             });
         }
 
-        // Filter by selected repositories if specified
         let repositories = if selected_repos.is_empty() {
             repositories
         } else {
@@ -350,7 +348,6 @@ impl Config {
                 .collect()
         };
 
-        // Show warning if no repositories are available for this platform
         if repositories.is_empty() {
             if selected_repos.is_empty() {
                 warn!(

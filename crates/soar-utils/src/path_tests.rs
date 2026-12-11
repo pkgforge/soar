@@ -88,7 +88,6 @@ fn test_xdg_directories() {
     let home = home_dir();
     assert_eq!(home, PathBuf::from("/tmp/home"));
 
-    // Test without XDG variables set
     remove_env("XDG_CONFIG_HOME");
     remove_env("XDG_DATA_HOME");
     remove_env("XDG_CACHE_HOME");
@@ -104,7 +103,6 @@ fn test_xdg_directories() {
     assert!(data.is_absolute());
     assert!(cache.is_absolute());
 
-    // Test with XDG variables set
     set_env("XDG_CONFIG_HOME", "/tmp/config");
     set_env("XDG_DATA_HOME", "/tmp/data");
     set_env("XDG_CACHE_HOME", "/tmp/cache");
@@ -154,22 +152,18 @@ fn test_resolve_path() {
 
     assert!(resolve_path("").is_err());
 
-    // Absolute path
     assert_eq!(
         resolve_path("/absolute/path").unwrap(),
         PathBuf::from("/absolute/path")
     );
 
-    // Relative path
     let expected_relative = env::current_dir().unwrap().join("relative/path");
     assert_eq!(resolve_path("relative/path").unwrap(), expected_relative);
 
-    // Tilde path
     let home = home_dir();
     assert_eq!(resolve_path("~/path").unwrap(), home.join("path"));
     assert_eq!(resolve_path("~").unwrap(), home);
 
-    // Tilde not at start
     let expected_tilde_middle = env::current_dir().unwrap().join("not/at/~/start");
     assert_eq!(
         resolve_path("not/at/~/start").unwrap(),
@@ -177,7 +171,6 @@ fn test_resolve_path() {
     );
     remove_env("HOME");
 
-    // Unclosed variable
     let result = resolve_path("${VAR");
     assert!(result.is_err());
 
@@ -189,11 +182,9 @@ fn test_resolve_path() {
 #[test]
 #[serial]
 fn test_home_dir() {
-    // Test with HOME set
     set_env("HOME", "/tmp/home");
     assert_eq!(home_dir(), PathBuf::from("/tmp/home"));
 
-    // Test with HOME unset
     remove_env("HOME");
     let user = get_username().unwrap_or_else(|| nix::unistd::Uid::current().to_string());
     let expected = PathBuf::from(format!("/home/{user}"));
@@ -205,16 +196,13 @@ fn test_home_dir() {
 fn test_expand_variables_edge_cases() {
     set_env("HOME", "/tmp/home");
 
-    // Dollar at the end
     assert_eq!(expand_variables("path/$", &no_rename).unwrap(), "path/$");
 
-    // Dollar with invalid char
     assert_eq!(
         expand_variables("path/$!invalid", &no_rename).unwrap(),
         "path/$!invalid"
     );
 
-    // Multiple variables
     set_env("VAR1", "val1");
     set_env("VAR2", "val2");
     assert_eq!(
@@ -224,7 +212,6 @@ fn test_expand_variables_edge_cases() {
     remove_env("VAR1");
     remove_env("VAR2");
 
-    // Tilde expansion
     let home_str = home_dir().to_string_lossy().to_string();
     assert_eq!(
         expand_variables("~/path", &no_rename).unwrap(),
@@ -249,7 +236,6 @@ fn test_resolve_path_invalid_cwd() {
     let result = resolve_path("relative/path");
     assert!(result.is_err());
 
-    // Restore cwd
     env::set_current_dir(original_cwd).unwrap();
 }
 

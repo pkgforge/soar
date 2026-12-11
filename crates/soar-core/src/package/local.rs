@@ -118,7 +118,6 @@ impl LocalPackage {
             .map(|s| s.to_lowercase())
             .unwrap_or(extracted_name);
 
-        // Normalize version by stripping a leading "v" for consistency.
         let version = version_override
             .map(|v| v.strip_prefix('v').unwrap_or(v).to_string())
             .unwrap_or(extracted_version);

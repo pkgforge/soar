@@ -85,7 +85,6 @@ pub fn resolve_removals(
             ));
         }
 
-        // Normal case: find matching installed packages
         let installed_pkgs: Vec<InstalledPackage> = diesel_db
             .with_conn(|conn| {
                 CoreRepository::list_filtered(

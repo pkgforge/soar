@@ -58,7 +58,6 @@ fn test_ensure_dir_exists_permission_denied() {
     let read_only_dir = dir.path().join("read_only");
     fs::create_dir(&read_only_dir).unwrap();
 
-    // Set read-only permissions on the directory.
     let mut perms = fs::metadata(&read_only_dir).unwrap().permissions();
     perms.set_readonly(true);
     fs::set_permissions(&read_only_dir, perms).unwrap();
@@ -81,7 +80,6 @@ fn test_standard_safe_remove_permission_denied() {
     let file_path = sub_dir.join("file.txt");
     fs::write(&file_path, "content").unwrap();
 
-    // Set read-only permissions on the parent directory.
     let mut perms = fs::metadata(&sub_dir).unwrap().permissions();
     perms.set_readonly(true);
     fs::set_permissions(&sub_dir, perms).unwrap();
@@ -103,7 +101,6 @@ fn test_safe_remove_dir_permission_denied() {
     let file_path = sub_dir.join("file.txt");
     fs::write(&file_path, "content").unwrap();
 
-    // Set read-only permissions on the parent directory.
     let mut perms = fs::metadata(&sub_dir).unwrap().permissions();
     perms.set_readonly(true);
     fs::set_permissions(&sub_dir, perms).unwrap();
@@ -158,7 +155,6 @@ fn test_create_symlink_permission_denied() {
     let target = dir.path().join("target");
     fs::write(&source, "content").unwrap();
 
-    // Set read-only permissions on the parent directory.
     let mut perms = fs::metadata(dir.path()).unwrap().permissions();
     perms.set_readonly(true);
     fs::set_permissions(dir.path(), perms).unwrap();

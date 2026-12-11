@@ -33,7 +33,6 @@ fn test_package_resolve() {
         ..Default::default()
     };
 
-    // Resolve with default version
     let resolved = pkg.resolve(None);
     assert_eq!(resolved.download_url, "https://example.com/pkg?tag=v1.0.0");
     assert_eq!(resolved.ghcr_pkg, Some("ghcr.io/pkg:v1.0.0".to_string()));

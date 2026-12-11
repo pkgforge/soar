@@ -235,10 +235,8 @@ fn test_annotated_document() {
     assert!(doc.is_ok());
     let doc_str = doc.unwrap().to_string();
 
-    // Should contain header
     assert!(doc_str.contains("Soar Declarative Package Configuration"));
     assert!(doc_str.contains("soar apply"));
 
-    // Should contain field documentation comments
     assert!(doc_str.contains("#"));
 }

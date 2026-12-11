@@ -92,22 +92,18 @@ fn a_package_may_be_named_after_a_platform() {
 
 #[test]
 fn test_parse_various_filenames() {
-    // Standard pattern
     let (name, ver) = parse_filename("myapp-2.0.1-linux-arm64.AppImage");
     assert_eq!(name, "myapp");
     assert_eq!(ver, "2.0.1");
 
-    // With v prefix
     let (name, ver) = parse_filename("app-v2.0.0.AppImage");
     assert_eq!(name, "app");
     assert_eq!(ver, "2.0.0");
 
-    // Underscore separator
     let (name, ver) = parse_filename("myapp_1.2.3.AppImage");
     assert_eq!(name, "myapp");
     assert_eq!(ver, "1.2.3");
 
-    // No version
     // The platform words in an asset name are not a version, however much
     // the trailing digits of one look like it.
     let (name, ver) = parse_filename("eza_x86_64-unknown-linux-musl.tar.gz");

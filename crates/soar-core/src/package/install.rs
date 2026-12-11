@@ -760,7 +760,6 @@ impl PackageInstaller {
         );
         let profile = config.default_profile.clone();
 
-        // Early validation of extract_root and nested_extract paths
         if let Some(ref extract_root) = target.extract_root {
             validate_relative_path(extract_root, "extract_root")?;
         }
@@ -768,7 +767,6 @@ impl PackageInstaller {
             validate_relative_path(nested_extract, "nested_extract")?;
         }
 
-        // Check if there's a pending install for this exact version we can resume
         let has_pending = db.with_conn(|conn| {
             CoreRepository::has_pending_install(
                 conn,
@@ -812,7 +810,6 @@ impl PackageInstaller {
             let installed_path = install_dir.to_string_lossy();
             let installed_date = Timestamp::now().strftime("%Y-%m-%d %H:%M:%S").to_string();
 
-            // Clean up any orphaned pending installs (different versions) before creating new record
             let orphaned_paths = db.with_conn(|conn| {
                 CoreRepository::delete_pending_installs(conn, pkg_id, pkg_name, repo_name)
             })?;
@@ -1288,7 +1285,6 @@ impl PackageInstaller {
                     if let Some(ref callback) = self.progress_callback {
                         callback(Progress::Aborted);
                     }
-                    // Return error after max retries
                     return Err(last_error
                         .unwrap_or_else(|| {
                             DownloadError::Multiple {
@@ -1332,7 +1328,6 @@ impl PackageInstaller {
                 self.verify_pinned_checksum(&binary, url)?;
             }
 
-            // Run post_download hook for OCI packages
             // For OCI packages, content is directly placed, so post_extract also applies
             self.run_post_download_hook()?;
             self.run_post_extract_hook()?;
@@ -1477,7 +1472,6 @@ impl PackageInstaller {
                 None
             };
 
-            // Handle extract_root: move contents from subdirectory to install root
             if let Some(ref root_dir) = self.extract_root.clone().or(auto_root) {
                 let root_dir = substitute_placeholders(
                     root_dir,
@@ -1506,7 +1500,6 @@ impl PackageInstaller {
                     })?;
                     let root_path = staged;
 
-                    // Move all contents from root_path to install_dir
                     for entry in fs::read_dir(&root_path).with_context(|| {
                         format!("reading extract_root directory {}", root_path.display())
                     })? {
@@ -1541,7 +1534,6 @@ impl PackageInstaller {
             )
             .await?;
 
-            // Handle nested_extract: extract an archive within the package
             if let Some(ref nested_archive) = self.nested_extract {
                 let nested_archive = substitute_placeholders(
                     nested_archive,
@@ -1568,7 +1560,6 @@ impl PackageInstaller {
 
                     fs::remove_file(&archive_path).ok();
 
-                    // Move extracted contents to install_dir
                     let nested_extract_path = PathBuf::from(&nested_extract_dir);
                     if nested_extract_path.exists() {
                         for entry in fs::read_dir(&nested_extract_path).with_context(|| {

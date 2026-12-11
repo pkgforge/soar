@@ -98,7 +98,6 @@ pub async fn check_updates(
             }
         }
     } else {
-        // Check all updatable packages
         let installed_packages: Vec<InstalledPackage> = diesel_db
             .with_conn(CoreRepository::list_updatable)?
             .into_iter()
@@ -203,7 +202,6 @@ fn check_repo_update(
         return Ok(None);
     };
 
-    // Check if the new version is already installed
     let new_version_installed = get_existing(&package, diesel_db)?;
     if let Some(ref installed) = new_version_installed
         && installed.is_installed
@@ -787,7 +785,6 @@ pub async fn perform_update(
         }
     }
 
-    // Update packages.toml for URL packages
     let mut url_updates = Vec::new();
     let diesel_db = ctx.diesel_core_db()?;
     for (pkg_name, new_version, new_url) in url_tracking {

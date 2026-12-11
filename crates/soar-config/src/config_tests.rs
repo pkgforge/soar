@@ -280,11 +280,9 @@ fn test_has_desktop_integration() {
 fn test_get_desktop_path() {
     let config = Config::default_config::<&str>(&[]);
 
-    // Default path based on system mode
     let desktop = config.get_desktop_path().unwrap();
     assert!(desktop.ends_with("applications"));
 
-    // Custom path override
     let mut config = Config::default_config::<&str>(&[]);
     config.desktop_path = Some("/custom/desktop/path".to_string());
     let desktop = config.get_desktop_path().unwrap();

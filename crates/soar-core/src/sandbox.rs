@@ -533,7 +533,6 @@ fn run_sandboxed_command(
     extra_read_paths: &[PathBuf],
     extra_write_paths: &[PathBuf],
 ) -> SoarResult<std::process::ExitStatus> {
-    // If sandbox is disabled, run directly
     if !config.enabled {
         debug!("Sandbox disabled, running command directly");
         let mut cmd = Command::new("sh");
@@ -546,7 +545,7 @@ fn run_sandboxed_command(
             .map_err(|e| SoarError::SandboxExecution(e.to_string()));
     }
 
-    // Check Landlock support. A required sandbox fails closed.
+    // A required sandbox fails closed.
     let supported = is_landlock_supported();
     check_landlock_support(supported, config.required)?;
     if !supported {

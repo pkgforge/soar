@@ -75,7 +75,6 @@ pub async fn compute_diff(
             continue;
         }
 
-        // Find package in metadata
         let found_packages: Vec<Package> = if let Some(ref repo_name) = pkg.repo {
             metadata_mgr
                 .query_repo(repo_name, |conn| {
@@ -238,7 +237,6 @@ pub async fn execute_apply(
     let mut removed_count = 0;
     let mut failed_count = 0;
 
-    // Apply pending version updates for in-sync packages
     for (pkg_name, version) in &diff.pending_version_updates {
         if let Err(e) =
             PackagesConfig::update_package(pkg_name, None, Some(version), Some(packages_path))
@@ -250,7 +248,6 @@ pub async fn execute_apply(
         }
     }
 
-    // Install new packages
     if !diff.to_install.is_empty() {
         let mut version_updates: Vec<(String, String)> = Vec::new();
         for (pkg, target) in &diff.to_install {
@@ -303,7 +300,6 @@ pub async fn execute_apply(
         }
     }
 
-    // Update packages
     if !diff.to_update.is_empty() {
         let mut update_version_updates: Vec<(String, String)> = Vec::new();
         for (pkg, target) in &diff.to_update {
@@ -356,7 +352,6 @@ pub async fn execute_apply(
         }
     }
 
-    // Remove pruned packages
     if !diff.to_remove.is_empty() {
         for pkg in diff.to_remove {
             let op_id = next_op_id();
@@ -461,7 +456,6 @@ fn handle_local_package(
         .next()
         .map(Into::into);
 
-    // Handle version_command packages
     if let Some(ref cmd) = pkg.version_command {
         if let Some(ref declared) = pkg.version {
             let normalized = declared.strip_prefix('v').unwrap_or(declared);
@@ -539,7 +533,6 @@ fn handle_local_package(
         return Ok(());
     }
 
-    // Handle forge packages
     if has_forge_source {
         if let Some(ref declared) = pkg.version {
             let normalized = declared.strip_prefix('v').unwrap_or(declared);
@@ -603,7 +596,6 @@ fn handle_local_package(
         return Ok(());
     }
 
-    // Handle plain URL packages
     if let Some(ref url) = pkg.url {
         if let Some(ref declared) = pkg.version {
             let normalized = declared.strip_prefix('v').unwrap_or(declared);

@@ -782,7 +782,6 @@ async fn handle_cli() -> SoarResult<()> {
 
 #[tokio::main]
 async fn main() {
-    // Install miette's fancy error handler for beautiful error output
     miette::set_hook(Box::new(|_| {
         Box::new(
             miette::MietteHandlerOpts::new()
@@ -795,7 +794,6 @@ async fn main() {
     .ok();
 
     if let Err(err) = handle_cli().await {
-        // Use miette's error display for Diagnostic errors
         eprintln!("{:?}", miette::Report::new(err));
         // Anything driving soar reads the exit code to know whether the work
         // happened, so a failure has to say so.
