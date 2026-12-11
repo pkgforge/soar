@@ -1,4 +1,33 @@
 
+## [0.14.3](https://github.com/pkgforge/soar/compare/v0.14.2...v0.14.3) - 2026-12-11
+
+### ⛰️  Features
+
+- *(install)* Keep several versions of a package side by side ([#250](https://github.com/pkgforge/soar/pull/250)) - ([069fcb2](https://github.com/pkgforge/soar/commit/069fcb2df39b479f664f61f080d983acb8e8c581))
+- *(package)* Detect packages modified outside soar ([#247](https://github.com/pkgforge/soar/pull/247)) - ([75f9446](https://github.com/pkgforge/soar/commit/75f9446312669e41e39bbf5de3282bd5c9ec48f6))
+- *(package)* Support per-file environment variables via bin wrappers ([#246](https://github.com/pkgforge/soar/pull/246)) - ([abd1d9b](https://github.com/pkgforge/soar/commit/abd1d9b9ee549b49d9fa263030f160db43ea366b))
+- *(recipe)* Add the stav recipe format ([#253](https://github.com/pkgforge/soar/pull/253)) - ([9fb30a5](https://github.com/pkgforge/soar/commit/9fb30a512ae11b9d2eeb40d49a72c6bcd7f2be2d))
+- *(url)* Support ptyxis terminal - ([5e9e5d6](https://github.com/pkgforge/soar/commit/5e9e5d63b7a9dbf65ca42b754d710d8291d32855))
+
+### 🐛 Bug Fixes
+
+- *(db)* Read an older schema through a migrated copy ([#252](https://github.com/pkgforge/soar/pull/252)) - ([be27b3a](https://github.com/pkgforge/soar/commit/be27b3a5bc0e036172cc03e716147deb0eb0db1f))
+- *(install)* Drop the stale record on a reinstall in place ([#248](https://github.com/pkgforge/soar/pull/248)) - ([a3eeb24](https://github.com/pkgforge/soar/commit/a3eeb241dc90d81ef1aeae5312a1a48c910e7173))
+- *(install)* Link a script that is named for its package ([#249](https://github.com/pkgforge/soar/pull/249)) - ([03830c4](https://github.com/pkgforge/soar/commit/03830c4068733454bfd212f3763dc9572e533976))
+- *(package)* Link svg icons under hicolor/scalable - ([16e2946](https://github.com/pkgforge/soar/commit/16e2946c5e8206f6e38affd6469d977c8bb59276))
+
+### 🚜 Refactor
+
+- *(core)* Replace chrono with jiff - ([38e9314](https://github.com/pkgforge/soar/commit/38e9314a660301848833bcfd9283249b1b39d031))
+
+### ⚡ Performance
+
+- *(cli)* Use mimalloc as the allocator on musl - ([c78a62b](https://github.com/pkgforge/soar/commit/c78a62b8e5a675e67a9e8c9c428bf488fc01df30))
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.14.2](https://github.com/pkgforge/soar/compare/v0.14.1...v0.14.2) - 2026-11-15
 
 ### ⛰️  Features

@@ -1,4 +1,10 @@
 
+## [0.4.1](https://github.com/pkgforge/soar/compare/soar-events-v0.4.0...soar-events-v0.4.1) - 2026-12-11
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.4.0](https://github.com/pkgforge/soar/compare/soar-events-v0.3.2...soar-events-v0.4.0) - 2026-11-15
 
 ### ⛰️  Features

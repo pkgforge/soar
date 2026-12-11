@@ -1,4 +1,14 @@
 
+## [0.8.2](https://github.com/pkgforge/soar/compare/soar-package-v0.8.1...soar-package-v0.8.2) - 2026-12-11
+
+### 🐛 Bug Fixes
+
+- *(package)* Link svg icons under hicolor/scalable - ([16e2946](https://github.com/pkgforge/soar/commit/16e2946c5e8206f6e38affd6469d977c8bb59276))
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.8.1](https://github.com/pkgforge/soar/compare/soar-package-v0.8.0...soar-package-v0.8.1) - 2026-11-15
 
 ### ⛰️  Features
