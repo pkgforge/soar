@@ -69,10 +69,25 @@ fn a_stale_pin_conflicts_with_the_recipe() {
 }
 
 #[test]
-fn a_pin_for_an_undeclared_arch_fails() {
-    let pin = "artifact riscv64 { url = \"https://example.org/gh.tar.gz\" }\n";
+fn a_pin_cannot_add_an_artifact() {
+    let pin = "artifact riscv64 {\n  arch = riscv64\n  url = \"https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_riscv64.tar.gz\"\n}\n";
+    let problems = |dir: &Path| {
+        let mut problems = Vec::new();
+        repo::load_recipe(&disk_host(known()), dir, "gh", &mut problems);
+        problems
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
     let dir = fixture("arch", |r| r, Some(pin));
-    assert!(error_of(&dir).contains("arch"));
+    let found = problems(&dir);
+    assert!(found.contains("adds artifact `riscv64`"), "{found}");
+
+    let with_riscv = |r: String| r.replace("[x86_64, aarch64]", "[x86_64, aarch64, riscv64]");
+    let dir = fixture("arch-declared", with_riscv, Some(pin));
+    assert_eq!(problems(&dir), "");
 }
 
 #[test]
@@ -107,6 +122,23 @@ fn install_paths_stay_inside() {
 fn the_root_stays_inside_the_archive() {
     let dir = fixture("root", |r| r.replace("root = \"gh_", "root = \"/gh_"), None);
     assert!(error_of(&dir).contains("the root stays inside the archive"));
+}
+
+#[test]
+fn paths_are_written_one_way() {
+    let link = |r: String| {
+        r.replace(
+            "    install {",
+            "    links { \"bin//alias\" = \"gh\" }\n    install {",
+        )
+    };
+    let dir = fixture("spelling", link, None);
+    assert!(error_of(&dir).contains("links stay inside the package"));
+
+    let extra =
+        |r: String| format!("{r}\nextra \"/LICENSE\" {{ url = \"https://example.org/L\" }}\n");
+    let dir = fixture("extra", extra, None);
+    assert!(error_of(&dir).contains("extras stay inside the package"));
 }
 
 #[test]

@@ -78,6 +78,7 @@ struct Artifact {
   check all(keys(self.links), fn(p) = inside(p)) : "links stay inside the package"
   check self.install_as == none || len(self.install) == 0 : "`install_as` is for a single file, so `install` must stay empty"
   check self.install_as == none || inside(self.install_as ?? "") : "`install_as` stays inside the package"
+  check all(keys(self.extras), fn(p) = inside(p)) : "extras stay inside the package"
 }
 
 ## A file that the artifact does not carry, such as a licence.
@@ -135,6 +136,7 @@ struct Package {
   extras:    Map<Str, Extra> = {} block extra
 
   check nonEmpty(self.artifacts) : "a package needs at least one artifact"
+  check all(keys(self.extras), fn(p) = inside(p)) : "extras stay inside the package"
 }
 
 ## The name Go and most of its tools give an architecture.
@@ -144,5 +146,6 @@ fn goarch(a: Arch) -> Str = match a {
   riscv64 => "riscv64"
 }
 
-## Whether the relative path `p` stays inside the directory it starts from.
-fn inside(p: Str) -> Bool = nonEmpty(p) && !startsWith(p, "/") && !contains(split(p, "/"), "..")
+## Whether the relative path `p` stays inside the directory it starts from,
+## written one way only: no `..`, `.` or empty parts.
+fn inside(p: Str) -> Bool = all(split(p, "/"), fn(c) = nonEmpty(c) && c != "." && c != "..")

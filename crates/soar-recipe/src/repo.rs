@@ -153,7 +153,12 @@ pub(crate) fn package_dirs(packages: &Path) -> Result<BTreeSet<String>, String> 
     Ok(names)
 }
 
-fn load_recipe(host: &Host, dir: &Path, name: &str, problems: &mut Vec<Problem>) -> Recipe {
+pub(crate) fn load_recipe(
+    host: &Host,
+    dir: &Path,
+    name: &str,
+    problems: &mut Vec<Problem>,
+) -> Recipe {
     let mut pins = Vec::new();
     let found = crate::pins(dir).unwrap_or_else(|e| {
         problems.push(Problem::file(dir, e.to_string()));
@@ -172,6 +177,18 @@ fn load_recipe(host: &Host, dir: &Path, name: &str, problems: &mut Vec<Problem>)
                 if package.name != name {
                     let message = format!("the package is named `{}`, not `{name}`", package.name);
                     problems.push(Problem::file(&dir.join(crate::PACKAGE_FILE), message));
+                }
+                // A pin records what resolve fetched for the recipe, so
+                // everything in it has to be declared there first.
+                match crate::evaluate(host, dir, &version, None).and_then(|e| crate::package(&e)) {
+                    Ok(recipe) => {
+                        for added in downloads(&package).difference(&downloads(&recipe)) {
+                            let message =
+                                format!("the pin adds {added}, which the recipe does not declare");
+                            problems.push(Problem::file(&path, message));
+                        }
+                    }
+                    Err(d) => problems.push(Problem::Stav(d)),
                 }
                 pins.push(Pinned {
                     version,
@@ -193,6 +210,22 @@ fn load_recipe(host: &Host, dir: &Path, name: &str, problems: &mut Vec<Problem>)
         dir: dir.to_path_buf(),
         pins,
     }
+}
+
+/// Returns every artifact and extra of `package`, by how a recipe names
+/// them.
+fn downloads(package: &Package) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for to in package.extras.keys() {
+        out.insert(format!("extra `{to}`"));
+    }
+    for (label, artifact) in &package.artifacts {
+        out.insert(format!("artifact `{label}`"));
+        for to in artifact.extras.keys() {
+            out.insert(format!("extra `{to}` of artifact `{label}`"));
+        }
+    }
+    out
 }
 
 /// Orders pins, as their dates and versions, newest first: by date, then
