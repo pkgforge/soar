@@ -1,0 +1,410 @@
+//! Measures a downloaded artifact: how it is packed, and what it needs
+//! from the host to run.
+
+use std::{
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+use compak::ArchiveFormat;
+use onelf_format::{
+    END_MAGIC as ONELF_END_MAGIC, FOOTER_SIZE as ONELF_FOOTER_SIZE, MAGIC as ONELF_MAGIC,
+};
+use squishy::appimage::{AppImage, AppImageEntryKind};
+
+use crate::{
+    Abi, Arch, Artifact, Format,
+    elf::{self, Elf},
+};
+
+const APPIMAGE_MAGIC: [u8; 3] = [b'A', b'I', 0x02];
+
+/// What resolve measured of an artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measured {
+    /// What it installs.
+    pub format: Format,
+    /// What it needs from the host to run.
+    pub abi: Abi,
+}
+
+/// Measures the artifact downloaded to `path`, which `artifact` describes.
+///
+/// An archive is extracted into `scratch`, and every `install` source must
+/// be in it. Every ELF file that is installed must be built for the
+/// artifact's architecture.
+pub fn measure(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measured, String> {
+    let packing = packing_of(path)?;
+    let abi = match packing {
+        Packing::Plain => single_abi(path, artifact)?,
+        Packing::Compressed => {
+            fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
+            compak::extract_archive(path, scratch).map_err(|e| e.to_string())?;
+            let mut files = Vec::new();
+            walk(scratch, &mut files)?;
+            let [file] = files.as_slice() else {
+                return Err("it decompresses to more than one file".to_owned());
+            };
+            single_abi(file, artifact)?
+        }
+        Packing::Archive => archive_abi(path, artifact, scratch)?,
+        Packing::Appimage => {
+            outer_machine(path, artifact.arch)?;
+            appimage_abi(path, artifact.arch)?
+        }
+        Packing::Onelf => {
+            outer_machine(path, artifact.arch)?;
+            Abi::Bundled
+        }
+    };
+    let format = match packing {
+        Packing::Plain | Packing::Compressed | Packing::Archive => Format::Binary,
+        Packing::Appimage => Format::Appimage,
+        Packing::Onelf => Format::Onelf,
+    };
+    Ok(Measured {
+        format,
+        abi,
+    })
+}
+
+/// How a downloaded file is packed, which decides how resolve reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Packing {
+    /// One executable or script, as it is.
+    Plain,
+    /// One file compressed with gzip, xz, bzip2 or Zstandard.
+    Compressed,
+    /// An archive, such as a tarball or a zip file.
+    Archive,
+    /// An AppImage.
+    Appimage,
+    /// A onelf bundle.
+    Onelf,
+}
+
+/// Returns how the file at `path` is packed, from its magic bytes.
+pub(crate) fn packing_of(path: &Path) -> Result<Packing, String> {
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut head = [0u8; 512];
+    let read = read_up_to(&mut file, &mut head)?;
+    let head = &head[..read];
+    if elf::is_elf(head) {
+        if head.get(8..11) == Some(&APPIMAGE_MAGIC[..]) {
+            return Ok(Packing::Appimage);
+        }
+        if is_onelf(&mut file)? {
+            return Ok(Packing::Onelf);
+        }
+        return Ok(Packing::Plain);
+    }
+    if compak::format::detect_from_bytes(head).is_some() {
+        return match compak::format::detect_from_file(path).map_err(|e| e.to_string())? {
+            ArchiveFormat::Gz | ArchiveFormat::Xz | ArchiveFormat::Bz2 | ArchiveFormat::Zst => {
+                Ok(Packing::Compressed)
+            }
+            _ => Ok(Packing::Archive),
+        };
+    }
+    if head.starts_with(b"#!") {
+        return Ok(Packing::Plain);
+    }
+    Err("it is not an ELF file, an archive or a script".to_owned())
+}
+
+fn is_onelf(file: &mut File) -> Result<bool, String> {
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    if size < ONELF_FOOTER_SIZE as u64 {
+        return Ok(false);
+    }
+    let mut footer = [0u8; ONELF_FOOTER_SIZE];
+    file.seek(SeekFrom::Start(size - ONELF_FOOTER_SIZE as u64))
+        .and_then(|_| file.read_exact(&mut footer))
+        .map_err(|e| e.to_string())?;
+    Ok(footer[..8] == ONELF_MAGIC && footer[68..76] == ONELF_END_MAGIC)
+}
+
+fn read_up_to(file: &mut File, buf: &mut [u8]) -> Result<usize, String> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]).map_err(|e| e.to_string())? {
+            0 => break,
+            n => filled += n,
+        }
+    }
+    Ok(filled)
+}
+
+/// Returns the `e_machine` that ELF files built for `arch` carry.
+fn machine(arch: Arch) -> u16 {
+    match arch {
+        Arch::X86_64 => 62,
+        Arch::Aarch64 => 183,
+        Arch::Riscv64 => 243,
+    }
+}
+
+/// Returns the oldest glibc that runs on `arch`, which a program that needs
+/// no newer symbol version runs on.
+fn glibc_baseline(arch: Arch) -> &'static str {
+    match arch {
+        Arch::X86_64 => "2.2.5",
+        Arch::Aarch64 => "2.17",
+        Arch::Riscv64 => "2.27",
+    }
+}
+
+/// Returns what the ELF file `elf` needs to run on `arch`.
+pub(crate) fn elf_abi(elf: &Elf, arch: Arch) -> Result<Abi, String> {
+    if elf.machine != machine(arch) {
+        return Err(format!(
+            "it is built for ELF machine {}, not {arch}",
+            elf.machine
+        ));
+    }
+    let glibc = || {
+        Abi::Glibc {
+            min: elf.glibc.as_ref().map_or_else(
+                || glibc_baseline(arch).to_owned(),
+                |v| v.iter().map(u32::to_string).collect::<Vec<_>>().join("."),
+            ),
+        }
+    };
+    match elf.interp.as_deref() {
+        Some(interp) if interp.contains("ld-musl") => Ok(Abi::Musl),
+        Some(interp) if interp.contains("ld-linux") => Ok(glibc()),
+        Some(interp) => Err(format!("it needs the unknown interpreter `{interp}`")),
+        None if elf.glibc.is_some() => Ok(glibc()),
+        None if elf.needed.iter().any(|n| n.starts_with("libc.musl")) => Ok(Abi::Musl),
+        None => Ok(Abi::Static),
+    }
+}
+
+/// Returns the abi that a set of files with abis `a` and `b` needs: a
+/// bundled loader serves everything, glibc needs its newest minimum, and
+/// musl beats static.
+pub(crate) fn combine(a: Abi, b: Abi) -> Abi {
+    fn rank(abi: &Abi) -> u8 {
+        match abi {
+            Abi::Static => 0,
+            Abi::Musl => 1,
+            Abi::Glibc {
+                ..
+            } => 2,
+            Abi::Bundled => 3,
+        }
+    }
+    match (a, b) {
+        (
+            Abi::Glibc {
+                min: x,
+            },
+            Abi::Glibc {
+                min: y,
+            },
+        ) => {
+            let key = |v: &str| elf::glibc_version(&format!("GLIBC_{v}")).unwrap_or_default();
+            Abi::Glibc {
+                min: if key(&y) > key(&x) { y } else { x },
+            }
+        }
+        (a, b) => {
+            if rank(&b) > rank(&a) {
+                b
+            } else {
+                a
+            }
+        }
+    }
+}
+
+/// Measures a single file that installs whole, which `install` cannot
+/// pick paths out of.
+fn single_abi(path: &Path, artifact: &Artifact) -> Result<Abi, String> {
+    if !artifact.install.is_empty() {
+        return Err("a single file installs with `install_as`, not `install`".to_owned());
+    }
+    file_abi(path, artifact.arch)
+}
+
+fn file_abi(path: &Path, arch: Arch) -> Result<Abi, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    match elf::read(&file)? {
+        Some(elf) => elf_abi(&elf, arch),
+        None => Ok(Abi::Static),
+    }
+}
+
+fn outer_machine(path: &Path, arch: Arch) -> Result<(), String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let elf = elf::read(&file)?.ok_or("its runtime is not an ELF file")?;
+    if elf.machine != machine(arch) {
+        return Err(format!(
+            "it is built for ELF machine {}, not {arch}",
+            elf.machine
+        ));
+    }
+    Ok(())
+}
+
+/// Returns whether `name` is a dynamic loader that a bundle carries.
+fn is_loader(name: &str) -> bool {
+    name.starts_with("ld-linux") || name.starts_with("ld-musl")
+}
+
+/// The magic of a DwarFS image, with its major version.
+const DWARFS_MAGIC: &[u8] = b"DWARFS\x02";
+
+/// Measures an AppImage from its payload. A runtime may carry more than
+/// one file system, such as a small SquashFS stub before a DwarFS image,
+/// so every payload is read until one holds the application.
+fn appimage_abi(path: &Path, arch: Arch) -> Result<Abi, String> {
+    let path = path.to_path_buf();
+    let base = squishy::appimage::get_offset(&path).map_err(|e| e.to_string())?;
+    let mut offsets = vec![base];
+    offsets.extend(find_all(&path, DWARFS_MAGIC, base)?);
+    for offset in offsets {
+        let Ok(mut image) = AppImage::new(None, &path, Some(offset)) else {
+            continue;
+        };
+        if let Some(abi) = payload_abi(&mut image, arch)? {
+            return Ok(abi);
+        }
+    }
+    Err("found no ELF file in the AppImage".to_owned())
+}
+
+/// Returns what the files of `image` need, or `None` when it holds no ELF
+/// file and no loader.
+fn payload_abi(image: &mut AppImage<'_>, arch: Arch) -> Result<Option<Abi>, String> {
+    let entries: Vec<_> = image.entries().collect();
+    let bundles_loader = entries.iter().any(|entry| {
+        entry.kind != AppImageEntryKind::Directory
+            && entry
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_loader)
+    });
+    if bundles_loader {
+        return Ok(Some(Abi::Bundled));
+    }
+    let mut abi = None;
+    for entry in entries
+        .iter()
+        .filter(|entry| entry.kind == AppImageEntryKind::File && entry.size > 64)
+    {
+        let bytes = image.read_entry(entry).map_err(|e| e.to_string())?;
+        if let Some(elf) = elf::read(bytes.as_slice())? {
+            let found =
+                elf_abi(&elf, arch).map_err(|e| format!("{}: {e}", entry.path.display()))?;
+            abi = Some(abi.map_or(found.clone(), |a| combine(a, found)));
+        }
+    }
+    Ok(abi)
+}
+
+/// Returns every offset at or after `from` where `magic` starts in the file
+/// at `path`.
+fn find_all(path: &Path, magic: &[u8], from: u64) -> Result<Vec<u64>, String> {
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(from))
+        .map_err(|e| e.to_string())?;
+    let mut found = Vec::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut carry: Vec<u8> = Vec::new();
+    let mut start = from;
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(found);
+        }
+        let mut window = std::mem::take(&mut carry);
+        window.extend_from_slice(&buf[..n]);
+        for at in window
+            .windows(magic.len())
+            .enumerate()
+            .filter(|(_, w)| *w == magic)
+            .map(|(i, _)| i)
+        {
+            found.push(start + at as u64);
+        }
+        let keep = (magic.len() - 1).min(window.len());
+        start += (window.len() - keep) as u64;
+        carry = window[window.len() - keep..].to_vec();
+    }
+}
+
+fn archive_abi(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Abi, String> {
+    if artifact.install.is_empty() {
+        return Err("it is an archive, so it needs `install`".to_owned());
+    }
+    fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
+    compak::extract_archive(path, scratch).map_err(|e| e.to_string())?;
+    let root = scratch.join(&artifact.root);
+    if !root.is_dir() {
+        return Err(format!("the archive has no directory `{}`", artifact.root));
+    }
+
+    let mut files = Vec::new();
+    for source in artifact.install.keys() {
+        let at = root.join(source);
+        let meta = fs::symlink_metadata(&at)
+            .map_err(|_| format!("the archive has no `{}`", join(&artifact.root, source)))?;
+        if meta.is_dir() {
+            walk(&at, &mut files)?;
+        } else if meta.is_file() {
+            files.push(at);
+        }
+    }
+
+    let mut everything = Vec::new();
+    walk(&root, &mut everything)?;
+    let bundles_loader = everything.iter().any(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_loader)
+    });
+    if bundles_loader {
+        return Ok(Abi::Bundled);
+    }
+
+    let mut abi = Abi::Static;
+    for file in files {
+        let opened = File::open(&file).map_err(|e| e.to_string())?;
+        if let Some(elf) = elf::read(&opened)? {
+            let relative = file.strip_prefix(scratch).unwrap_or(&file);
+            let found =
+                elf_abi(&elf, artifact.arch).map_err(|e| format!("{}: {e}", relative.display()))?;
+            abi = combine(abi, found);
+        }
+    }
+    Ok(abi)
+}
+
+fn join(root: &str, path: &str) -> String {
+    if root.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{root}/{path}")
+    }
+}
+
+/// Adds every regular file under `dir` to `out`, without following links.
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            walk(&entry.path(), out)?;
+        } else if kind.is_file() {
+            out.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "measure_tests.rs"]
+mod tests;

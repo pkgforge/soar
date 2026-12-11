@@ -19,6 +19,9 @@ allow = [
   "CDLA-Permissive-2.0",
   "bzip2-1.0.6",
 ]
+exceptions = [
+  { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "ar_archive_writer" },
+]
 
 [bans]
 multiple-versions = "warn"

@@ -1,0 +1,194 @@
+//! A repository of recipes on disk: `maintainers.stav` at its root and one
+//! directory per package under `packages/`.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt, fs,
+    path::{Path, PathBuf},
+};
+
+use stav::{Diagnostics, Host};
+
+use crate::{Package, Person};
+
+/// The directory of a repository that holds one directory per package.
+pub const PACKAGES_DIR: &str = "packages";
+
+/// One pinned version of a package, evaluated.
+#[derive(Debug, Clone)]
+pub struct Pinned {
+    /// The version, from the name of the pin file.
+    pub version: String,
+    /// The pin file.
+    pub path: PathBuf,
+    /// The package as this version evaluates.
+    pub package: Package,
+}
+
+/// A package directory and its pinned versions, newest first.
+#[derive(Debug, Clone)]
+pub struct Recipe {
+    /// The package name, which is the name of its directory.
+    pub name: String,
+    /// The package directory.
+    pub dir: PathBuf,
+    /// The pinned versions, newest release first.
+    pub pins: Vec<Pinned>,
+}
+
+/// Something wrong with a repository.
+#[derive(Debug)]
+pub enum Problem {
+    /// A program did not check or evaluate, or names something unknown.
+    Stav(Diagnostics),
+    /// A file could not be read, or breaks a rule of the repository.
+    File {
+        /// The file or directory the problem is about.
+        path: PathBuf,
+        /// What is wrong.
+        message: String,
+    },
+}
+
+impl Problem {
+    pub(crate) fn file(path: &Path, message: impl Into<String>) -> Self {
+        Self::File {
+            path: path.to_path_buf(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stav(diagnostics) => write!(f, "{}", diagnostics.to_string().trim_end()),
+            Self::File {
+                path,
+                message,
+            } => write!(f, "{}: {message}", path.display()),
+        }
+    }
+}
+
+/// A repository of recipes, read from disk.
+#[derive(Debug, Clone)]
+pub struct Repo {
+    /// The root of the repository.
+    pub root: PathBuf,
+    /// Everyone that recipes may name as a maintainer, by id.
+    pub maintainers: BTreeMap<String, Person>,
+    /// Every package directory, whether or not it was read.
+    pub names: BTreeSet<String>,
+    /// The packages that were read, by name.
+    pub recipes: Vec<Recipe>,
+}
+
+impl Repo {
+    /// Reads the repository at `root`, keeping the packages that `only`
+    /// names, or every package when `only` is empty.
+    ///
+    /// Whatever cannot be read is returned as a problem, and the rest is
+    /// read anyway, so one broken recipe does not hide the others.
+    pub fn load(root: &Path, only: &[String]) -> (Self, Vec<Problem>) {
+        let mut problems = Vec::new();
+        let maintainers = crate::maintainers(stav_caps::DiskLoader::default(), root)
+            .unwrap_or_else(|d| {
+                problems.push(Problem::Stav(d));
+                BTreeMap::new()
+            });
+
+        let packages = root.join(PACKAGES_DIR);
+        let names = match package_dirs(&packages) {
+            Ok(names) => names,
+            Err(message) => {
+                problems.push(Problem::file(&packages, message));
+                BTreeSet::new()
+            }
+        };
+        for name in only {
+            if !names.contains(name) {
+                problems.push(Problem::file(
+                    &packages.join(name),
+                    "there is no such package",
+                ));
+            }
+        }
+
+        let host = crate::disk_host(crate::Known {
+            packages: names.iter().cloned().collect(),
+            maintainers: maintainers.keys().cloned().collect(),
+        });
+        let mut recipes = Vec::new();
+        for name in &names {
+            if !only.is_empty() && !only.contains(name) {
+                continue;
+            }
+            let dir = packages.join(name);
+            let recipe = load_recipe(&host, &dir, name, &mut problems);
+            recipes.push(recipe);
+        }
+
+        let repo = Self {
+            root: root.to_path_buf(),
+            maintainers,
+            names,
+            recipes,
+        };
+        (repo, problems)
+    }
+}
+
+pub(crate) fn package_dirs(packages: &Path) -> Result<BTreeSet<String>, String> {
+    let entries = fs::read_dir(packages).map_err(|e| e.to_string())?;
+    let mut names = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.path().join(crate::PACKAGE_FILE).is_file() {
+            names.insert(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn load_recipe(host: &Host, dir: &Path, name: &str, problems: &mut Vec<Problem>) -> Recipe {
+    let mut pins = Vec::new();
+    let found = crate::pins(dir).unwrap_or_else(|e| {
+        problems.push(Problem::file(dir, e.to_string()));
+        Vec::new()
+    });
+    for (version, path) in found {
+        let evaluated = match crate::evaluate(host, dir, &version, Some(&path)) {
+            Ok(evaluated) => evaluated,
+            Err(d) => {
+                problems.push(Problem::Stav(d));
+                continue;
+            }
+        };
+        match crate::package(&evaluated) {
+            Ok(package) => {
+                if package.name != name {
+                    let message = format!("the package is named `{}`, not `{name}`", package.name);
+                    problems.push(Problem::file(&dir.join(crate::PACKAGE_FILE), message));
+                }
+                pins.push(Pinned {
+                    version,
+                    path,
+                    package,
+                });
+            }
+            Err(d) => problems.push(Problem::Stav(d)),
+        }
+    }
+    pins.sort_by(|a, b| {
+        b.package
+            .date
+            .cmp(&a.package.date)
+            .then_with(|| b.version.cmp(&a.version))
+    });
+    Recipe {
+        name: name.to_owned(),
+        dir: dir.to_path_buf(),
+        pins,
+    }
+}

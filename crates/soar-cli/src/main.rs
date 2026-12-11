@@ -56,6 +56,7 @@ mod list;
 mod logging;
 mod plugin_manifest;
 mod progress;
+mod recipe;
 mod remove;
 mod repo;
 mod run;
@@ -438,6 +439,9 @@ async fn handle_cli() -> SoarResult<()> {
         cli::Commands::DefConfig {
             repositories,
         } => generate_default_config(repositories.as_slice())?,
+        cli::Commands::Recipe {
+            action,
+        } => recipe::handle_recipe_action(action)?,
         command => {
             config::init()?;
             soar_dl::forge::set_instance_token_vars(

@@ -59,9 +59,13 @@ soar-dl = { version = "0.14.0", path = "crates/soar-dl" }
 soar-events = { version = "0.4.0", path = "crates/soar-events" }
 soar-operations = { version = "0.7.2", path = "crates/soar-operations" }
 soar-package = { version = "0.8.1", path = "crates/soar-package" }
+soar-recipe = { version = "0.1.0", path = "crates/soar-recipe" }
 soar-registry = { version = "0.7.1", path = "crates/soar-registry" }
 soar-utils = { version = "0.6.0", path = "crates/soar-utils" }
+spdx = "0.13.8"
 squishy = { version = "0.5.3", features = ["appimage", "dwarfs"] }
+stav = "0.4.0"
+stav-caps = "0.4.0"
 stipplefs = { version = "0.2.0", default-features = false, features = ["fs", "read", "zstd"] }
 tabled = { version = "0.22", default-features = false, features = ["ansi"] }
 terminal_size = "0.4"
