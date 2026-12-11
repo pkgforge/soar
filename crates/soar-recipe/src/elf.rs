@@ -64,6 +64,12 @@ pub(crate) fn is_elf(head: &[u8]) -> bool {
     head.starts_with(&MAGIC)
 }
 
+/// Returns whether `head`, the first bytes of a file, start a 32-bit ELF
+/// file, which soar never installs as a program of its own.
+pub(crate) fn is_elf32(head: &[u8]) -> bool {
+    is_elf(head) && head.get(4) == Some(&1)
+}
+
 /// Reads the ELF file `src`, or returns `None` when it is not one.
 ///
 /// Only 64-bit little-endian files are read, since those are all that soar

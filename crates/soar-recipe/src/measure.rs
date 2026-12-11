@@ -299,6 +299,11 @@ fn payload_abi(image: &mut AppImage<'_>, arch: Arch) -> Result<Option<Abi>, Stri
             continue;
         }
         let bytes = image.read_entry(entry).map_err(|e| e.to_string())?;
+        // Bundles that run 32-bit programs carry a 32-bit loader beside
+        // their own, and the payload's machine is the 64-bit one's.
+        if elf::is_elf32(&bytes) {
+            continue;
+        }
         let at = |e: String| format!("{}: {e}", entry.path.display());
         if let Some(elf) = elf::read(bytes.as_slice()).map_err(at)? {
             check_machine(&elf, arch).map_err(at)?;

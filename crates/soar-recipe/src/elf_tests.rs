@@ -35,7 +35,10 @@ fn a_32_bit_file_is_refused() {
     header[..4].copy_from_slice(&MAGIC);
     header[4] = 1;
     header[5] = DATA_LE;
+    assert!(is_elf32(&header));
     assert!(read(&header[..]).is_err());
+    header[4] = CLASS_64;
+    assert!(!is_elf32(&header));
 }
 
 #[test]
