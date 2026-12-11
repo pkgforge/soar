@@ -17,6 +17,7 @@ const DT_STRSZ: u64 = 10;
 const DT_VERNEED: u64 = 0x6fff_fffe;
 const DT_VERNEEDNUM: u64 = 0x6fff_ffff;
 const MAX_ENTRIES: usize = 4096;
+const MALFORMED: &str = "an offset lies outside the file";
 const MAX_STRING: usize = 4096;
 
 /// Bytes that can be read at any offset, such as a file on disk or a file
@@ -68,10 +69,13 @@ pub(crate) fn is_elf(head: &[u8]) -> bool {
 /// Only 64-bit little-endian files are read, since those are all that soar
 /// installs, and any other ELF file is an error.
 pub(crate) fn read(src: &(impl ReadAt + ?Sized)) -> Result<Option<Elf>, String> {
-    let mut header = [0u8; 64];
-    if src.read_at(0, &mut header).is_err() || !is_elf(&header) {
+    let mut magic = [0u8; 4];
+    if src.read_at(0, &mut magic).is_err() || !is_elf(&magic) {
         return Ok(None);
     }
+    let mut header = [0u8; 64];
+    src.read_at(0, &mut header)
+        .map_err(|_| "the ELF header is cut short".to_owned())?;
     if header[4] != CLASS_64 || header[5] != DATA_LE {
         return Err("only 64-bit little-endian ELF files are supported".to_owned());
     }
@@ -88,7 +92,11 @@ pub(crate) fn read(src: &(impl ReadAt + ?Sized)) -> Result<Option<Elf>, String> 
     let mut dynamic = None;
     for i in 0..phnum as u64 {
         let mut ph = [0u8; 56];
-        src.read_at(phoff + i * phentsize, &mut ph)
+        let at = i
+            .checked_mul(phentsize)
+            .and_then(|o| o.checked_add(phoff))
+            .ok_or(MALFORMED)?;
+        src.read_at(at, &mut ph)
             .map_err(|e| format!("reading program header {i}: {e}"))?;
         let (offset, vaddr, filesz) = (u64_at(&ph, 8), u64_at(&ph, 16), u64_at(&ph, 32));
         match u32_at(&ph, 0) {
@@ -122,7 +130,7 @@ fn read_dynamic(
     let (mut strtab, mut strsz, mut verneed, mut verneednum) = (None, 0, None, 0);
     for i in 0..(size / 16).min(MAX_ENTRIES as u64) {
         let mut entry = [0u8; 16];
-        src.read_at(offset + i * 16, &mut entry)
+        src.read_at(add(offset, i * 16)?, &mut entry)
             .map_err(|e| format!("reading the dynamic section: {e}"))?;
         let (tag, value) = (u64_at(&entry, 0), u64_at(&entry, 8));
         match tag {
@@ -135,28 +143,36 @@ fn read_dynamic(
             _ => {}
         }
     }
-    let Some(strtab) = strtab.and_then(|a| file_offset(loads, a)) else {
+    let Some(strtab) = strtab.map(|a| file_offset(loads, a)).transpose()?.flatten() else {
         return Ok(());
     };
     let name = |at: u64| {
         if at >= strsz {
             return Err("a name lies outside the string table".to_owned());
         }
-        string_at(src, strtab + at, MAX_STRING)
+        string_at(src, add(strtab, at)?, MAX_STRING)
     };
     for at in needed {
         elf.needed.push(name(at)?);
     }
 
-    let Some(mut need) = verneed.and_then(|a| file_offset(loads, a)) else {
+    let Some(mut need) = verneed
+        .map(|a| file_offset(loads, a))
+        .transpose()?
+        .flatten()
+    else {
         return Ok(());
     };
+    let mut budget = MAX_ENTRIES;
     for _ in 0..verneednum.min(MAX_ENTRIES as u64) {
         let mut vn = [0u8; 16];
         src.read_at(need, &mut vn)
             .map_err(|e| format!("reading the version needs: {e}"))?;
-        let (count, mut aux) = (u16_at(&vn, 2), need + u64::from(u32_at(&vn, 8)));
+        let (count, mut aux) = (u16_at(&vn, 2), add(need, u64::from(u32_at(&vn, 8)))?);
         for _ in 0..count {
+            budget = budget
+                .checked_sub(1)
+                .ok_or("it needs more symbol versions than any real program")?;
             let mut vna = [0u8; 16];
             src.read_at(aux, &mut vna)
                 .map_err(|e| format!("reading the version needs: {e}"))?;
@@ -167,12 +183,12 @@ fn read_dynamic(
             }
             match u32_at(&vna, 12) {
                 0 => break,
-                next => aux += u64::from(next),
+                next => aux = add(aux, u64::from(next))?,
             }
         }
         match u32_at(&vn, 12) {
             0 => break,
-            next => need += u64::from(next),
+            next => need = add(need, u64::from(next))?,
         }
     }
     Ok(())
@@ -186,18 +202,27 @@ pub(crate) fn glibc_version(name: &str) -> Option<Vec<u32>> {
         .collect()
 }
 
-fn file_offset(loads: &[(u64, u64, u64)], addr: u64) -> Option<u64> {
-    loads
-        .iter()
-        .find(|(vaddr, _, filesz)| addr >= *vaddr && addr < vaddr + filesz)
-        .map(|(vaddr, offset, _)| addr - vaddr + offset)
+/// Returns where the address `addr` is in the file, from the segments
+/// `loads` map it from, or `None` when no segment maps it.
+fn file_offset(loads: &[(u64, u64, u64)], addr: u64) -> Result<Option<u64>, String> {
+    for &(vaddr, offset, filesz) in loads {
+        let end = add(vaddr, filesz)?;
+        if (vaddr..end).contains(&addr) {
+            return add(addr - vaddr, offset).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn add(a: u64, b: u64) -> Result<u64, String> {
+    a.checked_add(b).ok_or_else(|| MALFORMED.to_owned())
 }
 
 fn string_at(src: &(impl ReadAt + ?Sized), offset: u64, max: usize) -> Result<String, String> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 64];
     while out.len() < max.min(MAX_STRING) {
-        let at = offset + out.len() as u64;
+        let at = add(offset, out.len() as u64)?;
         let mut filled = chunk.len();
         while filled > 0 && src.read_at(at, &mut chunk[..filled]).is_err() {
             filled /= 2;

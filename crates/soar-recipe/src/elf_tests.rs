@@ -45,3 +45,73 @@ fn glibc_versions() {
     assert_eq!(glibc_version("GLIBC_PRIVATE"), None);
     assert_eq!(glibc_version("GCC_3.0"), None);
 }
+
+#[test]
+fn a_cut_short_header_is_refused() {
+    assert!(read(&MAGIC[..]).is_err());
+}
+
+#[test]
+fn an_overflowing_segment_is_refused() {
+    let loads = [(u64::MAX - 15, 0, 64)];
+    assert!(file_offset(&loads, u64::MAX - 15).is_err());
+    assert_eq!(file_offset(&[(0x1000, 0, 64)], 0x1010), Ok(Some(0x10)));
+}
+
+/// Returns an x86_64 ELF file that needs `GLIBC_2.2.5` once for each of
+/// its `aux` version records, all of them in one chain.
+fn needing_versions(aux: usize) -> Vec<u8> {
+    let mut file = vec![0u8; 288 + aux * 16];
+    let len = file.len() as u64;
+    let put = |file: &mut [u8], at: usize, bytes: &[u8]| {
+        file[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+    put(&mut file, 0, &MAGIC);
+    put(&mut file, 4, &[CLASS_64, DATA_LE]);
+    put(&mut file, 18, &62u16.to_le_bytes());
+    put(&mut file, 32, &64u64.to_le_bytes());
+    put(&mut file, 54, &56u16.to_le_bytes());
+    put(&mut file, 56, &2u16.to_le_bytes());
+    for (i, (kind, offset, size)) in [(PT_LOAD, 0u64, len), (PT_DYNAMIC, 176, 80)]
+        .into_iter()
+        .enumerate()
+    {
+        let ph = 64 + i * 56;
+        put(&mut file, ph, &kind.to_le_bytes());
+        put(&mut file, ph + 8, &offset.to_le_bytes());
+        put(&mut file, ph + 16, &offset.to_le_bytes());
+        put(&mut file, ph + 32, &size.to_le_bytes());
+    }
+    let dynamic = [
+        (DT_STRTAB, 256),
+        (DT_STRSZ, 13),
+        (DT_VERNEED, 272),
+        (DT_VERNEEDNUM, 1),
+        (DT_NULL, 0),
+    ];
+    for (i, (tag, value)) in dynamic.into_iter().enumerate() {
+        put(&mut file, 176 + i * 16, &tag.to_le_bytes());
+        put(&mut file, 176 + i * 16 + 8, &u64::to_le_bytes(value));
+    }
+    put(&mut file, 256, b"\0GLIBC_2.2.5\0");
+    put(&mut file, 274, &u16::MAX.to_le_bytes());
+    put(&mut file, 280, &16u32.to_le_bytes());
+    for i in 0..aux {
+        let at = 288 + i * 16;
+        put(&mut file, at + 8, &1u32.to_le_bytes());
+        let next: u32 = if i + 1 == aux { 0 } else { 16 };
+        put(&mut file, at + 12, &next.to_le_bytes());
+    }
+    file
+}
+
+#[test]
+fn reads_the_symbol_versions_a_file_needs() {
+    let elf = read(needing_versions(3).as_slice()).unwrap().unwrap();
+    assert_eq!(elf.glibc, Some(vec![2, 2, 5]));
+}
+
+#[test]
+fn too_many_symbol_versions_are_refused() {
+    assert!(read(needing_versions(MAX_ENTRIES + 1).as_slice()).is_err());
+}
