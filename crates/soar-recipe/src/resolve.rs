@@ -91,6 +91,10 @@ pub fn resolve(root: &Path, name: &str, options: Options) -> Result<Outcome, Pro
 
     let template = read("0", None)?;
     let release = latest(&template.update).map_err(|m| Problem::file(&recipe, m))?;
+    if !is_file_name(&release.version) {
+        let message = format!("the version `{}` cannot name a pin file", release.version);
+        return Err(Problem::file(&recipe, message));
+    }
     let pin_path = dir.join(format!("{}{PIN_SUFFIX}", release.version));
     if pin_path.exists() && !options.force {
         return Ok(Outcome::Current {
@@ -103,12 +107,19 @@ pub fn resolve(root: &Path, name: &str, options: Options) -> Result<Outcome, Pro
     let (artifacts, extras) =
         fetch_all(&package, &release, scratch.path()).map_err(|m| Problem::file(&recipe, m))?;
 
+    // Written beside the pin and moved over it only once it reads back, so
+    // a failure keeps the previous pin and leaves nothing that looks current.
     let text = write::pin(&release.date, &artifacts, &extras);
-    fs::write(&pin_path, text).map_err(|e| Problem::file(&pin_path, e.to_string()))?;
-    if let Err(problem) = read(&release.version, Some(&pin_path)) {
-        let _ = fs::remove_file(&pin_path);
-        return Err(problem);
-    }
+    let fail = |e: std::io::Error| Problem::file(&pin_path, e.to_string());
+    let mut draft = tempfile::Builder::new()
+        .prefix(".")
+        .suffix(".stav")
+        .tempfile_in(&dir)
+        .map_err(fail)?;
+    draft.write_all(text.as_bytes()).map_err(fail)?;
+    let name = draft.path().file_name().unwrap_or_default();
+    read(&release.version, Some(&dir.join(name)))?;
+    draft.persist(&pin_path).map_err(|e| fail(e.error))?;
 
     let urls: Vec<&str> = artifacts.iter().map(|a| a.file.url.as_str()).collect();
     let mut replaced = Vec::new();
@@ -134,6 +145,12 @@ pub fn resolve(root: &Path, name: &str, options: Options) -> Result<Outcome, Pro
         path: pin_path,
         replaced,
     })
+}
+
+/// Whether `version` is a single file name, which a pin file can be named
+/// after.
+fn is_file_name(version: &str) -> bool {
+    !version.is_empty() && !version.contains('/') && version != "." && version != ".."
 }
 
 type Fetches = (Vec<PinnedArtifact>, Vec<(String, Fetched)>);

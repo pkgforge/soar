@@ -95,3 +95,12 @@ fn raw_urls_by_forge() {
         "https://invent.kde.org/graphics/kolourpaint/raw/commit/abc/COPYING"
     );
 }
+
+#[test]
+fn a_version_names_one_file() {
+    assert!(is_file_name("1.2.0"));
+    assert!(is_file_name("2024-01-01_1"));
+    for bad in ["", ".", "..", "../../outside", "a/b", "/etc"] {
+        assert!(!is_file_name(bad), "{bad}");
+    }
+}
