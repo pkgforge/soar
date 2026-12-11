@@ -1,7 +1,6 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
+
+use tempfile::TempDir;
 
 use super::*;
 
@@ -9,14 +8,19 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gh");
 
 /// Copies the gh fixture into a fresh directory, with `edit` applied to the
 /// recipe and `pin` written as the pin of 2.106.0.
-fn fixture(name: &str, edit: impl Fn(String) -> String, pin: Option<&str>) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("soar-recipe-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+fn fixture(name: &str, edit: impl Fn(String) -> String, pin: Option<&str>) -> TempDir {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("soar-recipe-{name}-"))
+        .tempdir()
+        .unwrap();
     let recipe = fs::read_to_string(Path::new(FIXTURE).join(PACKAGE_FILE)).unwrap();
-    fs::write(dir.join(PACKAGE_FILE), edit(recipe)).unwrap();
+    fs::write(dir.path().join(PACKAGE_FILE), edit(recipe)).unwrap();
     let original = fs::read_to_string(Path::new(FIXTURE).join("2.106.0.pin.stav")).unwrap();
-    fs::write(dir.join("2.106.0.pin.stav"), pin.unwrap_or(&original)).unwrap();
+    fs::write(
+        dir.path().join("2.106.0.pin.stav"),
+        pin.unwrap_or(&original),
+    )
+    .unwrap();
     dir
 }
 
@@ -65,7 +69,7 @@ fn a_stale_pin_conflicts_with_the_recipe() {
         |r| r.replace("v#{self.version}", "#{self.version}"),
         None,
     );
-    assert!(error_of(&dir).contains("E0501"));
+    assert!(error_of(dir.path()).contains("E0501"));
 }
 
 #[test]
@@ -82,18 +86,18 @@ fn a_pin_cannot_add_an_artifact() {
     };
 
     let dir = fixture("arch", |r| r, Some(pin));
-    let found = problems(&dir);
+    let found = problems(dir.path());
     assert!(found.contains("adds artifact `riscv64`"), "{found}");
 
     let with_riscv = |r: String| r.replace("[x86_64, aarch64]", "[x86_64, aarch64, riscv64]");
     let dir = fixture("arch-declared", with_riscv, Some(pin));
-    assert_eq!(problems(&dir), "");
+    assert_eq!(problems(dir.path()), "");
 }
 
 #[test]
 fn licenses_must_be_spdx() {
     let dir = fixture("license", |r| r.replace("\"MIT\"", "\"GPL-3.0\""), None);
-    assert!(error_of(&dir).contains("not an SPDX expression"));
+    assert!(error_of(dir.path()).contains("not an SPDX expression"));
 }
 
 #[test]
@@ -103,7 +107,7 @@ fn categories_must_be_freedesktop() {
         |r| r.replace("ConsoleOnly", "Consoleonly"),
         None,
     );
-    let error = error_of(&dir);
+    let error = error_of(dir.path());
     assert!(error.contains("E0450"), "{error}");
     assert!(error.contains("ConsoleOnly"), "{error}");
 }
@@ -115,13 +119,13 @@ fn install_paths_stay_inside() {
         |r| r.replace("\"bin/gh\"    =", "\"../gh\"    ="),
         None,
     );
-    assert!(error_of(&dir).contains("install paths stay inside the archive"));
+    assert!(error_of(dir.path()).contains("install paths stay inside the archive"));
 }
 
 #[test]
 fn the_root_stays_inside_the_archive() {
     let dir = fixture("root", |r| r.replace("root = \"gh_", "root = \"/gh_"), None);
-    assert!(error_of(&dir).contains("the root stays inside the archive"));
+    assert!(error_of(dir.path()).contains("the root stays inside the archive"));
 }
 
 #[test]
@@ -133,12 +137,12 @@ fn paths_are_written_one_way() {
         )
     };
     let dir = fixture("spelling", link, None);
-    assert!(error_of(&dir).contains("links stay inside the package"));
+    assert!(error_of(dir.path()).contains("links stay inside the package"));
 
     let extra =
         |r: String| format!("{r}\nextra \"/LICENSE\" {{ url = \"https://example.org/L\" }}\n");
     let dir = fixture("extra", extra, None);
-    assert!(error_of(&dir).contains("extras stay inside the package"));
+    assert!(error_of(dir.path()).contains("extras stay inside the package"));
 }
 
 #[test]
@@ -148,7 +152,7 @@ fn unknown_dependencies_are_refused() {
         |r| format!("{r}\ndepends = [git, \"7zp\"]\n"),
         None,
     );
-    let err = error_of(&dir);
+    let err = error_of(dir.path());
     assert!(err.contains("E0450"), "{err}");
     assert!(err.contains("7zp"), "{err}");
     assert!(!err.contains("`git`"), "{err}");
