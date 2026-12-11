@@ -1,4 +1,10 @@
 
+## [0.14.1](https://github.com/pkgforge/soar/compare/soar-dl-v0.14.0...soar-dl-v0.14.1) - 2026-12-11
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.14.0](https://github.com/pkgforge/soar/compare/soar-dl-v0.13.0...soar-dl-v0.14.0) - 2026-11-14
 
 ### ⛰️  Features

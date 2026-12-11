@@ -1,4 +1,10 @@
 
+## [0.6.1](https://github.com/pkgforge/soar/compare/soar-utils-v0.6.0...soar-utils-v0.6.1) - 2026-12-11
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.6.0](https://github.com/pkgforge/soar/compare/soar-utils-v0.5.2...soar-utils-v0.6.0) - 2026-10-27
 
 ### ⛰️  Features
