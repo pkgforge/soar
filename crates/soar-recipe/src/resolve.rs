@@ -293,12 +293,22 @@ pub(crate) fn pick_asset<'a>(
     }
 }
 
+/// Describes the failed request to `url`. GitHub answers 429 once a rate
+/// limit is used up, which every later request would meet too, so that is
+/// marked for a caller to stop at.
+fn refused(url: &str, error: &impl std::fmt::Display) -> String {
+    let error = error.to_string();
+    let github = url.contains("github.com/") || url.contains("githubusercontent.com/");
+    if github && error.ends_with("http status: 429") {
+        format!("{RATE_LIMITED} ({url}: {error})")
+    } else {
+        format!("{url}: {error}")
+    }
+}
+
 /// Downloads `url` to `dest`, hashing it on the way.
 pub(crate) fn fetch(url: &str, dest: &Path) -> Result<Fetched, String> {
-    let response = SHARED_AGENT
-        .get(url)
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
+    let response = SHARED_AGENT.get(url).call().map_err(|e| refused(url, &e))?;
     save(url, response.into_body().into_reader(), dest)
 }
 
@@ -330,7 +340,7 @@ fn get_text(url: &str) -> Result<String, String> {
     SHARED_AGENT
         .get(url)
         .call()
-        .map_err(|e| format!("{url}: {e}"))?
+        .map_err(|e| refused(url, &e))?
         .body_mut()
         .with_config()
         .limit(MAX_PAGE)
@@ -364,10 +374,7 @@ fn fetch_extra(extra: &Extra, dest: &Path) -> Result<Fetched, String> {
 /// Downloads `url` like [`fetch`], refusing a web page, which a forge
 /// serves in place of a file it does not have.
 fn fetch_file(url: &str, dest: &Path) -> Result<Fetched, String> {
-    let response = SHARED_AGENT
-        .get(url)
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
+    let response = SHARED_AGENT.get(url).call().map_err(|e| refused(url, &e))?;
     let html = response
         .headers()
         .get("content-type")
@@ -408,13 +415,13 @@ fn head_commit(repo: &str) -> Result<String, String> {
         let body = SHARED_AGENT
             .get(&url)
             .call()
-            .map_err(|e| e.to_string())
+            .map_err(|e| refused(&url, &e))
             .and_then(|mut r| {
                 r.body_mut()
                     .with_config()
                     .limit(MAX_PAGE)
                     .read_to_vec()
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| format!("{url}: {e}"))
             });
         match body {
             Ok(body) => {
@@ -423,7 +430,8 @@ fn head_commit(repo: &str) -> Result<String, String> {
                     None => failures.push(format!("{url}: no default branch")),
                 }
             }
-            Err(e) => failures.push(format!("{url}: {e}")),
+            Err(e) if e.starts_with(RATE_LIMITED) => return Err(e),
+            Err(e) => failures.push(e),
         }
     }
     Err(failures.join("; "))

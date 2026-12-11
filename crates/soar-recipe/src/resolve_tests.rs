@@ -104,3 +104,18 @@ fn a_version_names_one_file() {
         assert!(!is_file_name(bad), "{bad}");
     }
 }
+
+#[test]
+fn a_rate_limit_is_marked_only_for_github() {
+    let limited = "http status: 429";
+    assert!(
+        refused("https://github.com/a/b/releases/download/v1/x", &limited)
+            .starts_with(RATE_LIMITED)
+    );
+    assert!(
+        refused("https://raw.githubusercontent.com/a/b/c/LICENSE", &limited)
+            .starts_with(RATE_LIMITED)
+    );
+    assert!(!refused("https://example.org/x", &limited).contains(RATE_LIMITED));
+    assert!(!refused("https://github.com/a/b", &"http status: 404").contains(RATE_LIMITED));
+}
