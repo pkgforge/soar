@@ -216,17 +216,45 @@ fn a_onelf_or_appimage_installs_whole() {
     assert!(installs_whole(&installing(&[]), "a onelf").is_ok());
 }
 
-#[test]
-fn an_archive_is_measured_by_what_it_installs() {
-    let dir = tempfile::tempdir().unwrap();
+/// Returns this test program with a onelf footer, which makes it read as
+/// a onelf bundle.
+fn onelf() -> Vec<u8> {
     let mut onelf = fs::read(std::env::current_exe().unwrap()).unwrap();
     let mut footer = [0u8; ONELF_FOOTER_SIZE];
     footer[..8].copy_from_slice(&ONELF_MAGIC);
     footer[68..76].copy_from_slice(&ONELF_END_MAGIC);
     onelf.extend_from_slice(&footer);
+    onelf
+}
+
+#[test]
+fn a_bundle_does_not_serve_the_programs_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let archive = tarball(dir.path(), &[("tool", onelf()), ("helper", exe)]);
+
+    let measured = measure(
+        &archive,
+        &installing(&["tool", "helper"]),
+        &dir.path().join("scratch"),
+    )
+    .unwrap();
+    let helper = file_abi(&std::env::current_exe().unwrap(), host_arch()).unwrap();
+    let expected = if helper == Abi::Static {
+        Abi::Bundled
+    } else {
+        helper
+    };
+    assert_eq!(measured.format, Format::Onelf);
+    assert_eq!(measured.abi, expected);
+}
+
+#[test]
+fn an_archive_is_measured_by_what_it_installs() {
+    let dir = tempfile::tempdir().unwrap();
     let archive = tarball(
         dir.path(),
-        &[("tool", onelf), ("LICENSE", b"text".to_vec())],
+        &[("tool", onelf()), ("LICENSE", b"text".to_vec())],
     );
 
     let measured = measure(

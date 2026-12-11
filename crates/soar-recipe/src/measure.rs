@@ -408,6 +408,8 @@ fn archive(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measured,
         }
     }
 
+    // Sorted, so that the same contents always measure the same.
+    files.sort();
     let mut programs = Vec::new();
     for file in files {
         let opened = File::open(&file).map_err(|e| e.to_string())?;
@@ -424,8 +426,11 @@ fn archive(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measured,
             .and_then(|n| n.to_str())
             .is_some_and(is_loader)
     });
+    // A bundle serves only itself, so what the other programs need from
+    // the host is kept apart, and decides the abi whenever there is any.
     let mut format = Format::Binary;
-    let mut abi = Abi::Static;
+    let mut bundled = false;
+    let mut host = Abi::Static;
     for (file, relative, elf) in programs {
         let at = |e: String| format!("{}: {e}", relative.display());
         check_machine(&elf, artifact.arch).map_err(at)?;
@@ -441,8 +446,16 @@ fn archive(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measured,
             _ if bundles_loader => Abi::Bundled,
             _ => elf_abi(&elf, artifact.arch).map_err(at)?,
         };
-        abi = combine(abi, found);
+        match found {
+            Abi::Bundled => bundled = true,
+            found => host = combine(host, found),
+        }
     }
+    let abi = if bundled && host == Abi::Static {
+        Abi::Bundled
+    } else {
+        host
+    };
     Ok(Measured {
         format,
         abi,
