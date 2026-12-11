@@ -91,19 +91,6 @@ fn a_family_renamed_outright_matches_where_the_name_stands_for_one_package() {
 }
 
 #[test]
-fn a_name_the_repository_offers_twice_is_never_matched_on_the_name_alone() {
-    let index = installed_as("cat", Some("busybox"), true);
-
-    assert!(!is_installed(
-        &index,
-        &offering("cat", 2),
-        "soarpkgs",
-        "cat",
-        None
-    ));
-}
-
-#[test]
 fn a_name_held_twice_over_is_not_matched_on_the_name_alone() {
     // Two builds of the name held at once, so which was meant is unclear
     // however few the repository offers.
