@@ -298,12 +298,26 @@ pub(crate) fn pick_asset<'a>(
 /// marked for a caller to stop at.
 fn refused(url: &str, error: &impl std::fmt::Display) -> String {
     let error = error.to_string();
-    let github = url.contains("github.com/") || url.contains("githubusercontent.com/");
-    if github && error.ends_with("http status: 429") {
+    if is_github(url) && error.ends_with("http status: 429") {
         format!("{RATE_LIMITED} ({url}: {error})")
     } else {
         format!("{url}: {error}")
     }
+}
+
+/// Whether the host of `url` is GitHub's, or one of its subdomains.
+fn is_github(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    ["github.com", "githubusercontent.com"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
 /// Downloads `url` to `dest`, hashing it on the way.

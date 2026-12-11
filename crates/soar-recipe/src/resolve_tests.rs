@@ -117,5 +117,10 @@ fn a_rate_limit_is_marked_only_for_github() {
             .starts_with(RATE_LIMITED)
     );
     assert!(!refused("https://example.org/x", &limited).contains(RATE_LIMITED));
+    assert!(
+        !refused("https://mirror.example/github.com/releases", &limited).contains(RATE_LIMITED)
+    );
+    assert!(!refused("https://notgithub.com/x", &limited).contains(RATE_LIMITED));
+    assert!(refused("https://api.github.com/repos/a/b", &limited).contains(RATE_LIMITED));
     assert!(!refused("https://github.com/a/b", &"http status: 404").contains(RATE_LIMITED));
 }
