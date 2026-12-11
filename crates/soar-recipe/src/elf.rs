@@ -89,7 +89,8 @@ pub(crate) fn read(src: &(impl ReadAt + ?Sized)) -> Result<Option<Elf>, String> 
     let phoff = u64_at(&header, 32);
     let phentsize = u64::from(u16_at(&header, 54));
     let phnum = usize::from(u16_at(&header, 56));
-    if phentsize < 56 {
+    // An object file has no program headers, and so no size for them.
+    if phnum != 0 && phentsize < 56 {
         return Err("the program headers are malformed".to_owned());
     }
 

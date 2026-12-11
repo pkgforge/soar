@@ -50,6 +50,18 @@ fn glibc_versions() {
 }
 
 #[test]
+fn reads_an_object_without_program_headers() {
+    let mut header = [0u8; 64];
+    header[..4].copy_from_slice(&MAGIC);
+    header[4] = CLASS_64;
+    header[5] = DATA_LE;
+    header[18..20].copy_from_slice(&62u16.to_le_bytes());
+    let elf = read(&header[..]).unwrap().unwrap();
+    assert_eq!(elf.machine, 62);
+    assert_eq!(elf.interp, None);
+}
+
+#[test]
 fn a_cut_short_header_is_refused() {
     assert!(read(&MAGIC[..]).is_err());
 }
