@@ -119,3 +119,42 @@ fn two_programs_cannot_share_a_name() {
     let error = read_layout(dir.path(), "1.2.0").unwrap_err();
     assert!(error.contains("both install as `bin/foo`"), "{error}");
 }
+
+fn laid_out(root: &str, install: &[(&str, &str)]) -> Option<Layout> {
+    Some(Layout {
+        root: root.to_owned(),
+        install: install
+            .iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect(),
+    })
+}
+
+#[test]
+fn archives_with_one_layout_share_it() {
+    let artifacts = [
+        (
+            Arch::X86_64,
+            "tool-1.2.0-x86_64.tar.gz".to_owned(),
+            laid_out("tool-x86_64", &[("tool", "bin/tool")]),
+        ),
+        (
+            Arch::Aarch64,
+            "tool-1.2.0-aarch64.tar.gz".to_owned(),
+            laid_out("tool-aarch64", &[("tool", "bin/tool")]),
+        ),
+    ];
+    let text = write_artifacts(&artifacts, "1.2.0");
+    assert!(
+        text.contains("let files: Map<Str, Str> = {\n  tool = \"bin/tool\"\n}"),
+        "{text}"
+    );
+    assert_eq!(text.matches("install = files").count(), 2, "{text}");
+    assert!(stav::format(&text).is_ok());
+
+    let mut differing = artifacts;
+    differing[1].2 = laid_out("", &[("tool", "bin/tool"), ("LICENSE", "LICENSE")]);
+    let text = write_artifacts(&differing, "1.2.0");
+    assert!(!text.contains("let files"), "{text}");
+    assert_eq!(text.matches("  install {").count(), 2, "{text}");
+}

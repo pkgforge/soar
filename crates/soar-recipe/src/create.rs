@@ -107,31 +107,70 @@ pub fn create(root: &Path, new: &NewRecipe) -> Result<Outcome, Problem> {
             .join(", "),
         string(&new.repo),
     );
-    for (arch, (name, url)) in &chosen {
-        text.push_str(&format!("\nartifact {arch} {{\n  arch = {arch}\n"));
+    let mut artifacts = Vec::new();
+    for (arch, (name, url)) in chosen {
         if name.contains(['*', '?', '[', ']', '{', '}']) {
             return Err(fail(format!(
                 "the asset `{name}` cannot be written as a pattern"
             )));
         }
-        text.push_str(&format!("  asset = {}\n", template(name, &release.version)));
-        if let Some(layout) = layout(name, url, &release.version).map_err(fail)? {
-            if !layout.root.is_empty() {
-                let root = template(&layout.root, &release.version);
-                text.push_str(&format!("  root = {root}\n"));
-            }
-            text.push_str("  install {\n");
-            for (from, to) in &layout.install {
-                text.push_str(&format!("    {} = {}\n", label(from), string(to)));
-            }
-            text.push_str("  }\n");
-        }
-        text.push_str("}\n");
+        let layout = layout(&name, &url, &release.version).map_err(fail)?;
+        artifacts.push((arch, name, layout));
     }
+    text.push_str(&write_artifacts(&artifacts, &release.version));
     let text = stav::format(&text).unwrap_or(text);
     fs::create_dir_all(&dir).map_err(|e| fail(e.to_string()))?;
     fs::write(&recipe, text).map_err(|e| fail(e.to_string()))?;
     resolve::resolve(root, &new.name, resolve::Options::default())
+}
+
+/// Returns the `artifact` blocks for `artifacts`, as their architectures,
+/// asset names and layouts, of release `version`. Archives that install
+/// the same files share one map.
+fn write_artifacts(artifacts: &[(Arch, String, Option<Layout>)], version: &str) -> String {
+    let installs: Vec<_> = artifacts
+        .iter()
+        .map(|(_, _, layout)| layout.as_ref().map(|l| &l.install))
+        .collect();
+    let shared = match installs.as_slice() {
+        [Some(first), rest @ ..] if !rest.is_empty() => {
+            rest.iter().all(|i| *i == Some(*first)).then_some(*first)
+        }
+        _ => None,
+    };
+    let map = |install: &BTreeMap<String, String>, indent: &str| {
+        install
+            .iter()
+            .map(|(from, to)| format!("{indent}{} = {}\n", label(from), string(to)))
+            .collect::<String>()
+    };
+
+    let mut text = String::new();
+    if let Some(install) = shared {
+        text.push_str(&format!(
+            "\nlet files: Map<Str, Str> = {{\n{}}}\n",
+            map(install, "  ")
+        ));
+    }
+    for (arch, name, layout) in artifacts {
+        text.push_str(&format!("\nartifact {arch} {{\n  arch = {arch}\n"));
+        text.push_str(&format!("  asset = {}\n", template(name, version)));
+        if let Some(layout) = layout {
+            if !layout.root.is_empty() {
+                text.push_str(&format!("  root = {}\n", template(&layout.root, version)));
+            }
+            if shared.is_some() {
+                text.push_str("  install = files\n");
+            } else {
+                text.push_str(&format!(
+                    "  install {{\n{}  }}\n",
+                    map(&layout.install, "    ")
+                ));
+            }
+        }
+        text.push_str("}\n");
+    }
+    text
 }
 
 /// What a GitHub repository says about itself.
