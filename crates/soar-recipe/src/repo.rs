@@ -228,10 +228,13 @@ fn downloads(package: &Package) -> BTreeSet<String> {
     out
 }
 
-/// Orders pins, as their dates and versions, newest first: by date, then
-/// by version, and by the text of the version when that cannot tell.
-fn newest_first(a: (Option<&str>, &str), b: (Option<&str>, &str)) -> Ordering {
-    b.0.cmp(&a.0)
+/// Orders releases, as their dates and versions, newest first: by the time
+/// of the date, then by version, and by the text of the version when that
+/// cannot tell.
+pub(crate) fn newest_first(a: (Option<&str>, &str), b: (Option<&str>, &str)) -> Ordering {
+    let time = |date: Option<&str>| date.and_then(|d| d.parse::<jiff::Timestamp>().ok());
+    time(b.0)
+        .cmp(&time(a.0))
         .then_with(|| compare_versions(b.1, a.1))
         .then_with(|| b.1.cmp(a.1))
 }

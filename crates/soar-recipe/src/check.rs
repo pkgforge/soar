@@ -31,10 +31,17 @@ fn check_recipe(recipe: &Recipe, report: &mut Report) {
         let newest = i == 0;
         let at = &pin.path;
         let package = &pin.package;
-        if package.date.is_none() {
-            report
-                .errors
-                .push(Problem::file(at, "the pin has no release date"));
+        match &package.date {
+            None => {
+                report
+                    .errors
+                    .push(Problem::file(at, "the pin has no release date"));
+            }
+            Some(date) if date.parse::<jiff::Timestamp>().is_err() => {
+                let message = format!("the release date `{date}` is not a timestamp");
+                report.errors.push(Problem::file(at, message));
+            }
+            Some(_) => {}
         }
         for (label, artifact) in &package.artifacts {
             if let Err(message) = crate::index::file_mappings(artifact) {

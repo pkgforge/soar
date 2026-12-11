@@ -126,7 +126,14 @@ pub fn index(repo: &Repo, arch: Arch, licenses_url: Option<&str>) -> Result<Inde
     if !problems.is_empty() {
         return Err(problems);
     }
-    entries.sort_by(|a, b| a.pkg_name.cmp(&b.pkg_name).then(b.date.cmp(&a.date)));
+    entries.sort_by(|a, b| {
+        a.pkg_name.cmp(&b.pkg_name).then_with(|| {
+            crate::repo::newest_first(
+                (a.date.as_deref(), &a.version),
+                (b.date.as_deref(), &b.version),
+            )
+        })
+    });
     Ok(Index {
         format: FORMAT,
         packages: entries,

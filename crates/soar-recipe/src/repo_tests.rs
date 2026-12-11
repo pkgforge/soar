@@ -17,3 +17,10 @@ fn pins_of_one_day_go_by_version() {
         Ordering::Less
     );
 }
+
+#[test]
+fn dates_compare_as_times() {
+    let whole = Some("2026-01-01T00:00:00Z");
+    let later = Some("2026-01-01T00:00:00.1Z");
+    assert_eq!(newest_first((later, "1.0"), (whole, "2.0")), Ordering::Less);
+}
