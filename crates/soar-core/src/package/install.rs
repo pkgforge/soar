@@ -408,7 +408,8 @@ fn walk_dir_files(dir: &Path, skip: &Path) -> Vec<PathBuf> {
 /// An empty source means the artifact is itself the file, which is the case for
 /// a bare binary. Otherwise the recorded path is tried as written, then without
 /// its leading component, since an archive with a single top-level directory
-/// has it promoted away, and finally by file name alone.
+/// has it promoted away. A source that names a directory takes the directory
+/// with everything below it. The file name alone is the last resort.
 fn resolve_source(
     source: &str,
     install_dir: &Path,
@@ -432,9 +433,15 @@ fn resolve_source(
     if let Some((_, rest)) = source.split_once('/') {
         patterns.push(rest.to_string());
     }
-    for pattern in patterns {
-        if let Some(hit) = present.iter().find(|p| rel_of(p) == pattern) {
+    for pattern in &patterns {
+        if let Some(hit) = present.iter().find(|p| rel_of(p) == *pattern) {
             return Some(hit.clone());
+        }
+    }
+    for pattern in &patterns {
+        let dir = install_dir.join(pattern);
+        if is_safe_relative(pattern) && !dir.is_symlink() && dir.is_dir() {
+            return Some(dir);
         }
     }
     // Last resort, the file name alone: an archive that was extracted but not
@@ -1952,5 +1959,39 @@ mod tests {
         assert!(apply_file_layout(&files, &install, &install.join("tool")).is_err());
         assert!(install.join("tool").exists());
         assert!(!install.join(".soar-layout").exists());
+    }
+
+    #[test]
+    fn layout_takes_a_whole_directory() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("pkg-1.0/share/man/man1")).unwrap();
+        fs::write(install.join("pkg-1.0/tool"), b"tool").unwrap();
+        fs::write(install.join("pkg-1.0/share/man/man1/tool.1"), b"man").unwrap();
+        fs::write(install.join("pkg-1.0/share/junk"), b"junk").unwrap();
+
+        let files = vec![
+            PackageFile {
+                source: "pkg-1.0/tool".to_string(),
+                to: "bin/tool".to_string(),
+                alias: Vec::new(),
+                env: Vec::new(),
+            },
+            PackageFile {
+                source: "pkg-1.0/share/man".to_string(),
+                to: "share/man".to_string(),
+                alias: Vec::new(),
+                env: Vec::new(),
+            },
+        ];
+        apply_file_layout(&files, &install, &install.join("tool")).unwrap();
+
+        assert_eq!(
+            fs::read(install.join("share/man/man1/tool.1")).unwrap(),
+            b"man"
+        );
+        assert!(install.join("bin/tool").is_file());
+        assert!(!install.join("share/junk").exists());
+        assert!(!install.join("pkg-1.0").exists());
     }
 }
