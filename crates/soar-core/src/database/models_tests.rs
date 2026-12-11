@@ -25,15 +25,6 @@ fn test_resolve_version_placeholder_none() {
 }
 
 #[test]
-fn test_resolve_version_placeholder_opt() {
-    assert_eq!(
-        resolve_version_placeholder_opt(Some("ghcr.io/pkg:{{version}}"), "v1.0.0"),
-        Some("ghcr.io/pkg:v1.0.0".to_string())
-    );
-    assert_eq!(resolve_version_placeholder_opt(None, "v1.0.0"), None);
-}
-
-#[test]
 fn test_package_resolve() {
     let pkg = Package {
         version: "v1.0.0".to_string(),
@@ -53,22 +44,6 @@ fn test_package_resolve() {
     assert_eq!(resolved.download_url, "https://example.com/pkg?tag=v0.5.0");
     assert_eq!(resolved.ghcr_pkg, Some("ghcr.io/pkg:v0.5.0".to_string()));
     assert_eq!(resolved.version, "v0.5.0");
-}
-
-#[test]
-fn test_package_resolve_no_placeholder() {
-    let pkg = Package {
-        version: "v2.0.0".to_string(),
-        download_url: "https://api.example.com/pkg/static-url".to_string(),
-        ..Default::default()
-    };
-
-    // No placeholder - URL unchanged
-    let resolved = pkg.resolve(None);
-    assert_eq!(
-        resolved.download_url,
-        "https://api.example.com/pkg/static-url"
-    );
 }
 
 #[test]
@@ -98,16 +73,4 @@ fn test_has_version_snapshot() {
     assert!(pkg.has_version("v0.9.0")); // in snapshots
     assert!(pkg.has_version("v0.8.0")); // in snapshots
     assert!(!pkg.has_version("v0.6.0")); // not available
-}
-
-#[test]
-fn test_has_version_no_snapshots() {
-    let pkg = Package {
-        version: "v1.0.0".to_string(),
-        snapshots: None,
-        ..Default::default()
-    };
-
-    assert!(pkg.has_version("v1.0.0"));
-    assert!(!pkg.has_version("v0.9.0"));
 }

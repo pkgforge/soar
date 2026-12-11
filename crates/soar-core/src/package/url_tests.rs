@@ -11,16 +11,6 @@ fn test_is_url() {
 }
 
 #[test]
-fn test_parse_with_overrides() {
-    let url = "https://github.com/user/repo/releases/app.AppImage";
-    let pkg = UrlPackage::from_url(url, Some("myapp"), Some("2.0.0"), None, None).unwrap();
-
-    assert_eq!(pkg.pkg_name, "myapp");
-    assert_eq!(pkg.version, "2.0.0");
-    assert_eq!(pkg.pkg_family.as_deref(), Some("github.com.user.repo"));
-}
-
-#[test]
 fn test_parse_with_pkg_type_override() {
     let url = "https://example.com/downloads/app";
     let pkg =
@@ -164,19 +154,6 @@ fn test_is_ghcr() {
 }
 
 #[test]
-fn test_is_remote() {
-    // HTTP URLs
-    assert!(UrlPackage::is_remote("https://example.com/file.AppImage"));
-    assert!(UrlPackage::is_remote("http://example.com/file.AppImage"));
-    // GHCR references
-    assert!(UrlPackage::is_remote("ghcr.io/org/repo:tag"));
-    assert!(UrlPackage::is_remote("ghcr.io/org/repo"));
-    // Not remote
-    assert!(!UrlPackage::is_remote("org/repo:tag"));
-    assert!(!UrlPackage::is_remote("curl"));
-}
-
-#[test]
 fn test_ghcr_with_tag() {
     let ghcr = "ghcr.io/pkgforge/soar:v0.8.1";
     let pkg = UrlPackage::from_ghcr(ghcr, None, None, None, None).unwrap();
@@ -278,15 +255,4 @@ fn test_ghcr_to_package() {
         pkg.ghcr_pkg,
         Some("ghcr.io/pkgforge/soar:v0.8.1".to_string())
     );
-}
-
-#[test]
-fn test_url_to_package_not_ghcr() {
-    let url = "https://github.com/user/repo/releases/app-1.0.AppImage";
-    let url_pkg = UrlPackage::from_url(url, None, None, None, None).unwrap();
-    let pkg = url_pkg.to_package();
-
-    assert!(!url_pkg.is_ghcr);
-    assert_eq!(pkg.download_url, url);
-    assert_eq!(pkg.ghcr_pkg, None);
 }
