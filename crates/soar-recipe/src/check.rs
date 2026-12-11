@@ -37,6 +37,10 @@ fn check_recipe(recipe: &Recipe, report: &mut Report) {
                 .push(Problem::file(at, "the pin has no release date"));
         }
         for (label, artifact) in &package.artifacts {
+            if let Err(message) = crate::index::file_mappings(artifact) {
+                let message = format!("artifact `{label}`: {message}");
+                report.errors.push(Problem::file(at, message));
+            }
             if artifact.blake3.is_none() {
                 if newest {
                     let message = format!("artifact `{label}` is not pinned");

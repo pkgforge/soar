@@ -7,7 +7,7 @@ use serde::Serialize;
 use sha2::Digest as _;
 
 use crate::{
-    Arch, Format, Package, Person,
+    Arch, Artifact, Format, Package, Person,
     repo::{Problem, Repo},
 };
 
@@ -156,40 +156,7 @@ fn entry(
         .clone()
         .ok_or_else(|| format!("artifact `{label}` has no `url`"))?;
 
-    let mut files: Vec<FileMapping> = artifact
-        .install_as
-        .iter()
-        .map(|to| {
-            FileMapping {
-                source: String::new(),
-                to: to.clone(),
-                alias: Vec::new(),
-            }
-        })
-        .collect();
-    files.extend(
-        artifact
-            .install
-            .iter()
-            .map(|(from, to)| {
-                FileMapping {
-                    source: join(&artifact.root, from),
-                    to: to.clone(),
-                    alias: Vec::new(),
-                }
-            })
-            .collect::<Vec<_>>(),
-    );
-    for (link, target) in &artifact.links {
-        let points_to = join(parent(link), target);
-        let file = files
-            .iter_mut()
-            .find(|f| f.to == points_to)
-            .ok_or_else(|| {
-                format!("link `{link}` points at `{points_to}`, which is not installed")
-            })?;
-        file.alias.push(link.clone());
-    }
+    let files = file_mappings(artifact)?;
 
     let mut extra: Vec<ExtraFile> = package
         .extras
@@ -241,6 +208,67 @@ fn entry(
         extra,
         files,
     }))
+}
+
+/// Returns what `artifact` installs and the links to each of its files.
+pub(crate) fn file_mappings(artifact: &Artifact) -> Result<Vec<FileMapping>, String> {
+    let mut files: Vec<FileMapping> = artifact
+        .install_as
+        .iter()
+        .map(|to| {
+            FileMapping {
+                source: String::new(),
+                to: to.clone(),
+                alias: Vec::new(),
+            }
+        })
+        .collect();
+    files.extend(
+        artifact
+            .install
+            .iter()
+            .map(|(from, to)| {
+                FileMapping {
+                    source: join(&artifact.root, from),
+                    to: to.clone(),
+                    alias: Vec::new(),
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    for (link, target) in &artifact.links {
+        let points_to = link_target(link, target)
+            .ok_or_else(|| format!("link `{link}` points outside the package"))?;
+        let file = files
+            .iter_mut()
+            .find(|f| f.to == points_to)
+            .ok_or_else(|| {
+                format!(
+                    "link `{link}` points at `{points_to}`, which is not a path that `install` or `install_as` writes"
+                )
+            })?;
+        file.alias.push(link.clone());
+    }
+    Ok(files)
+}
+
+/// Returns the path in the package that `target`, written into the link
+/// `link`, points at, or `None` when it points outside the package.
+fn link_target(link: &str, target: &str) -> Option<String> {
+    if target.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in parent(link).split('/').chain(target.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// The shared text for the one licence in `expression` that has one, as
@@ -295,3 +323,7 @@ fn join(dir: &str, path: &str) -> String {
 fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
+
+#[cfg(test)]
+#[path = "index_tests.rs"]
+mod tests;
