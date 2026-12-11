@@ -4,6 +4,7 @@
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -38,8 +39,7 @@ pub fn measure(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measu
     let (format, abi) = match packing_of(path)? {
         Packing::Plain => (Format::Binary, single_abi(path, artifact)?),
         Packing::Compressed => {
-            fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
-            compak::extract_archive(path, scratch).map_err(|e| e.to_string())?;
+            extract(path, scratch)?;
             let mut files = Vec::new();
             walk(scratch, &mut files)?;
             let [file] = files.as_slice() else {
@@ -370,8 +370,7 @@ fn archive(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measured,
     if artifact.install.is_empty() {
         return Err("it is an archive, so it needs `install`".to_owned());
     }
-    fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
-    compak::extract_archive(path, scratch).map_err(|e| e.to_string())?;
+    extract(path, scratch)?;
     let root = scratch.join(&artifact.root);
     if !root.is_dir() {
         return Err(format!("the archive has no directory `{}`", artifact.root));
@@ -456,6 +455,28 @@ fn join(root: &str, path: &str) -> String {
     } else {
         format!("{root}/{path}")
     }
+}
+
+/// Extracts the archive at `path` into `into`, leaving every directory
+/// writable: an archive can ship read-only ones, which nothing could then
+/// remove.
+pub(crate) fn extract(path: &Path, into: &Path) -> Result<(), String> {
+    fs::create_dir_all(into).map_err(|e| e.to_string())?;
+    compak::extract_archive(path, into).map_err(|e| e.to_string())?;
+    writable(into)
+}
+
+fn writable(dir: &Path) -> Result<(), String> {
+    let mut permissions = fs::metadata(dir).map_err(|e| e.to_string())?.permissions();
+    permissions.set_mode(permissions.mode() | 0o700);
+    fs::set_permissions(dir, permissions).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            writable(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether `path`, or a directory on the way to it, is a symbolic link

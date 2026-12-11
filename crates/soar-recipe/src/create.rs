@@ -7,7 +7,7 @@ use soar_dl::http_client::SHARED_AGENT;
 
 use crate::{
     Arch, Update,
-    measure::{Packing, packing_of, walk},
+    measure::{Packing, extract, packing_of, walk},
     repo::{PACKAGES_DIR, Problem},
     resolve::{self, Outcome, Release, is_sidecar},
     write::{label, string},
@@ -310,7 +310,7 @@ fn layout(name: &str, url: &str, version: &str) -> Result<Option<Layout>, String
     }
     let extracted = scratch.path().join("extracted");
     fs::create_dir_all(&extracted).map_err(|e| e.to_string())?;
-    compak::extract_archive(download.as_path(), extracted.as_path()).map_err(|e| e.to_string())?;
+    extract(&download, &extracted)?;
     read_layout(&extracted, version)
         .map(Some)
         .map_err(|e| format!("`{name}` {e}"))

@@ -285,3 +285,18 @@ fn a_loader_is_an_elf_file() {
     .unwrap();
     assert_ne!(measured.abi, Abi::Bundled);
 }
+
+#[test]
+fn read_only_directories_can_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    tarball(dir.path(), &[("share/zsh/_tool", b"text".to_vec())]);
+    let shared = dir.path().join("tree/share");
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o555)).unwrap();
+    let archive = pack(dir.path());
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let scratch = dir.path().join("scratch");
+    extract(&archive, &scratch).unwrap();
+    fs::remove_dir_all(&scratch).unwrap();
+}
