@@ -300,8 +300,8 @@ fn strip_ghcr_prefix(input: &str) -> Option<&str> {
 /// Extract the family from a URL: host plus the first two path segments.
 ///
 /// Examples:
-/// - `https://github.com/user/repo/...` → `github.com.user.repo`
-/// - `https://example.com/foo/bar/...` → `example.com.foo.bar`
+/// - `https://github.com/user/repo/...` becomes `github.com.user.repo`
+/// - `https://example.com/foo/bar/...` becomes `example.com.foo.bar`
 fn extract_family_from_url(url: &str) -> Option<String> {
     let url = url.trim().to_lowercase();
 

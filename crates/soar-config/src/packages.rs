@@ -151,7 +151,7 @@ pub struct SandboxConfig {
 
 impl SandboxConfig {
     /// Whether the sandbox should be active. `None` means "yes, when Landlock
-    /// is available" — only an explicit `Some(false)` disables it.
+    /// is available". Only an explicit `Some(false)` disables it.
     pub fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(true)
     }

@@ -198,7 +198,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
 
         while let Ok(event) = receiver.recv() {
             match event {
-                // ── Download lifecycle ──────────────────────────────────
+                // Download lifecycle
                 // The bar is created here so the wait for a slow remote is
                 // visible, and reused once the transfer starts.
                 SoarEvent::DownloadPreparing {
@@ -314,7 +314,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     }
                 }
 
-                // ── Verification ───────────────────────────────────────
+                // Verification
                 SoarEvent::Verifying {
                     op_id,
                     pkg_name,
@@ -345,7 +345,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     }
                 }
 
-                // ── Installation stages ────────────────────────────────
+                // Installation stages
                 SoarEvent::Installing {
                     op_id,
                     pkg_name,
@@ -394,7 +394,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     }
                 }
 
-                // ── Build stages ───────────────────────────────────────
+                // Build stages
                 // Clear the spinner before each command so cargo/make/etc
                 // output flows to a clean terminal instead of interleaving
                 // with the steady-tick spinner. Subsequent stage events
@@ -437,7 +437,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     }
                 }
 
-                // ── Removal stages ─────────────────────────────────────
+                // Removal stages
                 SoarEvent::Removing {
                     op_id,
                     pkg_name,
@@ -474,7 +474,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     }
                 }
 
-                // ── Update cleanup (separate op_ids, no OperationComplete) ─
+                // Update cleanup (separate op_ids, no OperationComplete)
                 SoarEvent::UpdateCleanup {
                     op_id,
                     pkg_name,
@@ -495,7 +495,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     }
                 }
 
-                // ── Repository sync ────────────────────────────────────
+                // Repository sync
                 SoarEvent::SyncProgress {
                     repo_name,
                     stage,
@@ -538,7 +538,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     }
                 }
 
-                // ── Batch progress (aggregated "Installing X/Y") ─────
+                // Batch progress (aggregated "Installing X/Y")
                 SoarEvent::BatchProgress {
                     completed,
                     total,
@@ -569,7 +569,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     pb.set_message(msg);
                 }
 
-                // ── Terminal events ────────────────────────────────────
+                // Terminal events
                 SoarEvent::OperationComplete {
                     op_id,
                     pkg_name,

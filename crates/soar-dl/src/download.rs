@@ -244,8 +244,8 @@ impl Download {
     /// directories as needed, respects the configured overwrite mode (skip, force, or prompt),
     /// supports resuming interrupted downloads when resume metadata is available, and persists
     /// resume state during an active download. After a successful download, it clears any
-    /// stored resume metadata, sets the executable bit on ELF binaries, and—if extraction was
-    /// requested—extracts the archive into the configured destination directory.
+    /// stored resume metadata and sets the executable bit on ELF binaries. If extraction was
+    /// requested, it then extracts the archive into the configured destination directory.
     ///
     /// # Returns
     ///

@@ -78,9 +78,9 @@ impl From<&str> for OciReference {
     /// that is, it contains a `.` or a `:` or is `localhost`, as in
     /// `ghcr.io/org/repo` or `localhost:5000/repo`. Otherwise the registry is
     /// `ghcr.io` and the whole string is the package. After it:
-    /// - `package@sha256:<digest>` → digest used as `tag`
-    /// - `package:<tag>` → tag used as `tag`, split at the last `:` after the last `/`
-    /// - otherwise the full path is treated as `package` and `tag` is set to `"latest"`.
+    /// - `package@sha256:<digest>` uses the digest as `tag`.
+    /// - `package:<tag>` uses the tag as `tag`, split at the last `:` after the last `/`.
+    /// - Otherwise the full path is treated as `package` and `tag` is set to `"latest"`.
     ///
     /// # Examples
     ///

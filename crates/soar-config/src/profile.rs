@@ -11,7 +11,7 @@ use crate::{
 /// A profile defines a local package store and its configuration.
 #[derive(Clone, Deserialize, Serialize, Documented, DocumentedFields)]
 pub struct Profile {
-    /// Root directory for this profile’s data and packages.
+    /// Root directory for this profile's data and packages.
     ///
     /// If `packages_path` is not set, packages will be stored in `root_path/packages`.
     pub root_path: String,
