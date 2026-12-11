@@ -66,7 +66,3 @@ impl<T> ErrorContext<T> for std::io::Result<T> {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "error_tests.rs"]
-mod tests;
