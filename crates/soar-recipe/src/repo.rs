@@ -103,15 +103,28 @@ impl Repo {
 
         let packages = root.join(PACKAGES_DIR);
         let (names, unreadable) = discover(&packages);
-        problems.extend(unreadable);
+        // A package that could not be read, or a listing that broke off, is
+        // already reported, and says nothing about whether the package exists.
+        let unknown = |name: &String| {
+            let dir = packages.join(name);
+            unreadable.iter().any(|problem| {
+                match problem {
+                    Problem::File {
+                        path, ..
+                    } => path == &packages || path.starts_with(&dir),
+                    Problem::Stav(_) => false,
+                }
+            })
+        };
         for name in only {
-            if !names.contains(name) {
+            if !names.contains(name) && !unknown(name) {
                 problems.push(Problem::file(
                     &packages.join(name),
                     "there is no such package",
                 ));
             }
         }
+        problems.extend(unreadable);
 
         let host = crate::disk_host(crate::Known {
             packages: names.iter().cloned().collect(),

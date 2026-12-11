@@ -58,3 +58,32 @@ fn an_unreadable_package_is_reported() {
     assert_eq!(names.into_iter().collect::<Vec<_>>(), ["other"]);
     assert_eq!(unreadable.len(), 1);
 }
+
+#[test]
+fn an_unreadable_package_is_not_called_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let locked = root.path().join(PACKAGES_DIR).join("tool");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(locked.join(crate::PACKAGE_FILE), "").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::metadata(locked.join(crate::PACKAGE_FILE)).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let (_, problems) = Repo::load(root.path(), &["tool".to_string(), "gone".to_string()]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let missing: Vec<String> = problems
+        .iter()
+        .map(ToString::to_string)
+        .filter(|p| p.contains("there is no such package"))
+        .collect();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].contains("gone"), "{missing:?}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.to_string().contains("tool") && !p.to_string().contains("no such")),
+    );
+}
