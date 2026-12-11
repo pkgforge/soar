@@ -2,11 +2,13 @@
 //! directory per package under `packages/`.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
     path::{Path, PathBuf},
 };
 
+use soar_utils::version::compare_versions;
 use stav::{Diagnostics, Host};
 
 use crate::{Package, Person};
@@ -181,10 +183,10 @@ fn load_recipe(host: &Host, dir: &Path, name: &str, problems: &mut Vec<Problem>)
         }
     }
     pins.sort_by(|a, b| {
-        b.package
-            .date
-            .cmp(&a.package.date)
-            .then_with(|| b.version.cmp(&a.version))
+        newest_first(
+            (a.package.date.as_deref(), &a.version),
+            (b.package.date.as_deref(), &b.version),
+        )
     });
     Recipe {
         name: name.to_owned(),
@@ -192,3 +194,15 @@ fn load_recipe(host: &Host, dir: &Path, name: &str, problems: &mut Vec<Problem>)
         pins,
     }
 }
+
+/// Orders pins, as their dates and versions, newest first: by date, then
+/// by version, and by the text of the version when that cannot tell.
+fn newest_first(a: (Option<&str>, &str), b: (Option<&str>, &str)) -> Ordering {
+    b.0.cmp(&a.0)
+        .then_with(|| compare_versions(b.1, a.1))
+        .then_with(|| b.1.cmp(a.1))
+}
+
+#[cfg(test)]
+#[path = "repo_tests.rs"]
+mod tests;

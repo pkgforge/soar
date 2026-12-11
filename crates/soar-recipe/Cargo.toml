@@ -21,6 +21,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 soar-dl = { workspace = true }
+soar-utils = { workspace = true }
 spdx = { workspace = true }
 squishy = { workspace = true }
 stav = { workspace = true }

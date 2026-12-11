@@ -2564,6 +2564,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "soar-dl",
+ "soar-utils",
  "spdx",
  "squishy",
  "stav",
