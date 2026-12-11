@@ -101,7 +101,7 @@ pub(crate) fn read(src: &(impl ReadAt + ?Sized)) -> Result<Option<Elf>, String> 
         let (offset, vaddr, filesz) = (u64_at(&ph, 8), u64_at(&ph, 16), u64_at(&ph, 32));
         match u32_at(&ph, 0) {
             PT_LOAD => loads.push((vaddr, offset, filesz)),
-            PT_INTERP => interp = Some(string_at(src, offset, filesz as usize)?),
+            PT_INTERP => interp = Some(string_at(src, offset, filesz)?),
             PT_DYNAMIC => dynamic = Some((offset, filesz)),
             _ => {}
         }
@@ -128,13 +128,17 @@ fn read_dynamic(
 ) -> Result<(), String> {
     let mut needed = Vec::new();
     let (mut strtab, mut strsz, mut verneed, mut verneednum) = (None, 0, None, 0);
+    let mut ended = false;
     for i in 0..(size / 16).min(MAX_ENTRIES as u64) {
         let mut entry = [0u8; 16];
         src.read_at(add(offset, i * 16)?, &mut entry)
             .map_err(|e| format!("reading the dynamic section: {e}"))?;
         let (tag, value) = (u64_at(&entry, 0), u64_at(&entry, 8));
         match tag {
-            DT_NULL => break,
+            DT_NULL => {
+                ended = true;
+                break;
+            }
             DT_NEEDED => needed.push(value),
             DT_STRTAB => strtab = Some(value),
             DT_STRSZ => strsz = value,
@@ -143,6 +147,12 @@ fn read_dynamic(
             _ => {}
         }
     }
+    if !ended && size / 16 > MAX_ENTRIES as u64 {
+        return Err("the dynamic section is longer than any real program's".to_owned());
+    }
+    if verneednum > MAX_ENTRIES as u64 {
+        return Err("it needs more symbol versions than any real program".to_owned());
+    }
     let Some(strtab) = strtab.map(|a| file_offset(loads, a)).transpose()?.flatten() else {
         return Ok(());
     };
@@ -150,7 +160,7 @@ fn read_dynamic(
         if at >= strsz {
             return Err("a name lies outside the string table".to_owned());
         }
-        string_at(src, add(strtab, at)?, MAX_STRING)
+        string_at(src, add(strtab, at)?, strsz - at)
     };
     for at in needed {
         elf.needed.push(name(at)?);
@@ -164,7 +174,7 @@ fn read_dynamic(
         return Ok(());
     };
     let mut budget = MAX_ENTRIES;
-    for _ in 0..verneednum.min(MAX_ENTRIES as u64) {
+    for _ in 0..verneednum {
         let mut vn = [0u8; 16];
         src.read_at(need, &mut vn)
             .map_err(|e| format!("reading the version needs: {e}"))?;
@@ -218,28 +228,28 @@ fn add(a: u64, b: u64) -> Result<u64, String> {
     a.checked_add(b).ok_or_else(|| MALFORMED.to_owned())
 }
 
-fn string_at(src: &(impl ReadAt + ?Sized), offset: u64, max: usize) -> Result<String, String> {
+/// Reads the NUL-terminated string at `offset`, which must end within
+/// `max` bytes and within `MAX_STRING`.
+fn string_at(src: &(impl ReadAt + ?Sized), offset: u64, max: u64) -> Result<String, String> {
+    let max = usize::try_from(max).unwrap_or(usize::MAX).min(MAX_STRING);
     let mut out = Vec::new();
     let mut chunk = [0u8; 64];
-    while out.len() < max.min(MAX_STRING) {
+    while out.len() < max {
         let at = add(offset, out.len() as u64)?;
-        let mut filled = chunk.len();
+        let mut filled = chunk.len().min(max - out.len());
         while filled > 0 && src.read_at(at, &mut chunk[..filled]).is_err() {
             filled /= 2;
         }
         if filled == 0 {
             break;
         }
-        match chunk[..filled].iter().position(|&b| b == 0) {
-            Some(end) => {
-                out.extend_from_slice(&chunk[..end]);
-                return String::from_utf8(out).map_err(|_| "a name is not UTF-8".to_owned());
-            }
-            None => out.extend_from_slice(&chunk[..filled]),
+        if let Some(end) = chunk[..filled].iter().position(|&b| b == 0) {
+            out.extend_from_slice(&chunk[..end]);
+            return String::from_utf8(out).map_err(|_| "a name is not UTF-8".to_owned());
         }
+        out.extend_from_slice(&chunk[..filled]);
     }
-    out.truncate(max);
-    String::from_utf8(out).map_err(|_| "a name is not UTF-8".to_owned())
+    Err("a name does not end within its bounds".to_owned())
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {

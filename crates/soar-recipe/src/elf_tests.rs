@@ -94,7 +94,7 @@ fn needing_versions(aux: usize) -> Vec<u8> {
         put(&mut file, 176 + i * 16 + 8, &u64::to_le_bytes(value));
     }
     put(&mut file, 256, b"\0GLIBC_2.2.5\0");
-    put(&mut file, 274, &u16::MAX.to_le_bytes());
+    put(&mut file, 274, &(aux as u16).to_le_bytes());
     put(&mut file, 280, &16u32.to_le_bytes());
     for i in 0..aux {
         let at = 288 + i * 16;
@@ -113,5 +113,15 @@ fn reads_the_symbol_versions_a_file_needs() {
 
 #[test]
 fn too_many_symbol_versions_are_refused() {
-    assert!(read(needing_versions(MAX_ENTRIES + 1).as_slice()).is_err());
+    assert!(read(needing_versions(MAX_ENTRIES).as_slice()).is_ok());
+    let error = read(needing_versions(MAX_ENTRIES + 1).as_slice()).unwrap_err();
+    assert!(error.contains("more symbol versions"), "{error}");
+}
+
+#[test]
+fn a_string_ends_within_its_bounds() {
+    assert_eq!(string_at(&b"abc\0zz"[..], 0, 4), Ok("abc".to_owned()));
+    assert_eq!(string_at(&b"abcd\0"[..], 0, 5), Ok("abcd".to_owned()));
+    assert!(string_at(&b"abcde\0"[..], 0, 4).is_err());
+    assert!(string_at(&b"abc"[..], 0, 100).is_err());
 }
