@@ -94,8 +94,6 @@ pub fn create(root: &Path, new: &NewRecipe) -> Result<Outcome, Problem> {
             "the latest release has no Linux build for any architecture".to_owned(),
         ));
     }
-    let layout = layout(&chosen).map_err(fail)?;
-
     let mut text = format!(
         "name = {}\ndescription = {}\nhomepage = [{}]\nlicense = {}\nmaintainer = [{}]\n\nupdate github {{ repo = {} }}\n",
         string(&new.name),
@@ -109,7 +107,7 @@ pub fn create(root: &Path, new: &NewRecipe) -> Result<Outcome, Problem> {
             .join(", "),
         string(&new.repo),
     );
-    for (arch, (name, _)) in &chosen {
+    for (arch, (name, url)) in &chosen {
         text.push_str(&format!("\nartifact {arch} {{\n  arch = {arch}\n"));
         if name.contains(['*', '?', '[', ']', '{', '}']) {
             return Err(fail(format!(
@@ -117,10 +115,10 @@ pub fn create(root: &Path, new: &NewRecipe) -> Result<Outcome, Problem> {
             )));
         }
         text.push_str(&format!("  asset = {}\n", template(name, &release.version)));
-        if let Some(layout) = &layout {
-            let root = layout.root_for(name);
-            if !root.is_empty() {
-                text.push_str(&format!("  root = {}\n", template(&root, &release.version)));
+        if let Some(layout) = layout(name, url, &release.version).map_err(fail)? {
+            if !layout.root.is_empty() {
+                let root = template(&layout.root, &release.version);
+                text.push_str(&format!("  root = {root}\n"));
             }
             text.push_str("  install {\n");
             for (from, to) in &layout.install {
@@ -249,35 +247,22 @@ fn stem(name: &str) -> Option<&str> {
         .map(|ext| &name[..name.len() - ext.len()])
 }
 
-/// How an archive is laid out, from one of the chosen archives.
+/// How an archive is laid out.
+#[derive(Debug, PartialEq, Eq)]
 struct Layout {
     /// The directory everything is in, or empty.
     root: String,
-    /// The asset the layout was read from.
-    sample: String,
     /// What to install, from the path in the archive to the path in the
     /// package.
     install: BTreeMap<String, String>,
 }
 
-impl Layout {
-    /// Returns the root of the asset `name`: its stem, when the sample's
-    /// root is the sample's stem, and the sample's root otherwise.
-    fn root_for(&self, name: &str) -> String {
-        match (stem(&self.sample), stem(name)) {
-            (Some(sample), Some(own)) if sample == self.root => own.to_owned(),
-            _ => self.root.clone(),
-        }
-    }
-}
-
-/// Downloads one of the `chosen` assets and, when it is an archive, reads
-/// what to install from it: every executable ELF file into `bin`, and the
-/// licence files beside it.
-fn layout(chosen: &BTreeMap<Arch, (String, String)>) -> Result<Option<Layout>, String> {
-    let Some((name, url)) = chosen.values().find(|(n, _)| stem(n).is_some()) else {
+/// Downloads the asset `name` from `url` and, when it is an archive of
+/// release `version`, reads what to install from it.
+fn layout(name: &str, url: &str, version: &str) -> Result<Option<Layout>, String> {
+    if stem(name).is_none() {
         return Ok(None);
-    };
+    }
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let download = scratch.path().join("download");
     resolve::fetch(url, &download)?;
@@ -287,8 +272,16 @@ fn layout(chosen: &BTreeMap<Arch, (String, String)>) -> Result<Option<Layout>, S
     let extracted = scratch.path().join("extracted");
     fs::create_dir_all(&extracted).map_err(|e| e.to_string())?;
     compak::extract_archive(download.as_path(), extracted.as_path()).map_err(|e| e.to_string())?;
+    read_layout(&extracted, version)
+        .map(Some)
+        .map_err(|e| format!("`{name}` {e}"))
+}
 
-    let top: Vec<_> = fs::read_dir(&extracted)
+/// Reads what to install from the archive extracted into `extracted`, of
+/// release `version`: every executable program into `bin`, and the licence
+/// files beside it.
+fn read_layout(extracted: &Path, version: &str) -> Result<Layout, String> {
+    let top: Vec<_> = fs::read_dir(extracted)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
         .collect();
@@ -302,6 +295,7 @@ fn layout(chosen: &BTreeMap<Arch, (String, String)>) -> Result<Option<Layout>, S
     let mut files = Vec::new();
     walk(&base, &mut files)?;
     let mut install = BTreeMap::new();
+    let mut programs = 0;
     for file in files {
         let Ok(relative) = file.strip_prefix(&base) else {
             continue;
@@ -321,22 +315,34 @@ fn layout(chosen: &BTreeMap<Arch, (String, String)>) -> Result<Option<Layout>, S
             continue;
         }
         let executable = fs::metadata(&file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
-        if executable && is_elf_file(&file) {
+        if executable && is_program(&file) {
             install.insert(relative, format!("bin/{file_name}"));
+            programs += 1;
         }
     }
-    Ok(Some(Layout {
+    if programs == 0 {
+        return Err("holds no program; write `install` by hand".to_owned());
+    }
+    if let Some(path) = install
+        .keys()
+        .find(|p| !version.is_empty() && p.contains(version))
+    {
+        return Err(format!(
+            "has `{path}`, whose name changes with the version, which an install path cannot follow; write `install` by hand"
+        ));
+    }
+    Ok(Layout {
         root,
-        sample: name.clone(),
         install,
-    }))
+    })
 }
 
-fn is_elf_file(path: &Path) -> bool {
+/// Whether the file at `path` is an ELF program or a script.
+fn is_program(path: &Path) -> bool {
     let mut head = [0u8; 4];
     fs::File::open(path)
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
-        .is_ok_and(|()| crate::elf::is_elf(&head))
+        .is_ok_and(|()| crate::elf::is_elf(&head) || head.starts_with(b"#!"))
 }
 
 #[cfg(test)]

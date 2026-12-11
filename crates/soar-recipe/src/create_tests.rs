@@ -53,3 +53,59 @@ fn strips_archive_extensions() {
     assert_eq!(stem("tool.ZIP"), Some("tool"));
     assert_eq!(stem("tool.AppImage"), None);
 }
+
+/// Returns a directory holding `files`, as paths, contents and whether
+/// they are executable, the way an archive extracts them.
+fn extracted(files: &[(&str, &[u8], bool)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, bytes, executable) in files {
+        let at = dir.path().join(path);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, bytes).unwrap();
+        let mode = if *executable { 0o755 } else { 0o644 };
+        fs::set_permissions(&at, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn lays_out_programs_scripts_and_licences() {
+    let dir = extracted(&[
+        ("tool-1.2.0/tool", b"\x7fELF", true),
+        ("tool-1.2.0/helper", b"#!/bin/sh\n", true),
+        ("tool-1.2.0/LICENSE", b"text", false),
+        ("tool-1.2.0/README.md", b"text", false),
+    ]);
+    let layout = read_layout(dir.path(), "1.2.0").unwrap();
+    assert_eq!(layout.root, "tool-1.2.0");
+    let install: Vec<_> = layout
+        .install
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    assert_eq!(
+        install,
+        [
+            ("LICENSE", "LICENSE"),
+            ("helper", "bin/helper"),
+            ("tool", "bin/tool")
+        ]
+    );
+}
+
+#[test]
+fn a_layout_needs_a_program() {
+    let dir = extracted(&[
+        ("tool/LICENSE", b"text", false),
+        ("tool/tool", b"#!/bin/sh\n", false),
+    ]);
+    let error = read_layout(dir.path(), "1.2.0").unwrap_err();
+    assert!(error.contains("no program"), "{error}");
+}
+
+#[test]
+fn a_versioned_program_is_left_to_the_author() {
+    let dir = extracted(&[("bin/tool-1.2.0", b"\x7fELF", true), ("README", b"", false)]);
+    let error = read_layout(dir.path(), "1.2.0").unwrap_err();
+    assert!(error.contains("bin/tool-1.2.0"), "{error}");
+}
