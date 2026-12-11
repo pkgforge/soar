@@ -108,12 +108,10 @@ pub fn remove_install_links(
     if let Some(provides) = provides.filter(|p| !p.is_empty()) {
         let removed = remove_provide_symlinks(&bin_path, provides, installed_path)?;
         removed_symlinks.extend(removed);
-    } else {
-        // Nothing declares the links anymore, so they are found by
-        // where they point. This also catches aliases, which a name
-        // built from pkg_name alone would miss.
-        remove_links_into(&bin_path, installed_path, &mut removed_symlinks);
     }
+    // Links are also found by where they point, which catches aliases and
+    // commands a layout published beyond what provides declares.
+    remove_links_into(&bin_path, installed_path, &mut removed_symlinks);
 
     for dir in shared_link_dirs(&bin_path) {
         remove_links_into(&dir, installed_path, &mut removed_symlinks);
@@ -401,7 +399,7 @@ mod tests {
     use soar_db::models::types::PackageProvide;
     use tempfile::tempdir;
 
-    use super::{path_inside_packages, remove_provide_symlinks};
+    use super::{path_inside_packages, remove_install_links, remove_provide_symlinks};
 
     #[test]
     fn removes_owned_provide_symlink() {
@@ -418,6 +416,24 @@ mod tests {
         assert_eq!(removed, vec![link.clone()]);
         assert!(link.symlink_metadata().is_err());
         assert!(target.exists(), "only the symlink should be removed");
+    }
+
+    #[test]
+    fn removes_commands_beyond_what_provides_declares() {
+        let install = tempdir().unwrap();
+        let bin = tempdir().unwrap();
+        for name in ["tool", "helper"] {
+            File::create(install.path().join(name)).unwrap();
+            symlink(install.path().join(name), bin.path().join(name)).unwrap();
+        }
+        let mut config = soar_config::config::Config::default_config::<&str>(&[]);
+        config.bin_path = Some(bin.path().display().to_string());
+
+        let provides = vec![PackageProvide::from_string("tool")];
+        remove_install_links(&config, install.path(), Some(&provides)).unwrap();
+
+        assert!(bin.path().join("tool").symlink_metadata().is_err());
+        assert!(bin.path().join("helper").symlink_metadata().is_err());
     }
 
     #[test]
