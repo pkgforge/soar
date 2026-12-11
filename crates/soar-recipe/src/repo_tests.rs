@@ -44,6 +44,12 @@ fn an_unreadable_package_is_reported() {
 
     let locked = dir.path().join("tool");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that overrides file permissions, such as root, can still
+    // look inside, and then there is nothing to report.
+    if fs::metadata(locked.join(crate::PACKAGE_FILE)).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
     let result = package_dirs(dir.path());
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     let error = result.unwrap_err();
