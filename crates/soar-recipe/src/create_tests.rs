@@ -109,3 +109,13 @@ fn a_versioned_program_is_left_to_the_author() {
     let error = read_layout(dir.path(), "1.2.0").unwrap_err();
     assert!(error.contains("bin/tool-1.2.0"), "{error}");
 }
+
+#[test]
+fn two_programs_cannot_share_a_name() {
+    let dir = extracted(&[
+        ("bin/foo", b"\x7fELF", true),
+        ("libexec/foo", b"\x7fELF", true),
+    ]);
+    let error = read_layout(dir.path(), "1.2.0").unwrap_err();
+    assert!(error.contains("both install as `bin/foo`"), "{error}");
+}

@@ -315,7 +315,13 @@ fn read_layout(extracted: &Path, version: &str) -> Result<Layout, String> {
         }
         let executable = fs::metadata(&file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
         if executable && is_program(&file) {
-            install.insert(relative, format!("bin/{file_name}"));
+            let to = format!("bin/{file_name}");
+            if let Some((other, _)) = install.iter().find(|(_, t)| **t == to) {
+                return Err(format!(
+                    "has `{other}` and `{relative}`, which would both install as `{to}`; write `install` by hand"
+                ));
+            }
+            install.insert(relative, to);
             programs += 1;
         }
     }
