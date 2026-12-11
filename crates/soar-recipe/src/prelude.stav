@@ -70,6 +70,7 @@ struct Artifact {
   size:   Option<Int>
 
   check self.url != none || self.asset != none : "an artifact needs `url` or `asset`"
+  check self.root == "" || inside(self.root) : "the root stays inside the archive"
   check all(keys(self.install), fn(p) = inside(p)) : "install paths stay inside the archive"
   check all(values(self.install), fn(p) = inside(p)) : "install targets stay inside the package"
   check all(keys(self.links), fn(p) = inside(p)) : "links stay inside the package"

@@ -104,6 +104,12 @@ fn install_paths_stay_inside() {
 }
 
 #[test]
+fn the_root_stays_inside_the_archive() {
+    let dir = fixture("root", |r| r.replace("root = \"gh_", "root = \"/gh_"), None);
+    assert!(error_of(&dir).contains("the root stays inside the archive"));
+}
+
+#[test]
 fn unknown_dependencies_are_refused() {
     let dir = fixture(
         "depends",

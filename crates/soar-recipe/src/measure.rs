@@ -50,10 +50,12 @@ pub fn measure(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measu
         }
         Packing::Archive => archive_abi(path, artifact, scratch)?,
         Packing::Appimage => {
+            installs_whole(artifact, "an AppImage")?;
             outer_machine(path, artifact.arch)?;
             appimage_abi(path, artifact.arch)?
         }
         Packing::Onelf => {
+            installs_whole(artifact, "a onelf")?;
             outer_machine(path, artifact.arch)?;
             Abi::Bundled
         }
@@ -155,14 +157,20 @@ fn glibc_baseline(arch: Arch) -> &'static str {
     }
 }
 
-/// Returns what the ELF file `elf` needs to run on `arch`.
-pub(crate) fn elf_abi(elf: &Elf, arch: Arch) -> Result<Abi, String> {
+/// Fails unless `elf` is built for `arch`.
+fn check_machine(elf: &Elf, arch: Arch) -> Result<(), String> {
     if elf.machine != machine(arch) {
         return Err(format!(
             "it is built for ELF machine {}, not {arch}",
             elf.machine
         ));
     }
+    Ok(())
+}
+
+/// Returns what the ELF file `elf` needs to run on `arch`.
+pub(crate) fn elf_abi(elf: &Elf, arch: Arch) -> Result<Abi, String> {
+    check_machine(elf, arch)?;
     let glibc = || {
         Abi::Glibc {
             min: elf.glibc.as_ref().map_or_else(
@@ -222,10 +230,17 @@ pub(crate) fn combine(a: Abi, b: Abi) -> Abi {
 /// Measures a single file that installs whole, which `install` cannot
 /// pick paths out of.
 fn single_abi(path: &Path, artifact: &Artifact) -> Result<Abi, String> {
-    if !artifact.install.is_empty() {
-        return Err("a single file installs with `install_as`, not `install`".to_owned());
-    }
+    installs_whole(artifact, "a single file")?;
     file_abi(path, artifact.arch)
+}
+
+/// Fails when `artifact`, which is `what` and installs whole, has paths in
+/// `install` that nothing would take out of it.
+fn installs_whole(artifact: &Artifact, what: &str) -> Result<(), String> {
+    if artifact.install.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{what} installs with `install_as`, not `install`"))
 }
 
 fn file_abi(path: &Path, arch: Arch) -> Result<Abi, String> {
@@ -239,13 +254,7 @@ fn file_abi(path: &Path, arch: Arch) -> Result<Abi, String> {
 fn outer_machine(path: &Path, arch: Arch) -> Result<(), String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let elf = elf::read(&file)?.ok_or("its runtime is not an ELF file")?;
-    if elf.machine != machine(arch) {
-        return Err(format!(
-            "it is built for ELF machine {}, not {arch}",
-            elf.machine
-        ));
-    }
-    Ok(())
+    check_machine(&elf, arch)
 }
 
 /// Returns whether `name` is a dynamic loader that a bundle carries.
@@ -359,28 +368,27 @@ fn archive_abi(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Abi, 
         }
     }
 
-    let mut everything = Vec::new();
-    walk(&root, &mut everything)?;
-    let bundles_loader = everything.iter().any(|p| {
+    // A loader serves the files installed beside it, so one that the
+    // recipe leaves behind serves nothing.
+    let bundles_loader = files.iter().any(|p| {
         p.file_name()
             .and_then(|n| n.to_str())
             .is_some_and(is_loader)
     });
-    if bundles_loader {
-        return Ok(Abi::Bundled);
-    }
-
     let mut abi = Abi::Static;
     for file in files {
         let opened = File::open(&file).map_err(|e| e.to_string())?;
-        if let Some(elf) = elf::read(&opened)? {
-            let relative = file.strip_prefix(scratch).unwrap_or(&file);
-            let found =
-                elf_abi(&elf, artifact.arch).map_err(|e| format!("{}: {e}", relative.display()))?;
-            abi = combine(abi, found);
+        let relative = file.strip_prefix(scratch).unwrap_or(&file);
+        let at = |e: String| format!("{}: {e}", relative.display());
+        if let Some(elf) = elf::read(&opened).map_err(at)? {
+            if bundles_loader {
+                check_machine(&elf, artifact.arch).map_err(at)?;
+            } else {
+                abi = combine(abi, elf_abi(&elf, artifact.arch).map_err(at)?);
+            }
         }
     }
-    Ok(abi)
+    Ok(if bundles_loader { Abi::Bundled } else { abi })
 }
 
 fn join(root: &str, path: &str) -> String {

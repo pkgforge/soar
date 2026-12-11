@@ -103,3 +103,109 @@ fn finds_every_magic() {
         Ok(vec![first, first + 107])
     );
 }
+
+fn host_arch() -> Arch {
+    if cfg!(target_arch = "x86_64") {
+        Arch::X86_64
+    } else if cfg!(target_arch = "aarch64") {
+        Arch::Aarch64
+    } else {
+        Arch::Riscv64
+    }
+}
+
+/// Packs `files`, as paths and contents, into a tarball in `dir`.
+fn tarball(dir: &Path, files: &[(&str, Vec<u8>)]) -> PathBuf {
+    let tree = dir.join("tree");
+    for (path, bytes) in files {
+        let at = tree.join(path);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, bytes).unwrap();
+    }
+    let out = dir.join("a.tar.gz");
+    let status = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&out)
+        .arg("-C")
+        .arg(&tree)
+        .arg(".")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    out
+}
+
+fn installing(paths: &[&str]) -> Artifact {
+    Artifact {
+        arch: host_arch(),
+        url: None,
+        asset: Some("a.tar.gz".to_owned()),
+        root: String::new(),
+        install: paths
+            .iter()
+            .map(|p| ((*p).to_owned(), (*p).to_owned()))
+            .collect(),
+        install_as: None,
+        links: Default::default(),
+        depends: Default::default(),
+        extras: Default::default(),
+        format: None,
+        abi: None,
+        blake3: None,
+        sha256: None,
+        size: None,
+    }
+}
+
+#[test]
+fn a_loader_left_out_of_the_install_bundles_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let archive = tarball(
+        dir.path(),
+        &[
+            ("bin/tool", exe.clone()),
+            ("extras/ld-linux-x86-64.so.2", exe),
+        ],
+    );
+    let scratch = dir.path().join("scratch");
+
+    let measured = measure(&archive, &installing(&["bin/tool"]), &scratch).unwrap();
+    assert_ne!(measured.abi, Abi::Bundled);
+
+    let scratch = dir.path().join("again");
+    let measured = measure(&archive, &installing(&["bin", "extras"]), &scratch).unwrap();
+    assert_eq!(measured.abi, Abi::Bundled);
+}
+
+#[test]
+fn a_bundle_still_needs_the_right_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let mut foreign = exe.clone();
+    let other: u16 = if cfg!(target_arch = "aarch64") {
+        62
+    } else {
+        183
+    };
+    foreign[18..20].copy_from_slice(&other.to_le_bytes());
+    let archive = tarball(
+        dir.path(),
+        &[("bin/tool", foreign), ("lib/ld-linux-x86-64.so.2", exe)],
+    );
+
+    let error = measure(
+        &archive,
+        &installing(&["bin", "lib"]),
+        &dir.path().join("scratch"),
+    )
+    .unwrap_err();
+    assert!(error.contains("bin/tool"), "{error}");
+}
+
+#[test]
+fn a_onelf_or_appimage_installs_whole() {
+    let artifact = installing(&["bin/tool"]);
+    assert!(installs_whole(&artifact, "a onelf").is_err());
+    assert!(installs_whole(&installing(&[]), "a onelf").is_ok());
+}
