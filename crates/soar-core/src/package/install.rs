@@ -261,8 +261,10 @@ fn create_parents(path: &Path, journal: &mut Vec<Step>) -> SoarResult<()> {
         .take_while(|dir| fs::symlink_metadata(dir).is_err())
         .map(Path::to_path_buf)
         .collect();
-    fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    journal.extend(missing.into_iter().rev().map(Step::Created));
+    for dir in missing.into_iter().rev() {
+        fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        journal.push(Step::Created(dir));
+    }
     Ok(())
 }
 
@@ -336,8 +338,9 @@ fn place_files(
         // move, so the second is a copy of where it landed.
         match taken.get(&source) {
             Some(already) => {
-                fs::copy(already, &dest).with_context(|| format!("copying to {}", file.to))?;
+                // Recorded first, so that a copy cut short is removed too.
                 journal.push(Step::Created(dest.clone()));
+                fs::copy(already, &dest).with_context(|| format!("copying to {}", file.to))?;
             }
             None => {
                 fs::rename(&source, &dest).with_context(|| format!("placing {}", file.to))?;
@@ -2281,6 +2284,28 @@ mod tests {
         assert_eq!(left, ["data"]);
         assert_eq!(fs::read(install.join("tool")).unwrap(), b"tool");
         assert!(apply_file_layout(&files[..4], &install, &install.join("tool")).is_ok());
+    }
+
+    #[test]
+    fn a_parent_that_cannot_be_made_leaves_nothing_behind() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("payload")).unwrap();
+        fs::write(install.join("payload/data"), b"data").unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+
+        let too_long = "x".repeat(300);
+        let files = vec![
+            file("payload", "share"),
+            file("tool", &format!("share/new/{too_long}/tool")),
+        ];
+        assert!(apply_file_layout(&files, &install, &install.join("tool")).is_err());
+
+        let left: Vec<_> = fs::read_dir(install.join("payload"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["data"]);
     }
 
     #[test]
