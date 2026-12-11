@@ -59,8 +59,9 @@ async fn install_extras(
             continue;
         }
         let dest = install_dir.join(&e.to);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        if let Some(Err(err)) = dest.parent().map(fs::create_dir_all) {
+            warn!(to = e.to, error = %err, "could not make a place for side file");
+            continue;
         }
         // One left by an earlier attempt is held to the same rules as a fresh
         // download: kept only if it still matches its hash, or is not a
@@ -283,6 +284,14 @@ fn place_files(
             )));
         }
         let dest = staging.join(&file.to);
+        // A directory placed earlier can already hold this path, and
+        // replacing it would lose what was there with no way to put it back.
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err(SoarError::Custom(format!(
+                "`{}` is already placed by an earlier entry",
+                file.to
+            )));
+        }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
@@ -2140,6 +2149,35 @@ mod tests {
             assert!(apply_file_layout(&files, &install, &install.join("x")).is_err());
             assert_eq!(fs::read(install.join("pkg/share/x")).unwrap(), b"x");
         }
+    }
+
+    #[test]
+    fn layout_never_replaces_what_an_earlier_entry_placed() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("payload")).unwrap();
+        fs::write(install.join("payload/config"), b"shipped").unwrap();
+        fs::write(install.join("override"), b"override").unwrap();
+
+        let files = vec![file("payload", "share"), file("override", "share/config")];
+        assert!(apply_file_layout(&files, &install, &install.join("override")).is_err());
+
+        assert_eq!(
+            fs::read(install.join("payload/config")).unwrap(),
+            b"shipped"
+        );
+        assert_eq!(fs::read(install.join("override")).unwrap(), b"override");
+    }
+
+    #[test]
+    fn a_side_file_with_no_place_is_skipped() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("bin")).unwrap();
+        fs::write(dir.path().join("bin/tool"), b"tool").unwrap();
+
+        install_side_files(&with_side_file("bin/tool/LICENSE", None), dir.path());
+
+        assert_eq!(fs::read(dir.path().join("bin/tool")).unwrap(), b"tool");
     }
 
     #[test]
