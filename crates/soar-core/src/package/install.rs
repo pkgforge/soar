@@ -66,6 +66,13 @@ async fn install_extras(
         // One left by an earlier attempt is held to the same rules as a fresh
         // download: kept only if it still matches its hash, or is not a
         // program when it has none.
+        if dest.is_dir() {
+            warn!(
+                to = e.to,
+                "side file would replace a directory; not installed"
+            );
+            continue;
+        }
         if dest.exists() {
             let trusted = match &e.blake3 {
                 Some(sum) => calculate_checksum(&dest).is_ok_and(|a| a.eq_ignore_ascii_case(sum)),
@@ -490,12 +497,12 @@ fn resolve_source(
     if let Some((_, rest)) = source.split_once('/') {
         patterns.push(rest.to_string());
     }
+    // Each spelling is tried as a file and as a directory before the next,
+    // so the path as written wins over a stripped one that happens to exist.
     for pattern in &patterns {
         if let Some(hit) = present.iter().find(|p| rel_of(p) == *pattern) {
             return Some(hit.clone());
         }
-    }
-    for pattern in &patterns {
         let dir = install_dir.join(pattern);
         if is_safe_relative(pattern) && !through_link(install_dir, pattern) && dir.is_dir() {
             return Some(dir);
@@ -2178,6 +2185,33 @@ mod tests {
         install_side_files(&with_side_file("bin/tool/LICENSE", None), dir.path());
 
         assert_eq!(fs::read(dir.path().join("bin/tool")).unwrap(), b"tool");
+    }
+
+    #[test]
+    fn a_directory_as_written_beats_a_stripped_file() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("pkg/bin")).unwrap();
+        fs::write(install.join("pkg/bin/tool"), b"tool").unwrap();
+        fs::write(install.join("bin"), b"unrelated").unwrap();
+
+        let files = vec![file("pkg/bin", "bin")];
+        apply_file_layout(&files, &install, &install.join("bin")).unwrap();
+
+        assert_eq!(fs::read(install.join("bin/tool")).unwrap(), b"tool");
+    }
+
+    #[test]
+    fn a_side_file_never_replaces_a_directory() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("share/licenses/keep")).unwrap();
+
+        install_side_files(
+            &with_side_file("share/licenses", Some("0".repeat(64))),
+            dir.path(),
+        );
+
+        assert!(dir.path().join("share/licenses/keep").is_dir());
     }
 
     #[test]
