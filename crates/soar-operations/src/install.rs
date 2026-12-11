@@ -129,7 +129,6 @@ pub async fn resolve_packages(
 
         let query = PackageQuery::try_from(package.as_str())?;
 
-        // Handle #all: install all packages with same pkg_id
         if let Some(ref pkg_id) = query.pkg_id
             && pkg_id == "all"
         {
@@ -142,13 +141,11 @@ pub async fn resolve_packages(
             continue;
         }
 
-        // Handle pkg_id-only queries (no name)
         if query.name.is_none() && query.pkg_id.is_some() {
             results.push(resolve_by_pkg_id(metadata_mgr, diesel_db, &query, options)?);
             continue;
         }
 
-        // Normal resolution
         results.push(resolve_normal(
             metadata_mgr,
             diesel_db,
@@ -300,7 +297,6 @@ fn resolve_all_variants(
         ));
     }
 
-    // Multiple distinct pkg_ids -> ambiguous, caller must pick
     if variants.len() > 1 {
         let first_pkg_id = &variants[0].pkg_id;
         let all_same_pkg_id = variants.iter().all(|v| v.pkg_id == *first_pkg_id);
@@ -330,7 +326,6 @@ fn resolve_all_variants(
         }
     };
 
-    // Find all packages with this identity
     let all_pkgs: Vec<Package> = if let Some(ref repo_name) = query.repo_name {
         metadata_mgr
             .query_repo(repo_name, |conn| {
@@ -1199,7 +1194,6 @@ async fn install_single_package(
     });
     let install_patterns = apply_sig_variants(install_patterns);
 
-    // Create progress bridge for download events
     let progress_callback = create_progress_bridge(events.clone(), op_id, pkg.pkg_name.clone());
 
     trace!(install_dir = %install_dir.display(), "creating package installer");
@@ -1215,10 +1209,8 @@ async fn install_single_package(
     )
     .await?;
 
-    // Download
     let downloaded_checksum = installer.download_package().await?;
 
-    // Signature verification
     let mut verified_sig_count = 0usize;
     if let Some(repository) = config.get_repository(&pkg.repo_name) {
         if repository.signature_verification() {
@@ -1238,7 +1230,6 @@ async fn install_single_package(
             }
         }
     } else {
-        // Clean up .sig files for packages without signature verification
         cleanup_sig_files(&install_dir);
     }
 
@@ -1249,7 +1240,6 @@ async fn install_single_package(
         )));
     }
 
-    // Checksum verification
     if !no_verify {
         events.emit(SoarEvent::Verifying {
             op_id,
@@ -1303,7 +1293,6 @@ async fn install_single_package(
         }
     }
 
-    // Create symlinks
     events.emit(SoarEvent::Installing {
         op_id,
         pkg_name: pkg.pkg_name.clone(),
@@ -1331,7 +1320,6 @@ async fn install_single_package(
     // them, so they are linked out of the package the same way binaries are.
     let shared = link_shared_files(&install_dir, &bin_dir, &ctx.config().completion_shells())?;
 
-    // Desktop integration
     if !unlinked || has_desktop_integration(pkg, ctx.config()) {
         events.emit(SoarEvent::Installing {
             op_id,
@@ -1387,7 +1375,6 @@ async fn install_single_package(
         }
     }
 
-    // Record to database
     events.emit(SoarEvent::Installing {
         op_id,
         pkg_name: pkg.pkg_name.clone(),
@@ -1504,134 +1491,5 @@ fn cleanup_sig_files(install_dir: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn run_files_are_stamped_once_with_wrappers_and_links_resolved() {
-        let dir = tempfile::tempdir().unwrap();
-        let install = fs::canonicalize(dir.path()).unwrap();
-        let wrappers = install.join(".wrappers");
-        fs::create_dir_all(&wrappers).unwrap();
-        fs::create_dir_all(install.join("bin")).unwrap();
-        fs::write(install.join("app"), b"bin").unwrap();
-        fs::write(install.join("bin/tool"), b"bin").unwrap();
-        fs::write(wrappers.join("tool"), b"#!/bin/sh\n").unwrap();
-        std::os::unix::fs::symlink("app", install.join("alias")).unwrap();
-
-        let bin = PathBuf::from("bin");
-        let symlinks = [
-            (install.join("app"), bin.join("app")),
-            (install.join("alias"), bin.join("alias")),
-            (wrappers.join("tool"), bin.join("tool")),
-        ];
-        let stamps = stamp_run_files(&install, &install.join("app"), &symlinks);
-
-        let paths: Vec<PathBuf> = stamps.iter().map(|s| PathBuf::from(&s.path)).collect();
-        assert_eq!(
-            paths,
-            [
-                install.join("app"),
-                install.join("alias"),
-                install.join("bin/tool")
-            ]
-        );
-    }
-
-    #[test]
-    fn every_link_in_a_chain_is_stamped() {
-        let dir = tempfile::tempdir().unwrap();
-        let install = fs::canonicalize(dir.path()).unwrap();
-        fs::write(install.join("v1"), b"v1").unwrap();
-        fs::write(install.join("v2"), b"v2").unwrap();
-        std::os::unix::fs::symlink("v1", install.join("current")).unwrap();
-        std::os::unix::fs::symlink("current", install.join("app")).unwrap();
-
-        let stamps = stamp_run_files(&install, &install.join("app"), &[]);
-
-        let paths: Vec<PathBuf> = stamps.iter().map(|s| PathBuf::from(&s.path)).collect();
-        assert_eq!(
-            paths,
-            [
-                install.join("app"),
-                install.join("current"),
-                install.join("v1")
-            ]
-        );
-
-        // An updater that repoints only the middle link keeps `v1` around.
-        let next = install.join("current.new");
-        std::os::unix::fs::symlink("v2", &next).unwrap();
-        fs::rename(&next, install.join("current")).unwrap();
-        assert!(stamps.iter().any(FileStamp::is_stale));
-    }
-
-    #[test]
-    fn a_chain_of_forty_links_still_stamps_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let install = fs::canonicalize(dir.path()).unwrap();
-        fs::write(install.join("file"), b"bin").unwrap();
-        let mut next = "file".to_string();
-        for i in 0..40 {
-            let link = format!("link{i}");
-            std::os::unix::fs::symlink(&next, install.join(&link)).unwrap();
-            next = link;
-        }
-
-        let stamps = stamp_run_files(&install, &install.join(&next), &[]);
-
-        assert_eq!(stamps.len(), 41);
-        assert!(
-            stamps
-                .iter()
-                .any(|s| Path::new(&s.path) == install.join("file"))
-        );
-    }
-
-    fn pkg(repo_name: &str, ghcr: Option<&str>, bsum: Option<&str>) -> Package {
-        Package {
-            repo_name: repo_name.to_string(),
-            ghcr_pkg: ghcr.map(String::from),
-            bsum: bsum.map(String::from),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn local_source_skips_integrity_gate() {
-        assert!(source_skips_integrity_gate(&pkg("local", None, None)));
-    }
-
-    #[test]
-    fn ghcr_source_skips_integrity_gate() {
-        assert!(source_skips_integrity_gate(&pkg(
-            "local",
-            Some("ghcr.io/org/repo:tag"),
-            None
-        )));
-        assert!(source_skips_integrity_gate(&pkg(
-            "some-repo",
-            Some("ghcr.io/org/repo:tag"),
-            None
-        )));
-    }
-
-    #[test]
-    fn registry_source_is_subject_to_integrity_gate() {
-        assert!(!source_skips_integrity_gate(&pkg("soarpkgs", None, None)));
-    }
-
-    #[test]
-    fn integrity_gate_exemption_is_independent_of_pinned_bsum() {
-        assert!(source_skips_integrity_gate(&pkg(
-            "local",
-            None,
-            Some("deadbeef")
-        )));
-        assert!(!source_skips_integrity_gate(&pkg(
-            "soarpkgs",
-            None,
-            Some("deadbeef")
-        )));
-    }
-}
+#[path = "install_tests.rs"]
+mod tests;

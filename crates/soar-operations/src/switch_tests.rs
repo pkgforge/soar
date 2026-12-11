@@ -1,0 +1,112 @@
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
+
+use soar_config::config::Config;
+use soar_db::models::core::NewPackage;
+use soar_events::NullSink;
+
+use super::*;
+
+fn context(root: &Path) -> SoarContext {
+    let mut config = Config::default_config::<&str>(&[]);
+    config.db_path = Some(root.join("db").display().to_string());
+    config.bin_path = Some(root.join("bin").display().to_string());
+    fs::create_dir_all(root.join("bin")).unwrap();
+    SoarContext::new(config, Arc::new(NullSink))
+}
+
+fn add(ctx: &SoarContext, root: &Path, repo: &str, installed: bool) -> u64 {
+    add_version(ctx, root, repo, "1", installed)
+}
+
+fn add_version(ctx: &SoarContext, root: &Path, repo: &str, version: &str, installed: bool) -> u64 {
+    let dir = root.join("packages").join(format!("{repo}-{version}"));
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    let bin = dir.join("bin/foo");
+    fs::write(&bin, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = dir.display().to_string();
+    let id = ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: repo,
+                    pkg_id: Some(repo),
+                    pkg_name: "foo",
+                    version,
+                    installed_path: &dir,
+                    installed_date: "2026-10-19 00:00:00",
+                    profile: "default",
+                    is_installed: installed,
+                    unlinked: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    id as u64
+}
+
+#[tokio::test]
+async fn switching_follows_the_row_id_and_skips_unfinished_installs() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let first = add(&ctx, root.path(), "first", true);
+    let pending = add(&ctx, root.path(), "pending", false);
+    let last = add(&ctx, root.path(), "last", true);
+
+    let listed: Vec<u64> = list_variants(&ctx, "foo")
+        .unwrap()
+        .iter()
+        .map(|v| v.package.id)
+        .collect();
+    assert_eq!(listed, [first, last]);
+
+    assert!(switch_variant(&ctx, pending).await.is_err());
+    assert!(switch_variant(&ctx, last + (1 << 32)).await.is_err());
+
+    switch_variant(&ctx, last).await.unwrap();
+    let active: Vec<u64> = list_variants(&ctx, "foo")
+        .unwrap()
+        .iter()
+        .filter(|v| v.is_active)
+        .map(|v| v.package.id)
+        .collect();
+    assert_eq!(active, [last]);
+    assert_eq!(
+        fs::read_link(root.path().join("bin/foo")).unwrap(),
+        root.path().join("packages/last-1/bin/foo")
+    );
+}
+
+#[tokio::test]
+async fn switching_versions_moves_every_command() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let old = root.path().join("packages/repo-1/bin");
+    let bin = root.path().join("bin");
+    add_version(&ctx, root.path(), "repo", "1", true);
+    fs::write(old.join("only-old"), "#!/bin/sh\n").unwrap();
+    symlink(old.join("foo"), bin.join("foo")).unwrap();
+    symlink(old.join("only-old"), bin.join("only-old")).unwrap();
+    let new = add_version(&ctx, root.path(), "repo", "2", true);
+
+    switch_variant(&ctx, new).await.unwrap();
+
+    let active: Vec<u64> = list_variants(&ctx, "foo")
+        .unwrap()
+        .iter()
+        .filter(|v| v.is_active)
+        .map(|v| v.package.id)
+        .collect();
+    assert_eq!(active, [new]);
+    assert_eq!(
+        fs::read_link(bin.join("foo")).unwrap(),
+        root.path().join("packages/repo-2/bin/foo")
+    );
+    assert!(fs::symlink_metadata(bin.join("only-old")).is_err());
+}

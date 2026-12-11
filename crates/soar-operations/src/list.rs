@@ -160,7 +160,6 @@ pub async fn list_packages(
                 })
                 .unwrap_or_default();
 
-            // Build a minimal Package for the entry
             let package = Package {
                 repo_name: entry.repo_name,
                 pkg_name: entry.pkg.pkg_name,

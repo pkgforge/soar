@@ -182,12 +182,10 @@ async fn download_link(ctx: &DownloadContext, link: &str) -> SoarResult<()> {
             reference,
         }) => handle_oci_download(ctx, &reference).await,
         None => {
-            // if it's not a url, try to parse it as package
             let (ctx_inner, _) = crate::create_context();
             let metadata_mgr = ctx_inner.metadata_manager().await?;
             let query = PackageQuery::try_from(link)?;
 
-            // Query packages across all repos
             let packages: Vec<Package> = if let Some(ref repo_name) = query.repo_name {
                 metadata_mgr
                     .query_repo(repo_name, |conn| {

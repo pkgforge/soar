@@ -5,8 +5,6 @@ use soar_core::{
     package::install::InstallTarget,
 };
 
-// ---- Install ----
-
 /// Options for an install operation.
 #[derive(Debug, Default)]
 pub struct InstallOptions {
@@ -77,8 +75,6 @@ pub struct FailedInfo {
     pub error: String,
 }
 
-// ---- Remove ----
-
 /// Result of resolving packages for removal.
 pub enum RemoveResolveResult {
     Resolved(Vec<InstalledPackage>),
@@ -102,8 +98,6 @@ pub struct RemovedInfo {
     pub version: String,
 }
 
-// ---- Update ----
-
 pub struct UpdateInfo {
     pub pkg_name: String,
     pub repo_name: String,
@@ -125,8 +119,6 @@ pub struct UrlUpdateInfo {
     pub new_version: String,
     pub new_url: Option<String>,
 }
-
-// ---- Search / List ----
 
 pub struct SearchResult {
     pub packages: Vec<SearchEntry>,
@@ -167,8 +159,6 @@ pub struct InstalledEntry {
     pub is_modified: bool,
 }
 
-// ---- Health ----
-
 pub struct HealthReport {
     pub path_configured: bool,
     pub bin_path: PathBuf,
@@ -188,8 +178,6 @@ pub struct BrokenPackage {
     pub pkg_name: String,
     pub installed_path: String,
 }
-
-// ---- Apply ----
 
 /// Result of comparing declared packages vs installed packages.
 #[derive(Default)]
@@ -225,8 +213,6 @@ pub struct ApplyReport {
     pub failed_count: usize,
 }
 
-// ---- Run ----
-
 pub enum PrepareRunResult {
     Ready { path: PathBuf, downloaded: bool },
     Ambiguous(AmbiguousPackage),
@@ -235,8 +221,6 @@ pub enum PrepareRunResult {
 pub struct RunResult {
     pub exit_code: i32,
 }
-
-// ---- Switch (use) ----
 
 pub struct VariantInfo {
     pub package: InstalledPackage,

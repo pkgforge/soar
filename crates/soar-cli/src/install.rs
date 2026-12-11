@@ -59,7 +59,6 @@ pub async fn install_packages(
         pkg_id_override,
     };
 
-    // If --show flag is used, handle interactive selection before resolving
     if show {
         return install_with_show(ctx, packages, &options, yes, force, ask, no_notes).await;
     }
@@ -189,7 +188,6 @@ async fn install_with_show(
 
         // --show requires a name and no pkg_id
         if query.pkg_id.is_some() || query.name.is_none() {
-            // Fall through to normal resolve for non-show cases
             let results =
                 install::resolve_packages(ctx, std::slice::from_ref(package), options).await?;
             for result in results {
@@ -300,7 +298,6 @@ async fn install_with_show(
             continue;
         }
 
-        // Get installed packages to show [installed] marker
         let installed_packages: Vec<(String, Option<String>, String)> = diesel_db
             .with_conn(|conn| {
                 CoreRepository::list_filtered(
@@ -329,7 +326,6 @@ async fn install_with_show(
             continue;
         };
 
-        // Check if this specific package is already installed
         let existing_install: Option<soar_core::database::models::InstalledPackage> = diesel_db
             .with_conn(|conn| {
                 CoreRepository::list_filtered(

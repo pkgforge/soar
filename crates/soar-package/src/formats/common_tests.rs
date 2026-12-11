@@ -1,0 +1,531 @@
+use std::fs;
+
+use soar_config::config::Config;
+use tempfile::TempDir;
+
+use super::{
+    create_portable_link, desktop_command, desktop_entry_name, exec_line, integrate_package,
+    managed_icon_name, setup_portable_dir, symlink_desktop_with_config, symlink_icon_with_mode,
+};
+use crate::traits::PackageExt;
+
+/// An alias the shared bin directory holds is rewritten to that stable
+/// path, so a GUI entry survives package upgrades. The alias must be
+/// this package's own, resolving inside the install directory.
+#[test]
+fn a_shared_bin_alias_is_kept_as_the_command() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let target = dir.path().join("gui-binary");
+    fs::write(&target, "elf").unwrap();
+    symlink(&target, bin.join("tool-gui")).unwrap();
+
+    let command = desktop_command(dir.path(), "tool-gui", &bin.to_string_lossy(), "tool");
+    assert_eq!(command, bin.join("tool-gui").display().to_string());
+}
+
+/// Another package's command of the same name is never adopted.
+#[test]
+fn a_foreign_shared_alias_is_not_adopted() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let other = TempDir::new().unwrap();
+    let shared = other.path().join("shared-bin");
+    fs::create_dir_all(shared.join("pkg")).unwrap();
+    let target = shared.join("pkg/binary");
+    fs::write(&target, "elf").unwrap();
+    symlink(&target, shared.join("tool-gui")).unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+
+    assert_eq!(
+        desktop_command(dir.path(), "tool-gui", &shared.to_string_lossy(), "tool"),
+        format!("{}/tool", shared.display())
+    );
+}
+
+/// Without a shared alias, an alias beside the binary in the install
+/// directory is still kept.
+#[test]
+fn a_package_local_alias_is_kept_as_the_command() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    symlink("/real/target", bin.join("tool-gui")).unwrap();
+    let shared = dir.path().join("absent");
+
+    let command = desktop_command(dir.path(), "tool-gui", &shared.to_string_lossy(), "tool");
+    assert_eq!(command, bin.join("tool-gui").display().to_string());
+}
+
+/// A command no alias of the package carries falls back to the package
+/// binary, and the default command is never re-derived.
+#[test]
+fn an_unknown_command_falls_back_to_the_package_binary() {
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+
+    assert_eq!(
+        desktop_command(dir.path(), "xdg-open", &bin.to_string_lossy(), "tool"),
+        format!("{}/tool", bin.display())
+    );
+    assert_eq!(
+        desktop_command(dir.path(), "tool", &bin.to_string_lossy(), "tool"),
+        format!("{}/tool", bin.display())
+    );
+}
+
+/// A command given by path is matched on its file name: a system binary
+/// is never adopted, and an entry soar already rewrote keeps its alias.
+#[test]
+fn a_command_path_is_matched_on_its_file_name() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("tool"), "elf").unwrap();
+    symlink("tool", bin.join("tool-gui")).unwrap();
+    let bin_path = bin.to_string_lossy();
+
+    assert_eq!(
+        desktop_command(dir.path(), "/bin/sh", &bin_path, "tool"),
+        format!("{bin_path}/tool")
+    );
+    let rewritten = bin.join("tool-gui").display().to_string();
+    assert_eq!(
+        desktop_command(dir.path(), &rewritten, &bin_path, "tool"),
+        rewritten
+    );
+}
+
+struct TestPackage;
+
+impl PackageExt for TestPackage {
+    fn pkg_name(&self) -> &str {
+        "desktop"
+    }
+
+    fn pkg_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn pkg_family(&self) -> Option<&str> {
+        None
+    }
+
+    fn version(&self) -> &str {
+        "3.5"
+    }
+
+    fn repo_name(&self) -> &str {
+        "local"
+    }
+}
+
+/// Writes `ENTRY` into a temporary install dir and integrates it, then
+/// hands back what the rewritten desktop file ended up saying.
+fn integrated_desktop(icon_name: Option<&str>) -> (TempDir, String) {
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.bin_path = Some(dir.path().join("bin").to_string_lossy().into_owned());
+    config.desktop_path = Some(
+        dir.path()
+            .join("applications")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    fs::create_dir_all(dir.path().join("applications")).unwrap();
+
+    let real_path = dir.path().join("desktop.desktop");
+    fs::write(&real_path, ENTRY).unwrap();
+    symlink_desktop_with_config(dir.path(), &real_path, &TestPackage, icon_name, &config).unwrap();
+
+    let content = fs::read_to_string(&real_path).unwrap();
+    (dir, content)
+}
+
+#[test]
+fn a_shipped_icon_is_referenced_by_its_managed_name() {
+    let (_dir, content) = integrated_desktop(Some("noteboard"));
+    assert!(content.contains("Icon=noteboard-soar"), "{content}");
+}
+
+#[test]
+fn an_entry_with_no_shipped_icon_keeps_its_own_icon() {
+    let (_dir, content) = integrated_desktop(None);
+    assert!(content.contains("Icon=desktop"), "{content}");
+    assert!(!content.contains("-soar"), "{content}");
+}
+
+/// An entry shaped like the ones that motivated naming icons after the app:
+/// the file it ships as is called `desktop`, but the app is not.
+const ENTRY: &str = "\
+[Desktop Entry]
+Name[de]=NoteBoard Schreibtisch
+Name=NoteBoard
+Icon=desktop
+
+[Desktop Action new-note]
+Name=New Note
+";
+
+#[test]
+fn the_app_name_wins_over_localized_and_action_names() {
+    assert_eq!(desktop_entry_name(ENTRY), Some("NoteBoard"));
+    assert_eq!(desktop_entry_name("[Desktop Entry]\nIcon=desktop\n"), None);
+    assert_eq!(desktop_entry_name("Name=Stray\n"), None);
+    assert_eq!(
+        desktop_entry_name("[Desktop Action open]\nName=Open\n"),
+        None
+    );
+}
+
+#[test]
+fn an_icon_name_is_a_lowercase_slug_of_the_app_name() {
+    assert_eq!(managed_icon_name("NoteBoard", "desktop"), "noteboard");
+    assert_eq!(
+        managed_icon_name("Note Board Studio", "desktop"),
+        "note-board-studio"
+    );
+    assert_eq!(
+        managed_icon_name("Note  Board / Studio", "desktop"),
+        "note-board-studio"
+    );
+}
+
+#[test]
+fn an_unusable_app_name_falls_back_to_the_file_stem() {
+    assert_eq!(managed_icon_name("", "desktop"), "desktop");
+    assert_eq!(managed_icon_name("///", "desktop"), "desktop");
+    assert_eq!(managed_icon_name("...", "desktop"), "desktop");
+}
+
+struct EvilPackage;
+
+impl PackageExt for EvilPackage {
+    fn pkg_name(&self) -> &str {
+        "../evil"
+    }
+
+    fn pkg_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn pkg_family(&self) -> Option<&str> {
+        None
+    }
+
+    fn version(&self) -> &str {
+        "1.0"
+    }
+
+    fn repo_name(&self) -> &str {
+        "local"
+    }
+}
+
+#[test]
+fn an_unsafe_icon_name_is_refused_before_any_file_is_touched() {
+    // The source path does not exist: the name check runs first, so the
+    // refusal must not depend on image processing succeeding.
+    for name in ["../evil", "a/b", "", "."] {
+        let err = symlink_icon_with_mode("/nonexistent/icon.png", name, false).unwrap_err();
+        assert!(err.to_string().contains("unsafe name"), "{err}");
+    }
+}
+
+#[test]
+fn a_desktop_path_with_no_file_name_is_an_error_not_a_panic() {
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.desktop_path = Some(
+        dir.path()
+            .join("applications")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let err = symlink_desktop_with_config(
+        dir.path(),
+        dir.path().join(".."),
+        &TestPackage,
+        None,
+        &config,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("cannot determine desktop file name"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unsafe_package_name_is_refused_for_portable_links() {
+    let dir = TempDir::new().unwrap();
+    let err = create_portable_link(dir.path(), dir.path(), "../evil", "home").unwrap_err();
+    assert!(err.to_string().contains("unsafe package name"), "{err}");
+    assert!(!dir.path().join("evil.home").exists());
+}
+
+#[test]
+fn portable_setup_refuses_an_unsafe_package_name() {
+    let dir = TempDir::new().unwrap();
+    let err = setup_portable_dir(
+        dir.path().join("evil"),
+        &EvilPackage,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("unsafe package name"), "{err}");
+}
+
+#[test]
+fn a_symlinked_desktop_entry_is_rejected_and_left_untouched() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.desktop_path = Some(
+        dir.path()
+            .join("applications")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    fs::create_dir_all(dir.path().join("applications")).unwrap();
+
+    let victim = dir.path().join("victim.desktop");
+    fs::write(&victim, ENTRY).unwrap();
+    let link = dir.path().join("evil.desktop");
+    symlink(&victim, &link).unwrap();
+
+    let err =
+        symlink_desktop_with_config(dir.path(), &link, &TestPackage, None, &config).unwrap_err();
+    assert!(err.to_string().contains("not a regular file"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), ENTRY);
+    assert!(
+        fs::read_dir(dir.path().join("applications"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "no link may be created for a rejected entry"
+    );
+}
+
+#[test]
+fn a_symlinked_icon_is_rejected_before_it_is_opened() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let victim = dir.path().join("victim.dat");
+    fs::write(&victim, b"not an image").unwrap();
+    let link = dir.path().join("evil.png");
+    symlink(&victim, &link).unwrap();
+
+    let err = symlink_icon_with_mode(&link, "noteboard", false).unwrap_err();
+    assert!(err.to_string().contains("not a regular file"), "{err}");
+    assert_eq!(fs::read(&victim).unwrap(), b"not an image");
+}
+
+#[test]
+fn a_read_only_desktop_entry_still_integrates() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.bin_path = Some(dir.path().join("bin").to_string_lossy().into_owned());
+    config.desktop_path = Some(
+        dir.path()
+            .join("applications")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    fs::create_dir_all(dir.path().join("applications")).unwrap();
+
+    // Renaming over the original needs write permission on the directory,
+    // not on the file, so a read-only entry rewrites fine.
+    let real_path = dir.path().join("desktop.desktop");
+    fs::write(&real_path, ENTRY).unwrap();
+    fs::set_permissions(&real_path, fs::Permissions::from_mode(0o444)).unwrap();
+    symlink_desktop_with_config(
+        dir.path(),
+        &real_path,
+        &TestPackage,
+        Some("noteboard"),
+        &config,
+    )
+    .unwrap();
+
+    let content = fs::read_to_string(&real_path).unwrap();
+    assert!(content.contains("Icon=noteboard-soar"), "{content}");
+}
+
+/// Shipped symlinks are skipped where they stand.
+#[tokio::test]
+async fn integration_skips_shipped_symlinks_and_leaves_targets_alone() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let config = Config::default_config::<&str>(&[]);
+    // The default binary path: content the format probe reads as unknown.
+    fs::write(dir.path().join("desktop"), vec![0u8; 900]).unwrap();
+
+    let victim_icon = dir.path().join("victim.dat");
+    fs::write(&victim_icon, b"not an image").unwrap();
+    symlink(&victim_icon, dir.path().join("evil.png")).unwrap();
+    let victim_entry = dir.path().join("victim.txt");
+    fs::write(&victim_entry, ENTRY).unwrap();
+    symlink(&victim_entry, dir.path().join("evil.desktop")).unwrap();
+
+    integrate_package(
+        dir.path(),
+        &TestPackage,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &config,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(fs::read(&victim_icon).unwrap(), b"not an image");
+    assert_eq!(fs::read_to_string(&victim_entry).unwrap(), ENTRY);
+}
+
+#[test]
+fn a_foreign_file_at_the_desktop_destination_survives() {
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.bin_path = Some(dir.path().join("bin").to_string_lossy().into_owned());
+    let applications = dir.path().join("applications");
+    config.desktop_path = Some(applications.to_string_lossy().into_owned());
+    fs::create_dir_all(&applications).unwrap();
+
+    let real_path = dir.path().join("desktop.desktop");
+    fs::write(&real_path, ENTRY).unwrap();
+    let occupant = applications.join("desktop-soar.desktop");
+    fs::write(&occupant, b"mine").unwrap();
+
+    symlink_desktop_with_config(
+        dir.path(),
+        &real_path,
+        &TestPackage,
+        Some("noteboard"),
+        &config,
+    )
+    .unwrap();
+    assert_eq!(fs::read(&occupant).unwrap(), b"mine");
+}
+
+/// Serialized: this test repoints `XDG_DATA_HOME`, so any future test
+/// touching the icons directory needs `#[serial]` too.
+#[test]
+#[serial_test::serial]
+fn a_foreign_file_at_the_icon_destination_survives() {
+    let dir = TempDir::new().unwrap();
+    let saved = std::env::var("XDG_DATA_HOME").ok();
+    // SAFETY: test-only, and serialized with the other tests that change the
+    // environment by `#[serial]`.
+    unsafe { std::env::set_var("XDG_DATA_HOME", dir.path().join("data")) };
+
+    // 64x64 is a supported dimension, so no rewrite happens: the test
+    // pins the link step, not the normalization.
+    let source = dir.path().join("noteboard.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64))
+        .save(&source)
+        .unwrap();
+    let occupant = dir
+        .path()
+        .join("data/icons/hicolor/64x64/apps/noteboard-soar.png");
+    fs::create_dir_all(occupant.parent().unwrap()).unwrap();
+    fs::write(&occupant, b"mine").unwrap();
+
+    symlink_icon_with_mode(&source, "noteboard", false).unwrap();
+    assert_eq!(fs::read(&occupant).unwrap(), b"mine");
+
+    if let Some(value) = saved {
+        unsafe { std::env::set_var("XDG_DATA_HOME", value) };
+    } else {
+        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn an_svg_icon_is_linked_as_scalable() {
+    let dir = TempDir::new().unwrap();
+    let saved = std::env::var("XDG_DATA_HOME").ok();
+    // SAFETY: test-only, and serialized with the other tests that change the
+    // environment by `#[serial]`.
+    unsafe { std::env::set_var("XDG_DATA_HOME", dir.path().join("data")) };
+
+    let source = dir.path().join("noteboard.svg");
+    fs::write(&source, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+
+    let link = symlink_icon_with_mode(&source, "noteboard", false).unwrap();
+    assert_eq!(
+        link,
+        dir.path()
+            .join("data/icons/hicolor/scalable/apps/noteboard-soar.svg")
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), source);
+
+    if let Some(value) = saved {
+        unsafe { std::env::set_var("XDG_DATA_HOME", value) };
+    } else {
+        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+    }
+}
+
+#[test]
+fn a_portable_target_holding_a_file_is_an_error_not_a_deletion() {
+    let dir = TempDir::new().unwrap();
+    let base = dir.path().join("portable");
+    let target = dir.path().join("real");
+    fs::write(&target, b"mine").unwrap();
+
+    let err = create_portable_link(&base, &target, "pkg", "home").unwrap_err();
+    assert!(!err.to_string().is_empty(), "{err}");
+    assert_eq!(fs::read(&target).unwrap(), b"mine");
+}
+
+#[test]
+fn an_app_name_cannot_escape_the_icons_directory() {
+    assert_eq!(managed_icon_name("../../evil", "desktop"), "evil");
+    assert_eq!(managed_icon_name("a/b", "desktop"), "a-b");
+}
+
+#[test]
+fn a_command_with_no_arguments_ends_the_line() {
+    assert_eq!(exec_line("Exec", "/old/bin", "/new/bin"), "Exec=/new/bin");
+    assert_eq!(
+        exec_line("TryExec", "/old/bin", "/new/bin"),
+        "TryExec=/new/bin"
+    );
+}
+
+#[test]
+fn the_arguments_an_entry_carried_are_kept() {
+    assert_eq!(
+        exec_line("Exec", "/old/bin --flag %U", "/new/bin"),
+        "Exec=/new/bin --flag %U"
+    );
+}
+
+#[test]
+fn a_placeholder_is_filled_where_it_stands() {
+    assert_eq!(
+        exec_line("Exec", "env FOO=1 {{pkg_path}} %F", "/new/bin"),
+        "Exec=env FOO=1 /new/bin %F"
+    );
+}

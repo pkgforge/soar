@@ -94,7 +94,6 @@ impl SoarContext {
 
             let repo = config.repositories.remove(idx);
 
-            // Clean up the repository's data directory
             if let Ok(repo_path) = repo.get_path()
                 && repo_path.exists()
             {
