@@ -249,35 +249,29 @@ pub async fn mangle_package_symlinks(
     // Bin links point into this tree, so its parent measures ownership.
     let packages_root = install_dir.parent().unwrap_or(install_dir);
 
-    // A package laid out by its file list has already said what its commands
-    // are: everything in `bin/`.
-    let listed: Option<Vec<String>> = files.filter(|f| !f.is_empty()).map(|files| {
-        files
-            .iter()
-            .flat_map(|f| std::iter::once(&f.to).chain(f.alias.iter()))
-            .cloned()
-            .collect()
-    });
-    // A package installed before the file list existed carries none, so its own
-    // `bin/` stands in, but only where nothing else describes the package.
-    // Reading the directory otherwise publishes every executable an archive
-    // happens to ship, which for a toolchain is dozens of them.
-    let listed = listed.or_else(|| {
-        if entrypoint.is_some()
-            || binaries.is_some_and(|b| !b.is_empty())
-            || provides.is_some_and(|p| !p.is_empty())
-        {
-            return None;
-        }
-        // Read rather than walk: an alias is a symlink, which walking skips.
-        let entries: Vec<String> = fs::read_dir(install_dir.join("bin"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| format!("bin/{}", e.file_name().to_string_lossy()))
-            .collect();
-        (!entries.is_empty()).then_some(entries)
-    });
+    // A package laid out by its file list keeps only what the list and its
+    // extras placed, so its `bin/` holds exactly its commands, whether they
+    // were listed one by one, as a whole directory, or as an extra.
+    let laid_out = files.is_some_and(|f| !f.is_empty());
+    // One without a list has its own `bin/` stand in, but only where nothing
+    // else describes the package. Reading the directory otherwise publishes
+    // every executable an archive happens to ship, which for a toolchain is
+    // dozens of them.
+    let described = entrypoint.is_some()
+        || binaries.is_some_and(|b| !b.is_empty())
+        || provides.is_some_and(|p| !p.is_empty());
+    let listed = (laid_out || !described)
+        .then(|| {
+            // Read rather than walk: an alias is a symlink, which walking skips.
+            let entries: Vec<String> = fs::read_dir(install_dir.join("bin"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| format!("bin/{}", e.file_name().to_string_lossy()))
+                .collect();
+            entries
+        })
+        .filter(|entries| laid_out || !entries.is_empty());
     if let Some(listed) = listed {
         for path in &listed {
             {
@@ -299,7 +293,7 @@ pub async fn mangle_package_symlinks(
                 } else {
                     real_path.clone()
                 };
-                if !source_path.exists() {
+                if !source_path.is_file() {
                     continue;
                 }
                 let link_path = bin_dir.join(name);
@@ -1307,7 +1301,45 @@ mod tests {
 
         let files = vec![PackageFile {
             source: String::new(),
-            to: "bin/alias".to_string(),
+            to: "bin/tool".to_string(),
+            alias: vec!["bin/alias".to_string()],
+            env: Vec::new(),
+        }];
+        let created = mangle_package_symlinks(
+            &install,
+            &bin,
+            None,
+            "pkg",
+            "1.0",
+            None,
+            None,
+            None,
+            Some(&files),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(created.len(), 2);
+        assert_eq!(
+            fs::read_link(bin.join("alias")).unwrap(),
+            packaged_bin.join("alias")
+        );
+    }
+
+    /// A file list can place `bin/` whole, and an extra can add a command
+    /// beside a listed one; neither names each command in the list.
+    #[tokio::test]
+    async fn every_command_a_layout_leaves_in_bin_is_linked() {
+        let (_root, install, bin) = setup();
+        let packaged_bin = install.join("bin");
+        fs::create_dir_all(packaged_bin.join("nested")).unwrap();
+        fs::write(packaged_bin.join("tool"), b"#!/bin/sh\n").unwrap();
+        fs::write(packaged_bin.join("daemon"), b"#!/bin/sh\n").unwrap();
+        fs::write(packaged_bin.join("nested/inner"), b"#!/bin/sh\n").unwrap();
+
+        let files = vec![PackageFile {
+            source: "bin".to_string(),
+            to: "bin".to_string(),
             alias: Vec::new(),
             env: Vec::new(),
         }];
@@ -1325,11 +1357,13 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(created.len(), 1);
-        assert_eq!(
-            fs::read_link(bin.join("alias")).unwrap(),
-            packaged_bin.join("alias")
-        );
+        let mut linked: Vec<_> = created
+            .iter()
+            .map(|(_, link)| link.file_name().unwrap().to_owned())
+            .collect();
+        linked.sort();
+        assert_eq!(linked, ["daemon", "tool"]);
+        assert!(!bin.join("nested").exists());
     }
 
     /// `bin/..` slips past a slash check; the gate must see through it.
