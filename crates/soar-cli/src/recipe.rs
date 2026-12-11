@@ -140,21 +140,22 @@ fn run_verify(root: &Path, jobs: usize, packages: Vec<String>) -> SoarResult<()>
     })
 }
 
-/// Returns `packages`, or every package of the repository at `root` when it
-/// is empty.
-fn or_every_package(root: &Path, packages: Vec<String>) -> SoarResult<Vec<String>> {
-    if !packages.is_empty() {
-        return Ok(packages);
+/// Returns `packages` once each, or every package of the repository at
+/// `root` when it is empty.
+fn or_every_package(root: &Path, mut packages: Vec<String>) -> SoarResult<Vec<String>> {
+    if packages.is_empty() {
+        let dir = root.join(PACKAGES_DIR);
+        let reading =
+            |e: std::io::Error| SoarError::Custom(format!("reading {}: {e}", dir.display()));
+        for entry in fs::read_dir(&dir).map_err(reading)? {
+            let entry = entry.map_err(reading)?;
+            if entry.path().join(soar_recipe::PACKAGE_FILE).is_file() {
+                packages.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
     }
-    let dir = root.join(PACKAGES_DIR);
-    let entries = fs::read_dir(&dir)
-        .map_err(|e| SoarError::Custom(format!("reading {}: {e}", dir.display())))?;
-    let mut packages: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|e| e.path().join(soar_recipe::PACKAGE_FILE).is_file())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
     packages.sort();
+    packages.dedup();
     Ok(packages)
 }
 
@@ -260,6 +261,11 @@ fn run_check(root: &Path, strict: bool, packages: &[String]) -> SoarResult<()> {
 /// Returns a problem for each interface file of `root` that is missing or
 /// differs from what this soar writes.
 fn stale_interfaces(root: &Path) -> Vec<Problem> {
+    let mut command = "soar recipe interface".to_owned();
+    if root != Path::new(".") {
+        command.push_str(&format!(" --root {}", root.display()));
+    }
+    let message = format!("out of date; run `{command}`");
     soar_recipe::interfaces()
         .into_iter()
         .filter_map(|(name, text)| {
@@ -268,7 +274,7 @@ fn stale_interfaces(root: &Path) -> Vec<Problem> {
             (current != text).then(|| {
                 Problem::File {
                     path,
-                    message: "out of date; run `soar recipe interface`".to_owned(),
+                    message: message.clone(),
                 }
             })
         })
