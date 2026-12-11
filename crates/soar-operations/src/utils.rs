@@ -263,12 +263,23 @@ pub async fn mangle_package_symlinks(
     let listed = (laid_out || !described)
         .then(|| {
             // Read rather than walk: an alias is a symlink, which walking skips.
-            let entries: Vec<String> = fs::read_dir(install_dir.join("bin"))
+            let mut entries: Vec<String> = fs::read_dir(install_dir.join("bin"))
                 .into_iter()
                 .flatten()
                 .flatten()
                 .map(|e| format!("bin/{}", e.file_name().to_string_lossy()))
                 .collect();
+            // The first command stands for the package in desktop
+            // integration, so the list's own order comes first.
+            let named: Vec<&String> = files
+                .into_iter()
+                .flatten()
+                .flat_map(|f| std::iter::once(&f.to).chain(&f.alias))
+                .collect();
+            entries.sort_by_key(|entry| {
+                let at = named.iter().position(|n| *n == entry);
+                (at.unwrap_or(usize::MAX), entry.clone())
+            });
             entries
         })
         .filter(|entries| laid_out || !entries.is_empty());
@@ -1364,6 +1375,44 @@ mod tests {
         linked.sort();
         assert_eq!(linked, ["daemon", "tool"]);
         assert!(!bin.join("nested").exists());
+    }
+
+    /// The first link stands for the package, so a listed command leads
+    /// whatever else the layout left in `bin/`.
+    #[tokio::test]
+    async fn listed_commands_are_linked_first() {
+        let (_root, install, bin) = setup();
+        let packaged_bin = install.join("bin");
+        fs::create_dir_all(&packaged_bin).unwrap();
+        for name in ["app", "a-helper", "z-helper"] {
+            fs::write(packaged_bin.join(name), b"#!/bin/sh\n").unwrap();
+        }
+
+        let files = vec![PackageFile {
+            source: String::new(),
+            to: "bin/app".to_string(),
+            alias: Vec::new(),
+            env: Vec::new(),
+        }];
+        let created = mangle_package_symlinks(
+            &install,
+            &bin,
+            None,
+            "pkg",
+            "1.0",
+            None,
+            None,
+            None,
+            Some(&files),
+        )
+        .await
+        .unwrap();
+
+        let linked: Vec<_> = created
+            .iter()
+            .map(|(_, link)| link.file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(linked, ["app", "a-helper", "z-helper"]);
     }
 
     /// `bin/..` slips past a slash check; the gate must see through it.
