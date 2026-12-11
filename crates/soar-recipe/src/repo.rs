@@ -102,13 +102,8 @@ impl Repo {
             });
 
         let packages = root.join(PACKAGES_DIR);
-        let names = match package_dirs(&packages) {
-            Ok(names) => names,
-            Err(message) => {
-                problems.push(Problem::file(&packages, message));
-                BTreeSet::new()
-            }
-        };
+        let (names, unreadable) = discover(&packages);
+        problems.extend(unreadable);
         for name in only {
             if !names.contains(name) {
                 problems.push(Problem::file(
@@ -147,13 +142,33 @@ impl Repo {
 ///
 /// # Errors
 ///
-/// Returns a message naming the path that could not be read.
+/// Returns a message naming every path that could not be read.
 pub fn package_dirs(packages: &Path) -> Result<BTreeSet<String>, String> {
-    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
-    let entries = fs::read_dir(packages).map_err(|e| failed(packages, e))?;
+    let (names, unreadable) = discover(packages);
+    if unreadable.is_empty() {
+        return Ok(names);
+    }
+    let messages: Vec<String> = unreadable.iter().map(ToString::to_string).collect();
+    Err(messages.join("; "))
+}
+
+/// Returns the packages in the directory `packages`, and a problem for each
+/// entry that could not be read, so one of them does not hide the others.
+fn discover(packages: &Path) -> (BTreeSet<String>, Vec<Problem>) {
     let mut names = BTreeSet::new();
+    let mut unreadable = Vec::new();
+    let entries = match fs::read_dir(packages) {
+        Ok(entries) => entries,
+        Err(e) => return (names, vec![Problem::file(packages, e.to_string())]),
+    };
     for entry in entries {
-        let entry = entry.map_err(|e| failed(packages, e))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                unreadable.push(Problem::file(packages, e.to_string()));
+                continue;
+            }
+        };
         let recipe = entry.path().join(crate::PACKAGE_FILE);
         match fs::metadata(&recipe) {
             Ok(meta) if meta.is_file() => {
@@ -161,10 +176,10 @@ pub fn package_dirs(packages: &Path) -> Result<BTreeSet<String>, String> {
             }
             Ok(_) => {}
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-            Err(e) => return Err(failed(&recipe, e)),
+            Err(e) => unreadable.push(Problem::file(&recipe, e.to_string())),
         }
     }
-    Ok(names)
+    (names, unreadable)
 }
 
 pub(crate) fn load_recipe(

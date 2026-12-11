@@ -51,7 +51,10 @@ fn an_unreadable_package_is_reported() {
         return;
     }
     let result = package_dirs(dir.path());
+    let (names, unreadable) = discover(dir.path());
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     let error = result.unwrap_err();
     assert!(error.contains("tool"), "{error}");
+    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["other"]);
+    assert_eq!(unreadable.len(), 1);
 }
