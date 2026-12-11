@@ -298,7 +298,12 @@ fn payload_abi(image: &mut AppImage<'_>, arch: Arch) -> Result<Option<Abi>, Stri
             bundles_loader = true;
             continue;
         }
-        let bytes = image.read_entry(entry).map_err(|e| e.to_string())?;
+        // The runtime's machine is checked already, so a loader whose blocks
+        // squishy cannot decode still marks a bundle, unchecked.
+        let Ok(bytes) = image.read_entry(entry) else {
+            bundles_loader = true;
+            continue;
+        };
         // Bundles that run 32-bit programs carry a 32-bit loader beside
         // their own, and the payload's machine is the 64-bit one's.
         if elf::is_elf32(&bytes) {
