@@ -102,36 +102,27 @@ impl Repo {
             });
 
         let packages = root.join(PACKAGES_DIR);
-        let (names, unreadable) = discover(&packages);
+        let found = discover(&packages);
         // A package that could not be read, or a listing that broke off, is
-        // already reported, and says nothing about whether the package exists.
-        let unknown = |name: &String| {
-            let dir = packages.join(name);
-            unreadable.iter().any(|problem| {
-                match problem {
-                    Problem::File {
-                        path, ..
-                    } => path == &packages || path.starts_with(&dir),
-                    Problem::Stav(_) => false,
-                }
-            })
-        };
+        // reported already, and says nothing about whether a package exists.
         for name in only {
-            if !names.contains(name) && !unknown(name) {
+            if found.complete && !found.names.contains(name) && !found.unreadable.contains(name) {
                 problems.push(Problem::file(
                     &packages.join(name),
                     "there is no such package",
                 ));
             }
         }
-        problems.extend(unreadable);
+        problems.extend(found.problems);
+        // One that could not be read still exists for those that depend on it.
+        let names: BTreeSet<String> = found.names.union(&found.unreadable).cloned().collect();
 
         let host = crate::disk_host(crate::Known {
             packages: names.iter().cloned().collect(),
             maintainers: maintainers.keys().cloned().collect(),
         });
         let mut recipes = Vec::new();
-        for name in &names {
+        for name in &found.names {
             if !only.is_empty() && !only.contains(name) {
                 continue;
             }
@@ -157,42 +148,67 @@ impl Repo {
 ///
 /// Returns a message naming every path that could not be read.
 pub fn package_dirs(packages: &Path) -> Result<BTreeSet<String>, String> {
-    let (names, unreadable) = discover(packages);
-    if unreadable.is_empty() {
-        return Ok(names);
+    let found = discover(packages);
+    if found.problems.is_empty() {
+        return Ok(found.names);
     }
-    let messages: Vec<String> = unreadable.iter().map(ToString::to_string).collect();
+    let messages: Vec<String> = found.problems.iter().map(ToString::to_string).collect();
     Err(messages.join("; "))
 }
 
-/// Returns the packages in the directory `packages`, and a problem for each
-/// entry that could not be read, so one of them does not hide the others.
-fn discover(packages: &Path) -> (BTreeSet<String>, Vec<Problem>) {
-    let mut names = BTreeSet::new();
-    let mut unreadable = Vec::new();
+/// What a look through the packages directory found.
+struct Discovered {
+    /// The packages that hold a recipe.
+    names: BTreeSet<String>,
+    /// The entries whose recipe could not be looked at.
+    unreadable: BTreeSet<String>,
+    /// Whether every entry of the directory was seen.
+    complete: bool,
+    /// A problem for each thing that could not be read.
+    problems: Vec<Problem>,
+}
+
+/// Looks through the directory `packages`, so that an entry that cannot be
+/// read does not hide the others.
+fn discover(packages: &Path) -> Discovered {
+    let mut found = Discovered {
+        names: BTreeSet::new(),
+        unreadable: BTreeSet::new(),
+        complete: true,
+        problems: Vec::new(),
+    };
     let entries = match fs::read_dir(packages) {
         Ok(entries) => entries,
-        Err(e) => return (names, vec![Problem::file(packages, e.to_string())]),
+        Err(e) => {
+            found.complete = false;
+            found.problems.push(Problem::file(packages, e.to_string()));
+            return found;
+        }
     };
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                unreadable.push(Problem::file(packages, e.to_string()));
+                found.complete = false;
+                found.problems.push(Problem::file(packages, e.to_string()));
                 continue;
             }
         };
+        let name = entry.file_name().to_string_lossy().into_owned();
         let recipe = entry.path().join(crate::PACKAGE_FILE);
         match fs::metadata(&recipe) {
             Ok(meta) if meta.is_file() => {
-                names.insert(entry.file_name().to_string_lossy().into_owned());
+                found.names.insert(name);
             }
             Ok(_) => {}
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-            Err(e) => unreadable.push(Problem::file(&recipe, e.to_string())),
+            Err(e) => {
+                found.unreadable.insert(name);
+                found.problems.push(Problem::file(&recipe, e.to_string()));
+            }
         }
     }
-    (names, unreadable)
+    found
 }
 
 pub(crate) fn load_recipe(

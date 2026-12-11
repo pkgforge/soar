@@ -51,12 +51,13 @@ fn an_unreadable_package_is_reported() {
         return;
     }
     let result = package_dirs(dir.path());
-    let (names, unreadable) = discover(dir.path());
+    let found = discover(dir.path());
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     let error = result.unwrap_err();
     assert!(error.contains("tool"), "{error}");
-    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["other"]);
-    assert_eq!(unreadable.len(), 1);
+    assert_eq!(found.names.into_iter().collect::<Vec<_>>(), ["other"]);
+    assert_eq!(found.unreadable.into_iter().collect::<Vec<_>>(), ["tool"]);
+    assert_eq!(found.problems.len(), 1);
 }
 
 #[test]
@@ -86,4 +87,45 @@ fn an_unreadable_package_is_not_called_missing() {
             .iter()
             .any(|p| p.to_string().contains("tool") && !p.to_string().contains("no such")),
     );
+}
+
+#[test]
+fn a_dependency_that_cannot_be_read_still_exists() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let root = tempfile::tempdir().unwrap();
+    fs::copy(
+        fixtures.join(crate::MAINTAINERS_FILE),
+        root.path().join(crate::MAINTAINERS_FILE),
+    )
+    .unwrap();
+    let gh = root.path().join(PACKAGES_DIR).join("gh");
+    fs::create_dir_all(&gh).unwrap();
+    let recipe = fs::read_to_string(fixtures.join("gh").join(crate::PACKAGE_FILE)).unwrap();
+    fs::write(
+        gh.join(crate::PACKAGE_FILE),
+        format!("{recipe}\ndepends = [tool]\n"),
+    )
+    .unwrap();
+    fs::copy(
+        fixtures.join("gh/2.106.0.pin.stav"),
+        gh.join("2.106.0.pin.stav"),
+    )
+    .unwrap();
+    let locked = root.path().join(PACKAGES_DIR).join("tool");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(locked.join(crate::PACKAGE_FILE), "").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::metadata(locked.join(crate::PACKAGE_FILE)).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let (repo, problems) = Repo::load(root.path(), &[]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let problems: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("tool"), "{problems:?}");
+    assert_eq!(repo.recipes.len(), 1);
+    assert_eq!(repo.recipes[0].pins.len(), 1);
 }
