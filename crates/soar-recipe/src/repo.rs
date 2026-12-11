@@ -5,6 +5,7 @@ use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -141,13 +142,26 @@ impl Repo {
     }
 }
 
-pub(crate) fn package_dirs(packages: &Path) -> Result<BTreeSet<String>, String> {
-    let entries = fs::read_dir(packages).map_err(|e| e.to_string())?;
+/// Returns the name of every package in the directory `packages`: each
+/// directory in it that holds a recipe.
+///
+/// # Errors
+///
+/// Returns a message naming the path that could not be read.
+pub fn package_dirs(packages: &Path) -> Result<BTreeSet<String>, String> {
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let entries = fs::read_dir(packages).map_err(|e| failed(packages, e))?;
     let mut names = BTreeSet::new();
     for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
-        if entry.path().join(crate::PACKAGE_FILE).is_file() {
-            names.insert(entry.file_name().to_string_lossy().into_owned());
+        let entry = entry.map_err(|e| failed(packages, e))?;
+        let recipe = entry.path().join(crate::PACKAGE_FILE);
+        match fs::metadata(&recipe) {
+            Ok(meta) if meta.is_file() => {
+                names.insert(entry.file_name().to_string_lossy().into_owned());
+            }
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(failed(&recipe, e)),
         }
     }
     Ok(names)

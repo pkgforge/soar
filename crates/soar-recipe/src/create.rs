@@ -281,10 +281,9 @@ fn layout(name: &str, url: &str, version: &str) -> Result<Option<Layout>, String
 /// release `version`: every executable program into `bin`, and the licence
 /// files beside it.
 fn read_layout(extracted: &Path, version: &str) -> Result<Layout, String> {
-    let top: Vec<_> = fs::read_dir(extracted)
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-        .collect();
+    let top = fs::read_dir(extracted)
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(|e| e.to_string())?;
     let root = match top.as_slice() {
         [only] if only.file_type().is_ok_and(|t| t.is_dir()) => {
             only.file_name().to_string_lossy().into_owned()

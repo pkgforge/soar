@@ -24,3 +24,28 @@ fn dates_compare_as_times() {
     let later = Some("2026-01-01T00:00:00.1Z");
     assert_eq!(newest_first((later, "1.0"), (whole, "2.0")), Ordering::Less);
 }
+
+#[test]
+fn an_unreadable_package_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["tool", "other"] {
+        fs::create_dir_all(dir.path().join(name)).unwrap();
+        fs::write(dir.path().join(name).join(crate::PACKAGE_FILE), "").unwrap();
+    }
+    fs::create_dir_all(dir.path().join("notes")).unwrap();
+    assert_eq!(
+        package_dirs(dir.path())
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["other", "tool"]
+    );
+
+    let locked = dir.path().join("tool");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = package_dirs(dir.path());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = result.unwrap_err();
+    assert!(error.contains("tool"), "{error}");
+}

@@ -12,7 +12,7 @@ use soar_core::{SoarResult, error::SoarError};
 use soar_recipe::{
     Arch, INTERFACE_DIR, check,
     create::{NewRecipe, create},
-    repo::{PACKAGES_DIR, Problem, Repo},
+    repo::{PACKAGES_DIR, Problem, Repo, package_dirs},
     resolve::{Options, Outcome, RATE_LIMITED, resolve},
     verify::verify,
 };
@@ -144,15 +144,10 @@ fn run_verify(root: &Path, jobs: usize, packages: Vec<String>) -> SoarResult<()>
 /// `root` when it is empty.
 fn or_every_package(root: &Path, mut packages: Vec<String>) -> SoarResult<Vec<String>> {
     if packages.is_empty() {
-        let dir = root.join(PACKAGES_DIR);
-        let reading =
-            |e: std::io::Error| SoarError::Custom(format!("reading {}: {e}", dir.display()));
-        for entry in fs::read_dir(&dir).map_err(reading)? {
-            let entry = entry.map_err(reading)?;
-            if entry.path().join(soar_recipe::PACKAGE_FILE).is_file() {
-                packages.push(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
+        packages = package_dirs(&root.join(PACKAGES_DIR))
+            .map_err(|e| SoarError::Custom(format!("reading the packages: {e}")))?
+            .into_iter()
+            .collect();
     }
     packages.sort();
     packages.dedup();
