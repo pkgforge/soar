@@ -177,16 +177,25 @@ pub fn apply_file_layout(
     // one needs write permission on the directory itself.
     crate::package::remove::make_tree_writable(install_dir);
 
-    // What each file was moved from, so a failure part-way can put it back.
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let placed = match place_files(files, install_dir, artifact, &staging, &mut moved) {
+    // Every step taken, so a failure part-way can undo them in reverse.
+    let mut journal = Vec::new();
+    let placed = match place_files(files, install_dir, artifact, &staging, &mut journal) {
         Ok(placed) => placed,
         Err(err) => {
             // Leave the package as it was found rather than half emptied: the
             // caller may retry, and the sources are only in the staging
             // directory this call is about to remove.
-            for (source, dest) in moved.into_iter().rev() {
-                fs::rename(&dest, &source).ok();
+            for step in journal.into_iter().rev() {
+                match step {
+                    Step::Moved {
+                        from,
+                        to,
+                    } => fs::rename(&to, &from).ok(),
+                    Step::Created(path) if path.is_dir() && !path.is_symlink() => {
+                        fs::remove_dir(&path).ok()
+                    }
+                    Step::Created(path) => fs::remove_file(&path).ok(),
+                };
             }
             fs::remove_dir_all(&staging).ok();
             return Err(err);
@@ -234,14 +243,37 @@ pub fn apply_file_layout(
     Ok(())
 }
 
-/// Move each listed file into the staging directory and record where it came
-/// from. Returns how many were placed.
+/// A step of laying out a package, which a failed layout undoes.
+enum Step {
+    /// A file or directory moved from `from` to `to`.
+    Moved { from: PathBuf, to: PathBuf },
+    /// A path that did not exist before: a directory, a copy or a link.
+    Created(PathBuf),
+}
+
+/// Creates the directories missing on the way to `path`, recording each.
+fn create_parents(path: &Path, journal: &mut Vec<Step>) -> SoarResult<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    let missing: Vec<PathBuf> = parent
+        .ancestors()
+        .take_while(|dir| fs::symlink_metadata(dir).is_err())
+        .map(Path::to_path_buf)
+        .collect();
+    fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    journal.extend(missing.into_iter().rev().map(Step::Created));
+    Ok(())
+}
+
+/// Move each listed file into the staging directory, recording every step
+/// in `journal`. Returns how many were placed.
 fn place_files(
     files: &[PackageFile],
     install_dir: &Path,
     artifact: &Path,
     staging: &Path,
-    moved: &mut Vec<(PathBuf, PathBuf)>,
+    journal: &mut Vec<Step>,
 ) -> SoarResult<usize> {
     let present = walk_dir_files(install_dir, staging);
     let mut sources = Vec::new();
@@ -299,18 +331,20 @@ fn place_files(
                 file.to
             )));
         }
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-        }
+        create_parents(&dest, journal)?;
         // A file listed twice under different names was consumed by the first
         // move, so the second is a copy of where it landed.
         match taken.get(&source) {
             Some(already) => {
                 fs::copy(already, &dest).with_context(|| format!("copying to {}", file.to))?;
+                journal.push(Step::Created(dest.clone()));
             }
             None => {
                 fs::rename(&source, &dest).with_context(|| format!("placing {}", file.to))?;
-                moved.push((source.clone(), dest.clone()));
+                journal.push(Step::Moved {
+                    from: source.clone(),
+                    to: dest.clone(),
+                });
                 taken.insert(source, dest.clone());
             }
         }
@@ -322,12 +356,15 @@ fn place_files(
                 continue;
             }
             let link = staging.join(alias);
-            if let Some(parent) = link.parent() {
-                fs::create_dir_all(parent).ok();
+            if create_parents(&link, journal).is_err() {
+                warn!(alias, "could not make a place for alias");
+                continue;
             }
             // relative, so the package directory stays movable
-            if let Some(target) = relative_to(alias, &file.to) {
-                std::os::unix::fs::symlink(&target, &link).ok();
+            if let Some(target) = relative_to(alias, &file.to)
+                && std::os::unix::fs::symlink(&target, &link).is_ok()
+            {
+                journal.push(Step::Created(link));
             }
         }
 
@@ -2212,6 +2249,38 @@ mod tests {
         );
 
         assert!(dir.path().join("share/licenses/keep").is_dir());
+    }
+
+    #[test]
+    fn a_failed_layout_leaves_nothing_inside_what_it_restores() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("payload")).unwrap();
+        fs::write(install.join("payload/data"), b"data").unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+        fs::write(install.join("other"), b"other").unwrap();
+
+        let mut tool = file("tool", "bin/tool");
+        tool.alias = vec!["share/links/tool".to_string()];
+        let mut bad = file("other", "bin/other");
+        bad.env = vec!["bad".to_string()];
+        let files = vec![
+            file("payload", "share"),
+            tool,
+            file("tool", "share/tool"),
+            file("tool", "share/deep/tool"),
+            bad,
+        ];
+        assert!(apply_file_layout(&files, &install, &install.join("tool")).is_err());
+
+        let mut left: Vec<_> = fs::read_dir(install.join("payload"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["data"]);
+        assert_eq!(fs::read(install.join("tool")).unwrap(), b"tool");
+        assert!(apply_file_layout(&files[..4], &install, &install.join("tool")).is_ok());
     }
 
     #[test]
