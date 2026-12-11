@@ -45,6 +45,23 @@ fn remove_links_into(dir: &Path, installed_path: &Path, removed: &mut Vec<PathBu
     }
 }
 
+/// Removes the package's command links from `bin_path`: the names `provides`
+/// declares, and every other link that points into `installed_path`.
+fn remove_command_links(
+    bin_path: &Path,
+    installed_path: &Path,
+    provides: Option<&[PackageProvide]>,
+    removed: &mut Vec<PathBuf>,
+) -> SoarResult<()> {
+    if let Some(provides) = provides.filter(|p| !p.is_empty()) {
+        removed.extend(remove_provide_symlinks(bin_path, provides, installed_path)?);
+    }
+    // Links are also found by where they point, which catches aliases and
+    // commands a layout published beyond what provides declares.
+    remove_links_into(bin_path, installed_path, removed);
+    Ok(())
+}
+
 /// The directories a package's files are linked into, beyond `bin`.
 ///
 /// Every destination, not only the ones the configured shells ask for: a
@@ -105,15 +122,7 @@ pub fn remove_install_links(
 
     // An empty list is stored rather than null once nothing declares
     // provides, and it must not stand in for "this package has links".
-    if let Some(provides) = provides.filter(|p| !p.is_empty()) {
-        let removed = remove_provide_symlinks(&bin_path, provides, installed_path)?;
-        removed_symlinks.extend(removed);
-    } else {
-        // Nothing declares the links anymore, so they are found by
-        // where they point. This also catches aliases, which a name
-        // built from pkg_name alone would miss.
-        remove_links_into(&bin_path, installed_path, &mut removed_symlinks);
-    }
+    remove_command_links(&bin_path, installed_path, provides, &mut removed_symlinks)?;
 
     for dir in shared_link_dirs(&bin_path) {
         remove_links_into(&dir, installed_path, &mut removed_symlinks);
@@ -401,7 +410,7 @@ mod tests {
     use soar_db::models::types::PackageProvide;
     use tempfile::tempdir;
 
-    use super::{path_inside_packages, remove_provide_symlinks};
+    use super::{path_inside_packages, remove_command_links, remove_provide_symlinks};
 
     #[test]
     fn removes_owned_provide_symlink() {
@@ -418,6 +427,22 @@ mod tests {
         assert_eq!(removed, vec![link.clone()]);
         assert!(link.symlink_metadata().is_err());
         assert!(target.exists(), "only the symlink should be removed");
+    }
+
+    #[test]
+    fn removes_commands_beyond_what_provides_declares() {
+        let install = tempdir().unwrap();
+        let bin = tempdir().unwrap();
+        for name in ["tool", "helper"] {
+            File::create(install.path().join(name)).unwrap();
+            symlink(install.path().join(name), bin.path().join(name)).unwrap();
+        }
+        let provides = vec![PackageProvide::from_string("tool")];
+        let mut removed = Vec::new();
+        remove_command_links(bin.path(), install.path(), Some(&provides), &mut removed).unwrap();
+
+        assert!(bin.path().join("tool").symlink_metadata().is_err());
+        assert!(bin.path().join("helper").symlink_metadata().is_err());
     }
 
     #[test]

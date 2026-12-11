@@ -83,6 +83,88 @@ pub struct Args {
 }
 
 #[derive(Subcommand)]
+pub enum RecipeAction {
+    /// Check recipes and their pins, offline
+    Check {
+        /// The root of the repository
+        #[arg(long, default_value = ".", value_hint = ValueHint::DirPath)]
+        root: std::path::PathBuf,
+        /// Treat what is not finished yet, such as a missing hash, as an error
+        #[arg(long)]
+        strict: bool,
+        /// Packages to check, every package when none is given
+        packages: Vec<String>,
+    },
+    /// Write the index of a repository for one platform, offline
+    Index {
+        /// The root of the repository
+        #[arg(long, default_value = ".", value_hint = ValueHint::DirPath)]
+        root: std::path::PathBuf,
+        /// The platform to index, such as `x86_64-linux`
+        #[arg(long)]
+        arch: String,
+        /// Where the texts in `licenses/` are published, to attach them to
+        /// packages under those licences
+        #[arg(long)]
+        licenses_url: Option<String>,
+        /// Where to write the index, standard output when not given
+        #[arg(short, long, value_hint = ValueHint::FilePath)]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Write the host interfaces that editors use to check recipes
+    Interface {
+        /// The root of the repository
+        #[arg(long, default_value = ".", value_hint = ValueHint::DirPath)]
+        root: std::path::PathBuf,
+    },
+    /// Pin the current release of packages: download, hash and measure it
+    Resolve {
+        /// The root of the repository
+        #[arg(long, default_value = ".", value_hint = ValueHint::DirPath)]
+        root: std::path::PathBuf,
+        /// Resolve the current release again even when it is pinned
+        #[arg(long)]
+        force: bool,
+        /// How many packages to resolve at once
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u16).range(1..=64))]
+        jobs: u16,
+        /// Packages to resolve, every package when none is given
+        packages: Vec<String>,
+    },
+    /// Download what the newest pin of each package names and check it
+    /// still matches, with every install path present
+    Verify {
+        /// The root of the repository
+        #[arg(long, default_value = ".", value_hint = ValueHint::DirPath)]
+        root: std::path::PathBuf,
+        /// How many packages to verify at once
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u16).range(1..=64))]
+        jobs: u16,
+        /// Packages to verify, every package when none is given
+        packages: Vec<String>,
+    },
+    /// Write a recipe for a GitHub project and pin its current release
+    New {
+        /// The root of the repository
+        #[arg(long, default_value = ".", value_hint = ValueHint::DirPath)]
+        root: std::path::PathBuf,
+        /// The package name
+        name: String,
+        /// The GitHub repository, as `owner/name`
+        repo: String,
+        /// The id of a maintainer in `maintainers.stav`
+        #[arg(short, long = "maintainer", required = true)]
+        maintainers: Vec<String>,
+        /// The SPDX licence expression, when the repository names none
+        #[arg(long)]
+        license: Option<String>,
+        /// The description, when the repository has none
+        #[arg(long)]
+        description: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum RepoAction {
     /// Add a new repository
     Add {
@@ -498,6 +580,14 @@ pub enum Commands {
     Repo {
         #[clap(subcommand)]
         action: RepoAction,
+    },
+
+    /// Work on a repository of package recipes
+    #[command(arg_required_else_help = true)]
+    #[clap(name = "recipe")]
+    Recipe {
+        #[clap(subcommand)]
+        action: RecipeAction,
     },
 
     /// View env

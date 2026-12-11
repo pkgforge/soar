@@ -1,0 +1,151 @@
+## A CPU architecture that soar installs for.
+type Arch = x86_64 | aarch64 | riscv64
+
+## What an artifact needs from the host to run. `soar recipe resolve` measures it.
+type Abi =
+  ## Has no program interpreter, so it runs on any Linux kernel.
+  | static
+  ## Is linked dynamically against musl.
+  | musl
+  ## Is linked dynamically against glibc, at least version `min`.
+  | glibc(min: Str)
+  ## Carries its own loader and libraries, as an anylinux AppImage or a onelf does.
+  | bundled
+
+## What an artifact installs. `soar recipe resolve` reads it from the file's magic bytes.
+type Format =
+  ## Plain executables, whether the file is one, is compressed, or is an
+  ## archive that `install` takes them out of.
+  | binary
+  ## An AppImage, as the file itself or taken out of an archive.
+  | appimage
+  ## A onelf, as the file itself or taken out of an archive.
+  | onelf
+
+## Where releases come from, and how a release becomes a version.
+type Update =
+  ## The releases of a GitHub repository. The first capture group of `tag` is
+  ## the version, and releases whose tag does not match are skipped. The
+  ## default drops a leading `v` and a build suffix after `@`, so both
+  ## `v1.2.0` and `1.2.0@2026-01-01_1` are version `1.2.0`.
+  | github(
+    repo: Str where matches(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"),
+    tag: Str = r"v?(\d[^@]*)(?:@.*)?",
+    prerelease: Bool = false,
+  )
+  ## A web page whose text holds the version in the first capture group of
+  ## `pattern`.
+  | html(url: Str where matches(r"https://.+"), pattern: Str)
+
+## One downloadable file of a release, for one architecture.
+struct Artifact {
+  arch:    Arch
+  ## The download, computed from the version. Leave it out when `asset`
+  ## picks the file from the release.
+  url:     Option<Str>
+  ## A glob, ignoring case, that must match exactly one asset of the release.
+  asset:   Option<Str>
+  ## The directory inside the archive that the paths of `install` start from.
+  root:    Str = ""
+  ## Paths in the archive and where they are installed. A directory is
+  ## installed with everything below it.
+  install: Map<Str, Str> = {}
+  ## Where a single-file artifact is installed, such as `bin/tldr`, when it
+  ## is not simply the package's command.
+  install_as: Option<Str>
+  ## Symbolic links to create, from the link to the target written into it.
+  links:   Map<Str, Str> = {}
+  ## Packages this artifact needs at run time, besides those of its package.
+  depends: Set<Pkg> = []
+  ## Side files for this artifact alone, by the path they are installed to.
+  extras:  Map<Str, Extra> = {} block extra
+
+  ## What the file installs. Written by `soar recipe resolve`.
+  format: Option<Format>
+  ## What the file needs from the host. Written by `soar recipe resolve`.
+  abi:    Option<Abi>
+  ## Written by `soar recipe resolve`.
+  blake3: Option<Str>
+  ## Written by `soar recipe resolve`.
+  sha256: Option<Str>
+  ## The size in bytes. Written by `soar recipe resolve`.
+  size:   Option<Int>
+
+  check self.url != none || self.asset != none : "an artifact needs `url` or `asset`"
+  check self.root == "" || inside(self.root) : "the root stays inside the archive"
+  check all(keys(self.install), fn(p) = inside(p)) : "install paths stay inside the archive"
+  check all(values(self.install), fn(p) = inside(p)) : "install targets stay inside the package"
+  check all(keys(self.links), fn(p) = inside(p)) : "links stay inside the package"
+  check self.install_as == none || len(self.install) == 0 : "`install_as` is for a single file, so `install` must stay empty"
+  check self.install_as == none || inside(self.install_as ?? "") : "`install_as` stays inside the package"
+  check all(keys(self.extras), fn(p) = inside(p)) : "extras stay inside the package"
+}
+
+## A file that the artifact does not carry, such as a licence.
+struct Extra {
+  ## A forge repository, such as `https://github.com/86Box/86Box`.
+  ## `soar recipe resolve` pins `path` in it to a commit.
+  repo:   Option<Str>
+  ## The file's path in `repo`.
+  path:   Option<Str>
+  ## The download. `soar recipe resolve` writes it for `repo` and `path`. Set it
+  ## yourself only for a URL whose content never changes.
+  url:    Option<Str>
+  ## Written by `soar recipe resolve`.
+  blake3: Option<Str>
+  ## Written by `soar recipe resolve`.
+  sha256: Option<Str>
+
+  check (self.repo == none) == (self.path == none) : "`repo` and `path` go together"
+  check self.repo != none || self.url != none : "an extra needs `repo` and `path`, or `url`"
+}
+
+## A package: what it is, where its releases come from, and how to install
+## one. A pin file written by `soar recipe resolve` adds what was downloaded.
+struct Package {
+  name:        Str where matches(r"[a-z0-9][a-z0-9._+-]*")
+  description: Str where nonEmpty
+  homepage:    List<Str> where nonEmpty
+  ## An SPDX expression, such as `MIT OR Apache-2.0`.
+  license:     License
+  category:    Set<Category> = []
+  ## Who looks after the package, by their ids in `maintainers.stav`.
+  maintainer:  Set<Maintainer> where nonEmpty
+  ## Names of the project on repology.org.
+  repology:    List<Str> = []
+  ## What a user must have or do on the host for the package to work, such
+  ## as another program installed or a kernel feature enabled.
+  note:        List<Str> = []
+  ## Why the package cannot be installed, when it cannot.
+  disabled:    Option<Str>
+  update:      Update
+  ## Where the source code lives, when it is not the repository of `update`.
+  source:      Option<Str> = match self.update {
+    github(repo, ..) => "https://github.com/#{repo}"
+    html(..)         => none
+  }
+  ## Packages that every artifact needs at run time.
+  depends:     Set<Pkg> = []
+
+  ## The version being evaluated, set by the host.
+  version:   Str
+  ## When the release was published, written by `soar recipe resolve`.
+  date:      Option<Str>
+  artifacts: Map<Str, Artifact> = {} block artifact
+  ## Side files, by the path they are installed to.
+  extras:    Map<Str, Extra> = {} block extra
+
+  check nonEmpty(self.artifacts) : "a package needs at least one artifact"
+  check all(keys(self.extras), fn(p) = inside(p)) : "extras stay inside the package"
+}
+
+## The name Go and most of its tools give an architecture.
+fn goarch(a: Arch) -> Str = match a {
+  x86_64  => "amd64"
+  aarch64 => "arm64"
+  riscv64 => "riscv64"
+}
+
+## Whether the relative path `p` stays inside the directory it starts from,
+## written one way only: no `..`, `.` or empty parts.
+fn inside(p: Str) -> Bool = all(split(p, "/"), fn(c) = nonEmpty(c) && c != "." && c != "..")

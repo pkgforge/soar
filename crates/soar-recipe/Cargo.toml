@@ -1,0 +1,29 @@
+[package]
+name = "soar-recipe"
+version = "0.1.0"
+description = "Package recipes for soar, written in stav"
+edition.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+repository.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+blake3 = { workspace = true }
+compak = { workspace = true }
+fast-glob = { workspace = true }
+jiff = { workspace = true }
+onelf-format = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+soar-dl = { workspace = true }
+soar-utils = { workspace = true }
+spdx = { workspace = true }
+squishy = { workspace = true }
+stav = { workspace = true }
+stav-caps = { workspace = true }
+tempfile = { workspace = true }

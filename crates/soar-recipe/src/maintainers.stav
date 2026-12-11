@@ -1,0 +1,14 @@
+## Someone who looks after packages.
+struct Person {
+  name:   Str where nonEmpty
+  email:  Option<Str>
+  ## The GitHub login, which pull requests mention.
+  github: Option<Str>
+}
+
+## The root of `maintainers.stav`: everyone that recipes may name, by id.
+struct Maintainers {
+  maintainers: Map<Str, Person> = {} block maintainer
+
+  check all(keys(self.maintainers), fn(id) = matches(id, r"[a-z][a-z0-9_]*")) : "a maintainer id is a lowercase word, such as `jane_doe`"
+}

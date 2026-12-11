@@ -54,14 +54,25 @@ async fn install_extras(
         return Ok(());
     };
     for e in extras {
-        if !is_safe_component(&e.to) {
+        if !is_safe_relative(&e.to) || through_link(install_dir, &e.to) {
             warn!(to = e.to, "skipping side file with unsafe name");
             continue;
         }
         let dest = install_dir.join(&e.to);
+        if let Some(Err(err)) = dest.parent().map(fs::create_dir_all) {
+            warn!(to = e.to, error = %err, "could not make a place for side file");
+            continue;
+        }
         // One left by an earlier attempt is held to the same rules as a fresh
         // download: kept only if it still matches its hash, or is not a
         // program when it has none.
+        if dest.is_dir() {
+            warn!(
+                to = e.to,
+                "side file would replace a directory; not installed"
+            );
+            continue;
+        }
         if dest.exists() {
             let trusted = match &e.blake3 {
                 Some(sum) => calculate_checksum(&dest).is_ok_and(|a| a.eq_ignore_ascii_case(sum)),
@@ -166,16 +177,25 @@ pub fn apply_file_layout(
     // one needs write permission on the directory itself.
     crate::package::remove::make_tree_writable(install_dir);
 
-    // What each file was moved from, so a failure part-way can put it back.
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let placed = match place_files(files, install_dir, artifact, &staging, &mut moved) {
+    // Every step taken, so a failure part-way can undo them in reverse.
+    let mut journal = Vec::new();
+    let placed = match place_files(files, install_dir, artifact, &staging, &mut journal) {
         Ok(placed) => placed,
         Err(err) => {
             // Leave the package as it was found rather than half emptied: the
             // caller may retry, and the sources are only in the staging
             // directory this call is about to remove.
-            for (source, dest) in moved {
-                fs::rename(&dest, &source).ok();
+            for step in journal.into_iter().rev() {
+                match step {
+                    Step::Moved {
+                        from,
+                        to,
+                    } => fs::rename(&to, &from).ok(),
+                    Step::Created(path) if path.is_dir() && !path.is_symlink() => {
+                        fs::remove_dir(&path).ok()
+                    }
+                    Step::Created(path) => fs::remove_file(&path).ok(),
+                };
             }
             fs::remove_dir_all(&staging).ok();
             return Err(err);
@@ -223,19 +243,42 @@ pub fn apply_file_layout(
     Ok(())
 }
 
-/// Move each listed file into the staging directory and record where it came
-/// from. Returns how many were placed.
+/// A step of laying out a package, which a failed layout undoes.
+enum Step {
+    /// A file or directory moved from `from` to `to`.
+    Moved { from: PathBuf, to: PathBuf },
+    /// A path that did not exist before: a directory, a copy or a link.
+    Created(PathBuf),
+}
+
+/// Creates the directories missing on the way to `path`, recording each.
+fn create_parents(path: &Path, journal: &mut Vec<Step>) -> SoarResult<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    let missing: Vec<PathBuf> = parent
+        .ancestors()
+        .take_while(|dir| fs::symlink_metadata(dir).is_err())
+        .map(Path::to_path_buf)
+        .collect();
+    for dir in missing.into_iter().rev() {
+        fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        journal.push(Step::Created(dir));
+    }
+    Ok(())
+}
+
+/// Move each listed file into the staging directory, recording every step
+/// in `journal`. Returns how many were placed.
 fn place_files(
     files: &[PackageFile],
     install_dir: &Path,
     artifact: &Path,
     staging: &Path,
-    moved: &mut Vec<(PathBuf, PathBuf)>,
+    journal: &mut Vec<Step>,
 ) -> SoarResult<usize> {
     let present = walk_dir_files(install_dir, staging);
-    // Where a source ended up, for the second entry that names the same file.
-    let mut taken: HashMap<PathBuf, PathBuf> = HashMap::new();
-    let mut placed = 0usize;
+    let mut sources = Vec::new();
     for file in files {
         if !is_safe_relative(&file.to) {
             warn!(to = file.to, "skipping file with an unsafe target");
@@ -249,36 +292,82 @@ fn place_files(
             );
             continue;
         };
-        let dest = staging.join(&file.to);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        sources.push((file, source));
+    }
+    // Moving a directory takes everything below it, so a source inside
+    // another one would be gone, or missing from it, depending on the order.
+    for (i, (file, source)) in sources.iter().enumerate() {
+        let overlapping = sources[..i].iter().find(|(_, other)| {
+            if other == source {
+                source.is_dir()
+            } else {
+                source.starts_with(other) || other.starts_with(source)
+            }
+        });
+        if let Some((other, _)) = overlapping {
+            return Err(SoarError::Custom(format!(
+                "`{}` and `{}` take overlapping paths from the artifact",
+                other.source, file.source
+            )));
         }
+    }
+
+    // Where a source ended up, for the second entry that names the same file.
+    let mut taken: HashMap<PathBuf, PathBuf> = HashMap::new();
+    let mut placed = 0usize;
+    for (file, source) in sources {
+        // A directory placed earlier can bring links of its own, and writing
+        // through one would land outside the package.
+        if through_link(staging, &file.to) {
+            return Err(SoarError::Custom(format!(
+                "`{}` would be written through a link in the package",
+                file.to
+            )));
+        }
+        let dest = staging.join(&file.to);
+        // A directory placed earlier can already hold this path, and
+        // replacing it would lose what was there with no way to put it back.
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err(SoarError::Custom(format!(
+                "`{}` is already placed by an earlier entry",
+                file.to
+            )));
+        }
+        create_parents(&dest, journal)?;
         // A file listed twice under different names was consumed by the first
         // move, so the second is a copy of where it landed.
         match taken.get(&source) {
             Some(already) => {
+                // Recorded first, so that a copy cut short is removed too.
+                journal.push(Step::Created(dest.clone()));
                 fs::copy(already, &dest).with_context(|| format!("copying to {}", file.to))?;
             }
             None => {
                 fs::rename(&source, &dest).with_context(|| format!("placing {}", file.to))?;
-                moved.push((source.clone(), dest.clone()));
+                journal.push(Step::Moved {
+                    from: source.clone(),
+                    to: dest.clone(),
+                });
                 taken.insert(source, dest.clone());
             }
         }
         placed += 1;
 
         for alias in &file.alias {
-            if !is_safe_relative(alias) {
+            if !is_safe_relative(alias) || through_link(staging, alias) {
                 warn!(alias, "skipping alias with an unsafe target");
                 continue;
             }
             let link = staging.join(alias);
-            if let Some(parent) = link.parent() {
-                fs::create_dir_all(parent).ok();
+            if create_parents(&link, journal).is_err() {
+                warn!(alias, "could not make a place for alias");
+                continue;
             }
             // relative, so the package directory stays movable
-            if let Some(target) = relative_to(alias, &file.to) {
-                std::os::unix::fs::symlink(&target, &link).ok();
+            if let Some(target) = relative_to(alias, &file.to)
+                && std::os::unix::fs::symlink(&target, &link).is_ok()
+            {
+                journal.push(Step::Created(link));
             }
         }
 
@@ -383,6 +472,21 @@ fn is_safe_relative(path: &str) -> bool {
         && components.all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// Whether `path`, or a directory on the way to it, is a symbolic link
+/// under `base`. A component that does not exist ends the walk.
+fn through_link(base: &Path, path: &str) -> bool {
+    let mut at = base.to_path_buf();
+    for component in Path::new(path).components() {
+        at.push(component);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// Every regular file under `dir`, skipping the staging directory.
 fn walk_dir_files(dir: &Path, skip: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -408,7 +512,8 @@ fn walk_dir_files(dir: &Path, skip: &Path) -> Vec<PathBuf> {
 /// An empty source means the artifact is itself the file, which is the case for
 /// a bare binary. Otherwise the recorded path is tried as written, then without
 /// its leading component, since an archive with a single top-level directory
-/// has it promoted away, and finally by file name alone.
+/// has it promoted away. A source that names a directory takes the directory
+/// with everything below it. The file name alone is the last resort.
 fn resolve_source(
     source: &str,
     install_dir: &Path,
@@ -432,9 +537,15 @@ fn resolve_source(
     if let Some((_, rest)) = source.split_once('/') {
         patterns.push(rest.to_string());
     }
-    for pattern in patterns {
-        if let Some(hit) = present.iter().find(|p| rel_of(p) == pattern) {
+    // Each spelling is tried as a file and as a directory before the next,
+    // so the path as written wins over a stripped one that happens to exist.
+    for pattern in &patterns {
+        if let Some(hit) = present.iter().find(|p| rel_of(p) == *pattern) {
             return Some(hit.clone());
+        }
+        let dir = install_dir.join(pattern);
+        if is_safe_relative(pattern) && !through_link(install_dir, pattern) && dir.is_dir() {
+            return Some(dir);
         }
     }
     // Last resort, the file name alone: an archive that was extracted but not
@@ -1710,6 +1821,41 @@ mod tests {
     }
 
     #[test]
+    fn a_side_file_can_go_in_a_directory() {
+        let dir = tempdir().unwrap();
+        let sum = calculate_checksum(std::env::current_exe().unwrap()).unwrap();
+        fs::create_dir_all(dir.path().join("bin")).unwrap();
+        fs::copy(
+            std::env::current_exe().unwrap(),
+            dir.path().join("bin/helper"),
+        )
+        .unwrap();
+
+        install_side_files(&with_side_file("bin/helper", Some(sum)), dir.path());
+
+        assert!(dir.path().join("bin/helper").is_file());
+    }
+
+    #[test]
+    fn a_side_file_is_never_written_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let root = tempdir().unwrap();
+        let outside = root.path().join("outside");
+        let install = root.path().join("install");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&install).unwrap();
+        fs::write(outside.join("LICENSE"), "keep").unwrap();
+        symlink(&outside, install.join("share")).unwrap();
+
+        install_side_files(
+            &with_side_file("share/LICENSE", Some("0".repeat(64))),
+            &install,
+        );
+
+        assert_eq!(fs::read(outside.join("LICENSE")).unwrap(), b"keep");
+    }
+
+    #[test]
     fn alias_beside_its_target_is_just_the_name() {
         assert_eq!(
             relative_to("bin/fdfind", "bin/fd").unwrap(),
@@ -1952,5 +2098,230 @@ mod tests {
         assert!(apply_file_layout(&files, &install, &install.join("tool")).is_err());
         assert!(install.join("tool").exists());
         assert!(!install.join(".soar-layout").exists());
+    }
+
+    #[test]
+    fn layout_takes_a_whole_directory() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("pkg-1.0/share/man/man1")).unwrap();
+        fs::write(install.join("pkg-1.0/tool"), b"tool").unwrap();
+        fs::write(install.join("pkg-1.0/share/man/man1/tool.1"), b"man").unwrap();
+        fs::write(install.join("pkg-1.0/share/junk"), b"junk").unwrap();
+
+        let files = vec![
+            PackageFile {
+                source: "pkg-1.0/tool".to_string(),
+                to: "bin/tool".to_string(),
+                alias: Vec::new(),
+                env: Vec::new(),
+            },
+            PackageFile {
+                source: "pkg-1.0/share/man".to_string(),
+                to: "share/man".to_string(),
+                alias: Vec::new(),
+                env: Vec::new(),
+            },
+        ];
+        apply_file_layout(&files, &install, &install.join("tool")).unwrap();
+
+        assert_eq!(
+            fs::read(install.join("share/man/man1/tool.1")).unwrap(),
+            b"man"
+        );
+        assert!(install.join("bin/tool").is_file());
+        assert!(!install.join("share/junk").exists());
+        assert!(!install.join("pkg-1.0").exists());
+    }
+
+    fn file(source: &str, to: &str) -> PackageFile {
+        PackageFile {
+            source: source.to_string(),
+            to: to.to_string(),
+            alias: Vec::new(),
+            env: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn layout_refuses_a_directory_behind_a_link() {
+        use std::os::unix::fs::symlink;
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(outside.join("sub")).unwrap();
+        fs::write(outside.join("sub/keep"), b"keep").unwrap();
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+        symlink(&outside, install.join("link")).unwrap();
+
+        let files = vec![file("tool", "bin/tool"), file("link/sub", "share/sub")];
+        apply_file_layout(&files, &install, &install.join("tool")).unwrap();
+
+        assert_eq!(fs::read(outside.join("sub/keep")).unwrap(), b"keep");
+        assert!(!install.join("share/sub").exists());
+    }
+
+    #[test]
+    fn layout_never_writes_through_a_link_it_placed() {
+        use std::os::unix::fs::symlink;
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(install.join("payload")).unwrap();
+        fs::write(install.join("keep"), b"new").unwrap();
+        symlink(&outside, install.join("payload/man")).unwrap();
+
+        let files = vec![file("payload", "share"), file("keep", "share/man/keep")];
+        assert!(apply_file_layout(&files, &install, &install.join("keep")).is_err());
+
+        assert!(!outside.join("keep").exists());
+        assert_eq!(fs::read(install.join("keep")).unwrap(), b"new");
+        assert!(install.join("payload/man").is_symlink());
+    }
+
+    #[test]
+    fn layout_refuses_overlapping_sources() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("pkg/share")).unwrap();
+        fs::write(install.join("pkg/share/x"), b"x").unwrap();
+
+        for files in [
+            vec![file("pkg/share", "share"), file("pkg/share/x", "bin/x")],
+            vec![file("pkg/share/x", "bin/x"), file("pkg/share", "share")],
+            vec![file("pkg/share", "share/a"), file("pkg/share", "share/b")],
+        ] {
+            assert!(apply_file_layout(&files, &install, &install.join("x")).is_err());
+            assert_eq!(fs::read(install.join("pkg/share/x")).unwrap(), b"x");
+        }
+    }
+
+    #[test]
+    fn layout_never_replaces_what_an_earlier_entry_placed() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("payload")).unwrap();
+        fs::write(install.join("payload/config"), b"shipped").unwrap();
+        fs::write(install.join("override"), b"override").unwrap();
+
+        let files = vec![file("payload", "share"), file("override", "share/config")];
+        assert!(apply_file_layout(&files, &install, &install.join("override")).is_err());
+
+        assert_eq!(
+            fs::read(install.join("payload/config")).unwrap(),
+            b"shipped"
+        );
+        assert_eq!(fs::read(install.join("override")).unwrap(), b"override");
+    }
+
+    #[test]
+    fn a_side_file_with_no_place_is_skipped() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("bin")).unwrap();
+        fs::write(dir.path().join("bin/tool"), b"tool").unwrap();
+
+        install_side_files(&with_side_file("bin/tool/LICENSE", None), dir.path());
+
+        assert_eq!(fs::read(dir.path().join("bin/tool")).unwrap(), b"tool");
+    }
+
+    #[test]
+    fn a_directory_as_written_beats_a_stripped_file() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("pkg/bin")).unwrap();
+        fs::write(install.join("pkg/bin/tool"), b"tool").unwrap();
+        fs::write(install.join("bin"), b"unrelated").unwrap();
+
+        let files = vec![file("pkg/bin", "bin")];
+        apply_file_layout(&files, &install, &install.join("bin")).unwrap();
+
+        assert_eq!(fs::read(install.join("bin/tool")).unwrap(), b"tool");
+    }
+
+    #[test]
+    fn a_side_file_never_replaces_a_directory() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("share/licenses/keep")).unwrap();
+
+        install_side_files(
+            &with_side_file("share/licenses", Some("0".repeat(64))),
+            dir.path(),
+        );
+
+        assert!(dir.path().join("share/licenses/keep").is_dir());
+    }
+
+    #[test]
+    fn a_failed_layout_leaves_nothing_inside_what_it_restores() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("payload")).unwrap();
+        fs::write(install.join("payload/data"), b"data").unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+        fs::write(install.join("other"), b"other").unwrap();
+
+        let mut tool = file("tool", "bin/tool");
+        tool.alias = vec!["share/links/tool".to_string()];
+        let mut bad = file("other", "bin/other");
+        bad.env = vec!["bad".to_string()];
+        let files = vec![
+            file("payload", "share"),
+            tool,
+            file("tool", "share/tool"),
+            file("tool", "share/deep/tool"),
+            bad,
+        ];
+        assert!(apply_file_layout(&files, &install, &install.join("tool")).is_err());
+
+        let mut left: Vec<_> = fs::read_dir(install.join("payload"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["data"]);
+        assert_eq!(fs::read(install.join("tool")).unwrap(), b"tool");
+        assert!(apply_file_layout(&files[..4], &install, &install.join("tool")).is_ok());
+    }
+
+    #[test]
+    fn a_parent_that_cannot_be_made_leaves_nothing_behind() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("payload")).unwrap();
+        fs::write(install.join("payload/data"), b"data").unwrap();
+        fs::write(install.join("tool"), b"tool").unwrap();
+
+        let too_long = "x".repeat(300);
+        let files = vec![
+            file("payload", "share"),
+            file("tool", &format!("share/new/{too_long}/tool")),
+        ];
+        assert!(apply_file_layout(&files, &install, &install.join("tool")).is_err());
+
+        let left: Vec<_> = fs::read_dir(install.join("payload"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["data"]);
+    }
+
+    #[test]
+    fn a_failed_layout_puts_everything_back() {
+        let root = tempdir().unwrap();
+        let install = root.path().join("install");
+        fs::create_dir_all(install.join("pkg/share")).unwrap();
+        fs::write(install.join("pkg/share/doc"), b"doc").unwrap();
+        fs::write(install.join("pkg/tool"), b"tool").unwrap();
+
+        let mut bad = file("pkg/tool", "bin/tool");
+        bad.env = vec!["bad".to_string()];
+        let files = vec![file("pkg/share", "share"), bad];
+        assert!(apply_file_layout(&files, &install, &install.join("tool")).is_err());
+
+        assert_eq!(fs::read(install.join("pkg/share/doc")).unwrap(), b"doc");
+        assert_eq!(fs::read(install.join("pkg/tool")).unwrap(), b"tool");
     }
 }

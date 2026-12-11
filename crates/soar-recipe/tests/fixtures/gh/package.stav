@@ -1,0 +1,24 @@
+name        = "gh"
+description = "GitHub CLI tool"
+homepage    = ["https://cli.github.com"]
+license     = "MIT"
+maintainer  = [qaidvoid]
+category    = [ConsoleOnly, Development, RevisionControl]
+repology    = ["github-cli"]
+
+update github { repo = "cli/cli" }
+
+let arches: List<Arch> = [x86_64, aarch64]
+
+for a in arches {
+  artifact "#{a}" {
+    arch = a
+    url  = "https://github.com/cli/cli/releases/download/v#{self.version}/gh_#{self.version}_linux_#{goarch(a)}.tar.gz"
+    root = "gh_#{self.version}_linux_#{goarch(a)}"
+    install {
+      "bin/gh"    = "bin/gh"
+      "share/man" = "share/man"
+      LICENSE     = "LICENSE"
+    }
+  }
+}
