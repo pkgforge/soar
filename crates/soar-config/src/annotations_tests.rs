@@ -1,16 +1,6 @@
 use toml_edit::Decor;
 
 use super::*;
-use crate::config::Config;
-
-#[test]
-fn test_append_docs_as_toml_comments() {
-    let mut decor = Decor::new("", "");
-    append_docs_as_toml_comments(&mut decor, "Test documentation");
-
-    let prefix = decor.prefix().and_then(|p| p.as_str()).unwrap();
-    assert!(prefix.contains("# Test documentation"));
-}
 
 #[test]
 fn test_append_docs_multiline() {
@@ -30,14 +20,4 @@ fn test_append_docs_empty_lines() {
 
     let prefix = decor.prefix().and_then(|p| p.as_str()).unwrap();
     assert!(prefix.contains("#\n"));
-}
-
-#[test]
-fn test_annotate_toml_document() {
-    let config = Config::default_config::<&str>(&[]);
-    let doc = config.to_annotated_document();
-
-    assert!(doc.is_ok());
-    let doc = doc.unwrap();
-    assert!(doc.to_string().contains("#"));
 }

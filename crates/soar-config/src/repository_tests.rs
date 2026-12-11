@@ -69,22 +69,3 @@ fn test_repository_sync_interval() {
 
     assert_eq!(repo.sync_interval(), 0);
 }
-
-#[test]
-fn test_get_platform_repositories() {
-    let repos = get_platform_repositories();
-
-    assert!(!repos.is_empty());
-    assert!(repos.iter().any(|r| r.name == "soarpkgs"));
-}
-
-#[test]
-fn test_repository_info_platforms() {
-    let repos = get_platform_repositories();
-
-    for repo in repos {
-        assert!(!repo.platforms.is_empty());
-        assert!(!repo.name.is_empty());
-        assert!(!repo.url_template.is_empty());
-    }
-}

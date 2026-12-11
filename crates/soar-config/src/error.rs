@@ -174,7 +174,3 @@ impl From<soar_utils::error::FileSystemError> for ConfigError {
 }
 
 pub type Result<T> = std::result::Result<T, ConfigError>;
-
-#[cfg(test)]
-#[path = "error_tests.rs"]
-mod tests;

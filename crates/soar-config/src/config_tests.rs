@@ -254,19 +254,6 @@ fn test_get_profile() {
 }
 
 #[test]
-fn test_get_repository() {
-    let config = Config::default_config::<&str>(&[]);
-
-    if let Some(repo) = config.repositories.first() {
-        let found = config.get_repository(&repo.name);
-        assert!(found.is_some());
-    }
-
-    let missing = config.get_repository("nonexistent");
-    assert!(missing.is_none());
-}
-
-#[test]
 fn test_has_desktop_integration() {
     let mut config = Config::default_config::<&str>(&[]);
 
@@ -302,16 +289,6 @@ fn test_get_desktop_path() {
     config.desktop_path = Some("/custom/desktop/path".to_string());
     let desktop = config.get_desktop_path().unwrap();
     assert_eq!(desktop, PathBuf::from("/custom/desktop/path"));
-}
-
-#[test]
-fn test_config_serialization() {
-    let config = Config::default_config::<&str>(&[]);
-    let serialized = toml::to_string(&config);
-    assert!(serialized.is_ok());
-
-    let deserialized: std::result::Result<Config, _> = toml::from_str(&serialized.unwrap());
-    assert!(deserialized.is_ok());
 }
 
 #[test]

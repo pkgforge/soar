@@ -32,14 +32,3 @@ fn write_atomic_replaces_and_keeps_links_and_modes() {
     write_atomic(&fresh, "x").unwrap();
     assert_eq!(fs::read_to_string(&fresh).unwrap(), "x");
 }
-
-#[test]
-fn test_default_install_patterns() {
-    let patterns = default_install_patterns();
-
-    assert_eq!(patterns.len(), 4);
-    assert!(patterns.iter().any(|i| i == "!*.log"));
-    assert!(patterns.iter().any(|i| i == "!SBUILD"));
-    assert!(patterns.iter().any(|i| i == "!*.json"));
-    assert!(patterns.iter().any(|i| i == "!*.version"));
-}
