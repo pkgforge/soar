@@ -122,6 +122,12 @@ fn tarball(dir: &Path, files: &[(&str, Vec<u8>)]) -> PathBuf {
         fs::create_dir_all(at.parent().unwrap()).unwrap();
         fs::write(at, bytes).unwrap();
     }
+    pack(dir)
+}
+
+/// Packs the tree under `dir/tree` into a tarball in `dir`.
+fn pack(dir: &Path) -> PathBuf {
+    let tree = dir.join("tree");
     let out = dir.join("a.tar.gz");
     let status = std::process::Command::new("tar")
         .arg("-czf")
@@ -236,4 +242,46 @@ fn an_archive_is_measured_by_what_it_installs() {
             abi: Abi::Bundled,
         }
     );
+}
+
+#[test]
+fn sources_the_installer_cannot_take_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = fs::read(std::env::current_exe().unwrap()).unwrap();
+    tarball(dir.path(), &[("real/bin/tool", exe)]);
+    let tree = dir.path().join("tree");
+    std::os::unix::fs::symlink("real", tree.join("alias")).unwrap();
+    std::os::unix::fs::symlink("bin/tool", tree.join("real/link")).unwrap();
+    let archive = pack(dir.path());
+
+    for (sources, expected) in [
+        (&["real/bin", "real/bin/tool"][..], "inside"),
+        (&["alias/bin/tool"][..], "symbolic link"),
+        (&["real/link"][..], "symbolic link"),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let error = measure(&archive, &installing(sources), scratch.path()).unwrap_err();
+        assert!(error.contains(expected), "{sources:?}: {error}");
+    }
+}
+
+#[test]
+fn a_loader_is_an_elf_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let archive = tarball(
+        dir.path(),
+        &[
+            ("bin/tool", exe),
+            ("share/ld-linux-notes", b"text".to_vec()),
+        ],
+    );
+
+    let measured = measure(
+        &archive,
+        &installing(&["bin", "share"]),
+        &dir.path().join("scratch"),
+    )
+    .unwrap();
+    assert_ne!(measured.abi, Abi::Bundled);
 }

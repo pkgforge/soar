@@ -282,7 +282,7 @@ fn appimage_abi(path: &Path, arch: Arch) -> Result<Abi, String> {
 /// file and no loader.
 fn payload_abi(image: &mut AppImage<'_>, arch: Arch) -> Result<Option<Abi>, String> {
     let entries: Vec<_> = image.entries().collect();
-    let bundles_loader = entries.iter().any(|entry| {
+    let loaders = entries.iter().filter(|entry| {
         entry.kind != AppImageEntryKind::Directory
             && entry
                 .path
@@ -290,6 +290,21 @@ fn payload_abi(image: &mut AppImage<'_>, arch: Arch) -> Result<Option<Abi>, Stri
                 .and_then(|n| n.to_str())
                 .is_some_and(is_loader)
     });
+    // A loader is the one file of a bundle that has to run on the host, so
+    // its machine stands for the payload's.
+    let mut bundles_loader = false;
+    for entry in loaders {
+        if entry.kind != AppImageEntryKind::File {
+            bundles_loader = true;
+            continue;
+        }
+        let bytes = image.read_entry(entry).map_err(|e| e.to_string())?;
+        let at = |e: String| format!("{}: {e}", entry.path.display());
+        if let Some(elf) = elf::read(bytes.as_slice()).map_err(at)? {
+            check_machine(&elf, arch).map_err(at)?;
+            bundles_loader = true;
+        }
+    }
     if bundles_loader {
         return Ok(Some(Abi::Bundled));
     }
@@ -352,34 +367,58 @@ fn archive(path: &Path, artifact: &Artifact, scratch: &Path) -> Result<Measured,
         return Err(format!("the archive has no directory `{}`", artifact.root));
     }
 
+    // The installer takes a source only as a regular file or a directory
+    // that no link leads to, and moves a directory with everything in it.
     let mut files = Vec::new();
-    for source in artifact.install.keys() {
+    let sources: Vec<&String> = artifact.install.keys().collect();
+    for source in &sources {
+        let shown = join(&artifact.root, source);
+        if let Some(outer) = sources
+            .iter()
+            .find(|o| o != &source && Path::new(source.as_str()).starts_with(o.as_str()))
+        {
+            return Err(format!(
+                "`{shown}` is inside `{}`, which is installed whole",
+                join(&artifact.root, outer)
+            ));
+        }
+        if through_link(scratch, &shown) {
+            return Err(format!(
+                "`{shown}` is reached through a symbolic link, which installing does not follow"
+            ));
+        }
         let at = root.join(source);
-        let meta = fs::symlink_metadata(&at)
-            .map_err(|_| format!("the archive has no `{}`", join(&artifact.root, source)))?;
+        let meta =
+            fs::symlink_metadata(&at).map_err(|_| format!("the archive has no `{shown}`"))?;
         if meta.is_dir() {
             walk(&at, &mut files)?;
         } else if meta.is_file() {
             files.push(at);
+        } else {
+            return Err(format!("`{shown}` is neither a file nor a directory"));
         }
     }
 
+    let mut programs = Vec::new();
+    for file in files {
+        let opened = File::open(&file).map_err(|e| e.to_string())?;
+        let relative = file.strip_prefix(scratch).unwrap_or(&file).to_path_buf();
+        let elf = elf::read(&opened).map_err(|e| format!("{}: {e}", relative.display()))?;
+        if let Some(elf) = elf {
+            programs.push((file, relative, elf));
+        }
+    }
     // A loader serves the files installed beside it, so one that the
     // recipe leaves behind serves nothing.
-    let bundles_loader = files.iter().any(|p| {
-        p.file_name()
+    let bundles_loader = programs.iter().any(|(file, ..)| {
+        file.file_name()
             .and_then(|n| n.to_str())
             .is_some_and(is_loader)
     });
     let mut format = Format::Binary;
     let mut abi = Abi::Static;
-    for file in files {
-        let opened = File::open(&file).map_err(|e| e.to_string())?;
-        let relative = file.strip_prefix(scratch).unwrap_or(&file);
+    for (file, relative, elf) in programs {
         let at = |e: String| format!("{}: {e}", relative.display());
-        let Some(elf) = elf::read(&opened).map_err(at)? else {
-            continue;
-        };
         check_machine(&elf, artifact.arch).map_err(at)?;
         let found = match packing_of(&file).map_err(at)? {
             Packing::Onelf => {
@@ -407,6 +446,16 @@ fn join(root: &str, path: &str) -> String {
     } else {
         format!("{root}/{path}")
     }
+}
+
+/// Whether `path`, or a directory on the way to it, is a symbolic link
+/// under `base`.
+fn through_link(base: &Path, path: &str) -> bool {
+    let mut at = base.to_path_buf();
+    Path::new(path).components().any(|component| {
+        at.push(component);
+        fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
+    })
 }
 
 /// Adds every regular file under `dir` to `out`, without following links.
