@@ -1197,7 +1197,7 @@ async fn install_single_package(
     let progress_callback = create_progress_bridge(events.clone(), op_id, pkg.pkg_name.clone());
 
     trace!(install_dir = %install_dir.display(), "creating package installer");
-    let installer = PackageInstaller::new(
+    let mut installer = PackageInstaller::new(
         target,
         &install_dir,
         Some(progress_callback),
@@ -1257,7 +1257,7 @@ async fn install_single_package(
                 None
             }
         } else {
-            downloaded_checksum
+            downloaded_checksum.clone()
         };
 
         match (final_checksum, pkg.bsum.as_ref()) {
@@ -1380,6 +1380,8 @@ async fn install_single_package(
         pkg_name: pkg.pkg_name.clone(),
         stage: InstallStage::RecordingDatabase,
     });
+
+    installer.keep_downloaded_checksum(downloaded_checksum);
 
     let record_id = installer
         .record(
