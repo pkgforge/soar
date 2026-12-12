@@ -13,7 +13,7 @@ use crate::{
     FailedInfo, RemoveReport, RemoveResolveResult, RemovedInfo, SoarContext,
     progress::next_op_id,
     switch::switch_variant,
-    utils::{get_package_hooks, installed_from_source},
+    utils::{declared_hooks, installed_from_source},
 };
 
 /// Resolve package queries into packages to remove.
@@ -125,6 +125,7 @@ pub async fn perform_removal(
 ) -> SoarResult<RemoveReport> {
     debug!(count = packages.len(), "performing removal");
     let diesel_db = ctx.diesel_core_db()?.clone();
+    let hooks = declared_hooks(None)?;
 
     let mut removed = Vec::new();
     let mut failed = Vec::new();
@@ -145,7 +146,7 @@ pub async fn perform_removal(
             "removing package"
         );
 
-        let (hooks, sandbox) = get_package_hooks(&pkg.pkg_name)?;
+        let (hooks, sandbox) = hooks.get(&pkg.pkg_name).cloned().unwrap_or_default();
         let remover = PackageRemover::new(pkg.clone(), diesel_db.clone(), ctx.config().clone())
             .await
             .with_hooks(hooks)

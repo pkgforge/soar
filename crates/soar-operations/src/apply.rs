@@ -26,7 +26,7 @@ use crate::{
     ApplyDiff, ApplyReport, InstallOptions, SoarContext,
     install::{newest_per_identity, perform_installation},
     progress::next_op_id,
-    utils::get_package_hooks,
+    utils::declared_hooks,
 };
 
 /// Whether a declaration carries its own version rather than a registry's.
@@ -353,6 +353,7 @@ pub async fn execute_apply(
     }
 
     if !diff.to_remove.is_empty() {
+        let hooks = declared_hooks(Some(packages_path))?;
         for pkg in diff.to_remove {
             let op_id = next_op_id();
             ctx.events().emit(SoarEvent::Removing {
@@ -361,7 +362,7 @@ pub async fn execute_apply(
                 stage: RemoveStage::RunningHook("pre_remove".into()),
             });
 
-            let (hooks, sandbox) = get_package_hooks(&pkg.pkg_name)?;
+            let (hooks, sandbox) = hooks.get(&pkg.pkg_name).cloned().unwrap_or_default();
             match PackageRemover::new(pkg.clone(), diesel_db.clone(), ctx.config().clone())
                 .await
                 .with_hooks(hooks)

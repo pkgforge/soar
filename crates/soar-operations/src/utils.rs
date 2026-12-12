@@ -38,26 +38,27 @@ pub fn has_desktop_integration(package: &Package, config: &Config) -> bool {
     }
 }
 
-/// Look up hooks and sandbox configuration for a package from the packages
-/// file.
+/// The hooks and sandbox configuration of each declared package, by name.
+pub type DeclaredHooks = HashMap<String, (Option<PackageHooks>, Option<SandboxConfig>)>;
+
+/// Reads the hooks and sandbox configuration that the packages file at
+/// `packages_path`, or the default one, declares.
 ///
 /// A missing file declares none. A file that cannot be read is an error, so a
-/// `pre_remove` hook meant to stop a removal is never skipped.
-pub fn get_package_hooks(
-    pkg_name: &str,
-) -> SoarResult<(Option<PackageHooks>, Option<SandboxConfig>)> {
-    let config = match PackagesConfig::load(None) {
+/// `pre_remove` hook meant to stop a removal is never skipped. Callers read
+/// this before they remove anything, so an error leaves nothing half done.
+pub fn declared_hooks(packages_path: Option<&str>) -> SoarResult<DeclaredHooks> {
+    let config = match PackagesConfig::load(packages_path) {
         Ok(c) => c,
-        Err(ConfigError::PackagesConfigNotFound(_)) => return Ok((None, None)),
+        Err(ConfigError::PackagesConfigNotFound(_)) => return Ok(HashMap::new()),
         Err(e) => return Err(e.into()),
     };
 
     Ok(config
         .resolved_packages()
         .into_iter()
-        .find(|p| p.name == pkg_name)
-        .map(|p| (p.hooks, p.sandbox))
-        .unwrap_or((None, None)))
+        .map(|p| (p.name, (p.hooks, p.sandbox)))
+        .collect())
 }
 
 /// Whether soar may replace whatever stands at `link` in a bin directory.
