@@ -2,29 +2,21 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, RwLock},
 };
 
 use documented::{Documented, DocumentedFields};
 use serde::{Deserialize, Serialize};
-use soar_utils::path::xdg_config_home;
 use toml_edit::DocumentMut;
 use tracing::info;
 
+pub use crate::entry::is_stav;
 use crate::{
     config::{is_system_mode, path_env, path_env_var},
+    entry,
     error::{ConfigError, Result},
     packages_stav,
     utils::write_atomic,
 };
-
-/// Path to the packages configuration file
-pub static PACKAGES_CONFIG_PATH: LazyLock<RwLock<PathBuf>> = LazyLock::new(|| {
-    RwLock::new(match std::env::var("SOAR_PACKAGES_CONFIG") {
-        Ok(path_str) => PathBuf::from(path_str),
-        Err(_) => xdg_config_home().join("soar").join("packages.toml"),
-    })
-});
 
 /// Declarative package configuration.
 /// Defines the desired set of packages to be installed.
@@ -106,7 +98,7 @@ impl Default for PackageSpec {
 
 /// Binary mapping for custom symlink creation.
 /// Maps a source executable path to a custom symlink name.
-#[derive(Clone, Debug, Deserialize, Serialize, Documented, DocumentedFields)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, Documented, DocumentedFields)]
 pub struct BinaryMapping {
     /// Path to the executable within the package (relative to install dir).
     pub source: String,
@@ -118,7 +110,9 @@ pub struct BinaryMapping {
 
 /// Hook commands to run at various stages of package installation.
 /// Commands are run with environment variables for paths.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Documented, DocumentedFields)]
+#[derive(
+    Clone, Debug, PartialEq, Default, Deserialize, Serialize, Documented, DocumentedFields,
+)]
 pub struct PackageHooks {
     /// Command to run after the package is downloaded (before extraction).
     pub post_download: Option<String>,
@@ -134,7 +128,9 @@ pub struct PackageHooks {
 }
 
 /// Build configuration for compiling packages from source.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Documented, DocumentedFields)]
+#[derive(
+    Clone, Debug, PartialEq, Default, Deserialize, Serialize, Documented, DocumentedFields,
+)]
 pub struct BuildConfig {
     /// Shell commands to run for building the package.
     /// Commands are executed in sequence. If any command fails, the build stops.
@@ -149,7 +145,9 @@ pub struct BuildConfig {
 
 /// Sandbox configuration for restricting hook and build command execution.
 /// Uses Landlock (Linux 5.13+) to restrict filesystem access.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Documented, DocumentedFields)]
+#[derive(
+    Clone, Debug, PartialEq, Default, Deserialize, Serialize, Documented, DocumentedFields,
+)]
 pub struct SandboxConfig {
     /// Whether sandboxing is enabled. Defaults to `true` when Landlock is
     /// available. Set to `false` to skip sandboxing entirely (overrides
@@ -289,7 +287,7 @@ pub struct PackageOptions {
 
     /// Install this package system-wide, under the system root rather than the
     /// user's. `soar apply` installs these in a separate step that asks for
-    /// root; a package declared in `/etc/soar/packages.toml` is system-wide
+    /// root; a package declared in `/etc/soar/soar.stav` is system-wide
     /// already and does not need the marker.
     pub system: Option<bool>,
 
@@ -345,7 +343,9 @@ pub struct PackageOptions {
 }
 
 /// Portable directory configuration for a package.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Documented, DocumentedFields)]
+#[derive(
+    Clone, Debug, PartialEq, Default, Deserialize, Serialize, Documented, DocumentedFields,
+)]
 pub struct PortableConfig {
     /// Base portable path (sets portable_home and portable_config).
     pub path: Option<String>,
@@ -364,7 +364,7 @@ pub struct PortableConfig {
 }
 
 /// Resolved package specification with name included.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResolvedPackage {
     pub name: String,
     pub family: Option<String>,
@@ -539,29 +539,12 @@ impl ResolvedPackage {
 }
 
 impl PackagesConfig {
-    /// The packages file a given `--packages` argument names.
-    ///
-    /// Without one, the configured path, which follows system mode. Unless an
-    /// environment variable names that file, a `soar.stav` beside the default
-    /// `packages.toml` is read instead, and having both is an error.
+    /// The packages file a given `--packages` argument names, or else the
+    /// one [`entry::packages_file`] finds.
     pub fn resolve_path(path: Option<&str>) -> Result<PathBuf> {
-        if let Some(p) = path {
-            return Ok(PathBuf::from(p));
-        }
-        let configured = PACKAGES_CONFIG_PATH.read().unwrap().clone();
-        if path_env("PACKAGES_CONFIG", is_system_mode()).is_some() {
-            return Ok(configured);
-        }
-        let stav = configured.with_file_name(STAV_ENTRY);
-        match (configured.try_exists()?, stav.try_exists()?) {
-            (true, true) => {
-                Err(ConfigError::BothPackagesConfigs {
-                    toml: configured.display().to_string(),
-                    stav: stav.display().to_string(),
-                })
-            }
-            (false, true) => Ok(stav),
-            _ => Ok(configured),
+        match path {
+            Some(path) => Ok(PathBuf::from(path)),
+            None => entry::packages_file(),
         }
     }
 
@@ -579,6 +562,7 @@ impl PackagesConfig {
             return packages_stav::load(&config_path);
         }
 
+        entry::warn_deprecated(&config_path);
         let content = fs::read_to_string(&config_path)?;
         let config: PackagesConfig = toml::from_str(&content)?;
         Ok(config)
@@ -701,69 +685,19 @@ impl PackagesConfig {
     }
 }
 
-/// Whether `path` is a stav packages file rather than a TOML one.
-pub fn is_stav(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "stav")
-}
-
-/// The stav entry file soar reads beside where `packages.toml` would be.
-const STAV_ENTRY: &str = "soar.stav";
-
-/// The file `soar defpackages` writes.
-const STAV_TEMPLATE: &str = r#"# Soar declarative packages, written in stav.
-# Run `soar apply` to install them, and `soar apply --prune` to also remove
-# packages that are not declared here.
-#
-# Split this file however you like: `include "./dev.stav"` adds the packages
-# that file declares. Soar records what it installs in soar.lock.stav and never
-# rewrites the files you write.
-
-defaults {
-  profile = "default"
-}
-
-# Packages that need no options, as `name` or `name@version`.
-packages = []
-
-# A package with options. `arch` is the architecture soar runs on.
-#
-# package gh {
-#   github        = "cli/cli"
-#   asset_pattern = "gh_*_linux_#{goarch(self.arch)}.tar.gz"
-# }
-"#;
-
-/// Generate a default `soar.stav` beside where `packages.toml` would be,
-/// or at the path the packages environment variable names.
+/// Writes a documented entry file where soar reads packages from.
 pub fn generate_default_packages_config() -> Result<()> {
-    let configured = PACKAGES_CONFIG_PATH.read().unwrap().clone();
-    let config_path = if path_env("PACKAGES_CONFIG", is_system_mode()).is_some() {
-        if !is_stav(&configured) {
+    let path = match path_env("PACKAGES_CONFIG", is_system_mode()) {
+        Some(path) if !is_stav(Path::new(&path)) => {
             return Err(ConfigError::Custom(format!(
-                "{} names {}, but `soar defpackages` writes stav; name a .stav file instead",
+                "{} names {path}, but `soar defpackages` writes stav; name a .stav file instead",
                 path_env_var("PACKAGES_CONFIG", is_system_mode()),
-                configured.display()
             )));
         }
-        configured.clone()
-    } else {
-        configured.with_file_name(STAV_ENTRY)
+        Some(path) => PathBuf::from(path),
+        None => entry::path(),
     };
-
-    if configured.try_exists()? || config_path.try_exists()? {
-        return Err(ConfigError::PackagesConfigAlreadyExists);
-    }
-
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    write_atomic(&config_path, STAV_TEMPLATE)?;
-    info!(
-        "Default packages configuration generated at: {}",
-        config_path.display()
-    );
-    Ok(())
+    entry::generate(&path, &[])
 }
 
 #[cfg(test)]

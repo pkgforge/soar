@@ -75,10 +75,13 @@ impl Repository {
     /// repository's own setting wins over the global one, and a repository
     /// without a pubkey has nothing to check against.
     pub fn signature_verification(&self) -> bool {
-        match (
-            get_config().signature_verification,
-            self.signature_verification,
-        ) {
+        self.verifies_with(get_config().signature_verification)
+    }
+
+    /// Whether this repository's metadata is checked, under the global
+    /// setting `global`.
+    pub(crate) fn verifies_with(&self, global: Option<bool>) -> bool {
+        match (global, self.signature_verification) {
             (Some(false), _) => false,
             _ if self.pubkey.is_none() => false,
             (_, Some(repo)) => repo,

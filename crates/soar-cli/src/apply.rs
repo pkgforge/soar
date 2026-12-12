@@ -1,11 +1,13 @@
 use std::{
     collections::HashSet,
     env,
+    ffi::OsString,
     io::{self, Write},
     path::Path,
     process::Command,
 };
 
+use clap::CommandFactory as _;
 use nu_ansi_term::Color::{Blue, Cyan, Green, Magenta, Red, Yellow};
 use soar_config::{
     config::is_system_mode,
@@ -20,10 +22,71 @@ use tabled::{
 use tracing::{info, warn};
 
 use crate::{
+    cli::Args,
     json_output::{self, ApplyDiffJson},
     progress::create_wait_job,
     utils::{Colored, Icons, display_settings, icon_or, json_enabled},
 };
+
+/// The arguments `args` without `-c`/`--config`: the system pass reads the
+/// machine's settings, whichever file the user's own settings come from.
+///
+/// Short options are read as clap reads them, so `-vcfile` keeps `-v`, while
+/// `-Pc` is `-P` with the value `c`.
+fn without_config(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let command = Args::command();
+    let apply = command.find_subcommand("apply");
+    let takes_value = |short: char| {
+        command
+            .get_arguments()
+            .chain(apply.into_iter().flat_map(|apply| apply.get_arguments()))
+            .any(|arg| arg.get_short() == Some(short) && arg.get_action().takes_values())
+    };
+    let mut kept = Vec::new();
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy().into_owned();
+        if text == "--" {
+            kept.push(arg);
+            kept.extend(args);
+            break;
+        }
+        if text == "--config" {
+            args.next();
+            continue;
+        }
+        if text.starts_with("--config=") {
+            continue;
+        }
+        let Some(shorts) = text
+            .strip_prefix('-')
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        else {
+            kept.push(arg);
+            continue;
+        };
+        let mut cluster = String::new();
+        for (at, short) in shorts.char_indices() {
+            if short == 'c' {
+                if at + 1 == shorts.len() {
+                    args.next();
+                }
+                break;
+            }
+            cluster.push(short);
+            if takes_value(short) {
+                cluster.push_str(&shorts[at + short.len_utf8()..]);
+                break;
+            }
+        }
+        if cluster.len() == shorts.len() {
+            kept.push(arg);
+        } else if !cluster.is_empty() {
+            kept.push(format!("-{cluster}").into());
+        }
+    }
+    kept
+}
 
 /// Hands the packages marked `system = true` to a privileged pass over the same
 /// file.
@@ -46,7 +109,7 @@ fn apply_system_packages(count: usize, packages_path: Option<&Path>) -> SoarResu
     // is what carries every global option through to the system pass.
     let mut cmd = Command::new(exe);
     cmd.arg("--system")
-        .args(env::args_os().skip(1))
+        .args(without_config(env::args_os().skip(1)))
         .arg("--only-system");
 
     // `--packages` rejects a second occurrence, so it is named only when the
@@ -137,19 +200,18 @@ pub async fn apply_packages(
 
     // A user's file is not the whole truth about the system tree. Removing what
     // the machine's own file declares is not that user's call.
-    if only_system && prune {
-        let machine_file = PackagesConfig::resolve_path(None)?;
-        if machine_file != packages_path
-            && let Ok(machine) = PackagesConfig::load(Some(&machine_file.to_string_lossy()))
-        {
-            let declared: HashSet<String> = machine
-                .resolved_packages()
-                .into_iter()
-                .map(|pkg| pkg.name)
-                .collect();
-            diff.to_remove
-                .retain(|pkg| !declared.contains(&pkg.pkg_name));
-        }
+    if only_system
+        && prune
+        && let Some(machine_file) = soar_config::entry::machine_packages_file()?
+    {
+        let machine = PackagesConfig::load(Some(&machine_file.to_string_lossy()))?;
+        let declared: HashSet<String> = machine
+            .resolved_packages()
+            .into_iter()
+            .map(|pkg| pkg.name)
+            .collect();
+        diff.to_remove
+            .retain(|pkg| !declared.contains(&pkg.pkg_name));
     }
 
     if answers_with_diff {
@@ -346,3 +408,7 @@ fn display_apply_report(report: &ApplyReport) {
         warn!("  Failed:    {}", report.failed_count);
     }
 }
+
+#[cfg(test)]
+#[path = "apply_tests.rs"]
+mod tests;
