@@ -70,6 +70,9 @@ pub async fn remove_broken_packages(ctx: &SoarContext) -> SoarResult<RemoveRepor
     let diesel_db = ctx.diesel_core_db()?.clone();
 
     let broken = diesel_db.with_conn(CoreRepository::list_broken)?;
+    if broken.is_empty() {
+        return Ok(RemoveReport::default());
+    }
     let hooks = declared_hooks(None)?;
 
     let mut removed = Vec::new();

@@ -124,6 +124,9 @@ pub async fn perform_removal(
     packages: Vec<InstalledPackage>,
 ) -> SoarResult<RemoveReport> {
     debug!(count = packages.len(), "performing removal");
+    if packages.is_empty() {
+        return Ok(RemoveReport::default());
+    }
     let diesel_db = ctx.diesel_core_db()?.clone();
     let hooks = declared_hooks(None)?;
 

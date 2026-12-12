@@ -85,6 +85,7 @@ pub enum RemoveResolveResult {
     NotInstalled(String),
 }
 
+#[derive(Default)]
 pub struct RemoveReport {
     pub removed: Vec<RemovedInfo>,
     pub failed: Vec<FailedInfo>,
