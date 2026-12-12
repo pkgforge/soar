@@ -324,6 +324,12 @@ the next `soar apply` installs nothing new. Otherwise the version stays in
 `soar.stav`, and soar does not change it from then on. A version that pins the
 package always stays.
 
+The lock records the install for the architecture of the machine that ran the
+migration. If you share `soar.stav` with a machine of another architecture,
+`soar apply` there installs the newest release of a package whose version
+moved into the lock. To keep that machine at the old version, write the
+version back into its declaration in `soar.stav`.
+
 In `config.toml`, `sync_interval`, `desktop_integration` and a `false`
 `signature_verification` overrode the value of every repository. In
 `soar.stav`, a repository's own value wins. The migration keeps what your file

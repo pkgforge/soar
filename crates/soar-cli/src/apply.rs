@@ -164,9 +164,13 @@ pub async fn apply_packages(
             .partition(|pkg| !pkg.system)
     };
 
-    // A dry run with --json is a question: it answers with the diff, and an
-    // empty configuration is still an answer.
+    // A dry run with --json is a question: it answers with the diff. With
+    // nothing declared, apply changes nothing, so the diff is empty.
     let answers_with_diff = dry_run && json_enabled();
+    if answers_with_diff && resolved.is_empty() && deferred_system.is_empty() {
+        json_output::emit(&ApplyDiffJson::new(&ApplyDiff::default()))?;
+        return Ok(());
+    }
 
     let apply_system = |count: usize| {
         apply_system_packages(count, packages_config.is_none().then_some(&*packages_path))

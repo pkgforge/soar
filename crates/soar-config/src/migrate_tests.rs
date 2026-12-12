@@ -11,7 +11,7 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap()
 }
 
-fn nothing_installed(_: &Config, _: &[String]) -> Result<Installed> {
+fn nothing_installed(_: &Config, _: &[ResolvedPackage]) -> Result<Installed> {
     Ok(Installed::new())
 }
 
@@ -136,7 +136,8 @@ fn packages_move_into_stav_that_means_the_same() {
     in_config_dir(|dir| {
         fs::write(dir.join("packages.toml"), PACKAGES).unwrap();
 
-        let migration = migrate(|_, names| {
+        let migration = migrate(|_, declared| {
+            let names: Vec<&str> = declared.iter().map(|d| d.name.as_str()).collect();
             assert_eq!(names, ["dated"]);
             Ok(Installed::from([(
                 "dated".to_owned(),
@@ -423,13 +424,24 @@ fn the_entry_is_no_more_open_than_the_files_moved_into_it() {
 #[test]
 fn a_file_named_twice_is_moved_once() {
     in_config_dir(|dir| {
-        let toml = dir.join("packages.toml");
-        fs::write(&toml, "[packages]\njq = \"*\"\n").unwrap();
+        let toml = dir.join("both.toml");
+        fs::write(
+            &toml,
+            format!("search_limit = 5\n{BASE}\n[packages]\njq = \"*\"\n"),
+        )
+        .unwrap();
+        *crate::config::CONFIG_PATH.write().unwrap() = toml.clone();
         let _env = crate::test_utils::EnvVar::set("SOAR_PACKAGES_CONFIG", &toml);
 
         let migration = migrate(nothing_installed).unwrap();
 
         assert_eq!(migration.moved.len(), 1);
+        assert!(dir.join("both.toml.bak").exists());
+        let entry = fs::read_to_string(dir.join(FILE_NAME)).unwrap();
+        assert!(
+            entry.contains("search_limit") && entry.contains("jq"),
+            "{entry}"
+        );
     });
 }
 
@@ -442,6 +454,11 @@ fn a_backup_that_cannot_be_written_leaves_everything_in_place() {
         fs::write(&toml, "[packages]\njq = \"*\"\n").unwrap();
         fs::write(dir.join("config.toml"), format!("search_limit = 5\n{BASE}")).unwrap();
         fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o500)).unwrap();
+        // A user that may write anywhere, such as root, gets the backup.
+        if fs::write(elsewhere.join("probe"), "").is_ok() {
+            fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
         let _env = crate::test_utils::EnvVar::set("SOAR_PACKAGES_CONFIG", &toml);
 
         let result = migrate(nothing_installed);
@@ -597,6 +614,34 @@ fn a_written_version_that_is_not_installed_stays() {
 }
 
 #[test]
+fn the_lock_is_no_more_readable_than_what_it_migrates() {
+    in_config_dir(|dir| {
+        let toml = dir.join("packages.toml");
+        fs::write(
+            &toml,
+            "[packages.gh]\ngithub = \"cli/cli\"\nasset_pattern = \"gh_*.tar.gz\"\nversion = \"v2.1.0\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&toml, fs::Permissions::from_mode(0o600)).unwrap();
+        let lock = crate::packages_stav::lock_path(&dir.join(FILE_NAME));
+        fs::write(&lock, "").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+
+        migrate(|_, _| {
+            Ok(Installed::from([(
+                "gh".to_owned(),
+                installed_at("2.1.0", "https://example.com/gh?token=secret"),
+            )]))
+        })
+        .unwrap();
+
+        let mode = fs::metadata(&lock).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(fs::read_to_string(&lock).unwrap().contains("token=secret"));
+    });
+}
+
+#[test]
 fn a_forge_version_that_is_installed_moves_into_the_lock() {
     in_config_dir(|dir| {
         fs::write(
@@ -705,5 +750,50 @@ fn a_config_toml_beside_a_custom_entry_is_not_its_settings() {
 
         assert!(read(&custom).contains("packages"));
         assert!(dir.join("config.toml").exists());
+    });
+}
+
+#[test]
+fn a_system_package_keeps_its_version_in_user_mode() {
+    in_config_dir(|dir| {
+        let packages = PACKAGES.replace(
+            "version_command = \"echo 2\"",
+            "version_command = \"echo 2\"\nsystem = true",
+        );
+        fs::write(dir.join("packages.toml"), packages).unwrap();
+
+        migrate(|_, declared| {
+            assert!(declared.is_empty(), "{declared:?}");
+            Ok(Installed::new())
+        })
+        .unwrap();
+
+        let packages = PackagesConfig::load(None).unwrap().resolved_packages();
+        let dated = packages.iter().find(|p| p.name == "dated").unwrap();
+        assert_eq!(dated.version.as_deref(), Some("1"));
+    });
+}
+
+#[test]
+fn a_lock_file_that_cannot_be_written_moves_nothing() {
+    in_config_dir(|dir| {
+        fs::write(dir.join("packages.toml"), PACKAGES).unwrap();
+        std::os::unix::fs::symlink(
+            dir.join("missing/soar.lock.stav"),
+            dir.join("soar.lock.stav"),
+        )
+        .unwrap();
+
+        let err = migrate(|_, _| {
+            Ok(Installed::from([(
+                "dated".to_owned(),
+                installed_at("1", "https://example.com/dated"),
+            )]))
+        })
+        .unwrap_err();
+
+        assert!(err.to_string().contains("nothing was moved"), "{err}");
+        assert!(dir.join("packages.toml").exists());
+        assert!(!dir.join(FILE_NAME).exists());
     });
 }

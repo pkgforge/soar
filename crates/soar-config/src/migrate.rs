@@ -55,12 +55,12 @@ struct Sources {
 /// Moves `config.toml` and `packages.toml` into the entry file, keeping each
 /// as a `.bak` file beside it.
 ///
-/// `installed` gives, for some of the given package names, what soar has
-/// installed from a URL or a forge in the tree of the given settings. A
-/// version soar wrote back for one of those packages moves into the lock
-/// file when it is the version installed.
+/// `installed` gives, for some of the given declarations, what soar has
+/// installed in the tree of the given settings from the source each one
+/// declares. A version soar wrote back for one of those packages moves into
+/// the lock file when it is the version installed.
 pub fn migrate(
-    installed: impl FnOnce(&Config, &[String]) -> Result<Installed>,
+    installed: impl FnOnce(&Config, &[ResolvedPackage]) -> Result<Installed>,
 ) -> Result<Migration> {
     let entry = entry::path();
     if entry.symlink_metadata().is_ok() && !entry.try_exists()? {
@@ -158,6 +158,16 @@ pub fn migrate(
     candidate.as_file().sync_all()?;
     check(candidate.path(), &entry, &before, &unversioned, system_mode)?;
     let mode = mode_for(&entry, &moved)?;
+    let lock = if records.is_empty() {
+        None
+    } else {
+        packages_stav::stage_lock(candidate.path(), &entry, &records, mode).map_err(|err| {
+            ConfigError::Custom(format!(
+                "soar cannot write {}, so nothing was moved: {err}",
+                packages_stav::lock_path(&entry).display()
+            ))
+        })?
+    };
     candidate
         .as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
@@ -172,10 +182,8 @@ pub fn migrate(
         &moved,
     )?;
     drop(held);
-    if !records.is_empty()
-        && let Err(err) = packages_stav::load(&entry)
-            .and_then(|read| packages_stav::record(&entry, &records, &read.resolved_packages()))
-    {
+    let published = lock.map_or(Ok(()), |lock| lock.publish(&entry));
+    if let Err(err) = published {
         notes.push(format!(
             "soar could not record the installed versions in {}: {err}. The next `soar apply` \
              may update {}",
@@ -207,7 +215,8 @@ pub fn migrate(
 /// Each source is linked to its backup first, which fails rather than
 /// replaces a backup that appeared meanwhile, and the linked file must still
 /// have the text that `read` holds. The sources go away only once the entry
-/// is in place, and only while they are still the files that were linked.
+/// is in place, and only while they are still the files that were linked,
+/// with that text.
 fn commit(
     candidate: tempfile::NamedTempFile,
     text: &str,
@@ -260,7 +269,11 @@ fn commit(
         return Err(at("writing", entry, err));
     }
     for (done, (source, backup)) in moved.iter().enumerate() {
-        let removed = if same_inode(source, backup) {
+        // An editor that saves in place keeps the inode, so the text is
+        // compared as well.
+        let unchanged =
+            same_inode(source, backup) && fs::read_to_string(source).ok().as_deref() == was(source);
+        let removed = if unchanged {
             fs::remove_file(source)
         } else {
             Err(std::io::Error::other("it changed while soar migrated it"))
@@ -308,8 +321,12 @@ fn drop_backups(moved: &[(PathBuf, PathBuf)]) -> Vec<String> {
 
 /// Replaces `target` with `text`, with the permissions `mode` from the
 /// start, through a new file beside it.
+/// Replaces `target` with `text`. Every step that can fail comes before the
+/// rename, so an error means `target` is as it was. A failed sync after it
+/// only leaves the new text less certain to survive a crash.
 fn publish_at(target: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     let dir = target.parent().unwrap_or(Path::new("."));
+    let dir_file = fs::File::open(dir)?;
     let mut file = tempfile::Builder::new()
         .prefix(".soar.migrate.")
         .suffix(".stav")
@@ -319,7 +336,13 @@ fn publish_at(target: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     file.write_all(text.as_bytes())?;
     file.as_file().sync_all()?;
     file.persist(target).map_err(|err| err.error)?;
-    fs::File::open(dir)?.sync_all()
+    if let Err(err) = dir_file.sync_all() {
+        tracing::warn!(
+            "syncing the directory of {}: {err}; it is written but may not survive a crash",
+            target.display()
+        );
+    }
+    Ok(())
 }
 
 fn same_inode(a: &Path, b: &Path) -> bool {
@@ -377,27 +400,29 @@ pub type Installed = HashMap<String, Locked>;
 fn drop_written_versions(
     packages: &mut PackagesConfig,
     settings: &Config,
-    installed: impl FnOnce(&Config, &[String]) -> Result<Installed>,
+    installed: impl FnOnce(&Config, &[ResolvedPackage]) -> Result<Installed>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<(String, Locked)>> {
-    let mut tracked: Vec<String> = packages
+    // A package that goes to the system tree is not in the database of a
+    // user, so it keeps its version there.
+    let mut tracked: Vec<ResolvedPackage> = packages
         .packages
         .iter()
-        .filter(|(name, spec)| {
-            let resolved = spec.resolve(name, packages.defaults.as_ref());
-            matches!(spec, PackageSpec::Detailed(opts) if opts.version.is_some())
-                && !resolved.pinned
+        .filter(|(_, spec)| matches!(spec, PackageSpec::Detailed(opts) if opts.version.is_some()))
+        .map(|(name, spec)| spec.resolve(name, packages.defaults.as_ref()))
+        .filter(|resolved| {
+            !resolved.pinned
                 && (resolved.version_command.is_some() || resolved.has_forge_source())
+                && (settings.system_mode || !resolved.system)
         })
-        .map(|(name, _)| name.clone())
         .collect();
     if tracked.is_empty() {
         return Ok(Vec::new());
     }
-    tracked.sort();
+    tracked.sort_by(|a, b| a.name.cmp(&b.name));
     let installed = installed(settings, &tracked)?;
     let mut records = Vec::new();
-    for name in tracked {
+    for name in tracked.into_iter().map(|resolved| resolved.name) {
         let Some(PackageSpec::Detailed(opts)) = packages.packages.get_mut(&name) else {
             continue;
         };

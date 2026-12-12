@@ -9,7 +9,8 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    os::unix::fs::{MetadataExt, lchown},
+    io::Write,
+    os::unix::fs::{MetadataExt, PermissionsExt, lchown},
     path::{Path, PathBuf},
 };
 
@@ -168,14 +169,41 @@ pub(crate) fn load_with_lock(entry: &Path, lock: &Path) -> Result<PackagesConfig
 /// one or tie a download to a declaration that did not ask for it.
 pub fn record(entry: &Path, records: &[(String, Locked)], read: &[ResolvedPackage]) -> Result<()> {
     let config = declared(entry)?;
-    let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
-
     let path = lock_path(entry);
     // Held on the entry itself, so the root pass of a system-wide apply and
     // the user's own runs wait for each other.
     let held = fs::File::open(entry)?;
     held.lock()?;
-    let mut lock = read_lock(&path)?;
+    let Some(rendered) = updated_lock(&config, &path, records, Some(read))? else {
+        if path.exists() {
+            keep_owner(entry, &path)?;
+        }
+        return Ok(());
+    };
+    // The file may be in place even when a later step of the write failed.
+    let written = write_atomic(&path, &rendered);
+    if path.exists() {
+        keep_owner(entry, &path)?;
+    }
+    written?;
+    info!("Updated {}", path.display());
+    Ok(())
+}
+
+/// The text of the lock file at `path` with `records` added for what `config`
+/// declares, and with the entries of packages it no longer locks dropped, or
+/// `None` when the file stays as it is.
+///
+/// With `read`, a record is only added while its declaration and lock entry
+/// are as `read` holds them, as [`record`] describes.
+fn updated_lock(
+    config: &PackagesConfig,
+    path: &Path,
+    records: &[(String, Locked)],
+    read: Option<&[ResolvedPackage]>,
+) -> Result<Option<String>> {
+    let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
+    let mut lock = read_lock(path)?;
     for (name, locked) in records {
         let Some(spec) = lockable(name) else {
             continue;
@@ -186,10 +214,12 @@ pub fn record(entry: &Path, records: &[(String, Locked)], read: &[ResolvedPackag
             .and_then(|by_arch| by_arch.get(ARCH))
             .filter(|entry| entry.declared == declared)
             .map(|entry| entry.clone().locked());
-        let unchanged = read.iter().any(|pkg| {
-            pkg.name == *name
-                && pkg.declared.as_deref() == Some(declared.as_str())
-                && pkg.locked == current
+        let unchanged = read.is_none_or(|read| {
+            read.iter().any(|pkg| {
+                pkg.name == *name
+                    && pkg.declared.as_deref() == Some(declared.as_str())
+                    && pkg.locked == current
+            })
         });
         if !unchanged {
             warn!("{name} changed while soar ran, so the lock file keeps what it records for it");
@@ -208,20 +238,106 @@ pub fn record(entry: &Path, records: &[(String, Locked)], read: &[ResolvedPackag
 
     let exists = path.try_exists()?;
     if lock.is_empty() && !exists {
-        return Ok(());
+        return Ok(None);
     }
     let rendered = render_lock(&lock);
-    if exists && fs::read_to_string(&path)? == rendered {
-        return keep_owner(entry, &path);
+    if exists && fs::read_to_string(path)? == rendered {
+        return Ok(None);
     }
-    // The file may be in place even when a later step of the write failed.
-    let written = write_atomic(&path, &rendered);
-    if path.exists() {
-        keep_owner(entry, &path)?;
+    Ok(Some(rendered))
+}
+
+/// A lock file written beside its place, to replace it once the program it
+/// belongs to is in place.
+pub(crate) struct StagedLock {
+    file: tempfile::NamedTempFile,
+    target: PathBuf,
+    replace: bool,
+    before: Option<String>,
+}
+
+/// Stages the lock file of the entry file `entry` with `records` added for
+/// what the program whose entry file is `program` declares, or returns `None`
+/// when the lock file stays as it is. The lock file is no more readable than
+/// `mode` allows, since the records may hold private URLs.
+///
+/// A migration stages the lock file before it moves anything, so a lock file
+/// that cannot be written stops it while the TOML files are still in place.
+pub(crate) fn stage_lock(
+    program: &Path,
+    entry: &Path,
+    records: &[(String, Locked)],
+    mode: u32,
+) -> Result<Option<StagedLock>> {
+    let config = declared(program)?;
+    let path = lock_path(entry);
+    let Some(rendered) = updated_lock(&config, &path, records, None)? else {
+        return Ok(None);
+    };
+    let replace = path.symlink_metadata().is_ok();
+    let before = fs::read_to_string(&path).ok();
+    let target = if path.is_symlink() {
+        fs::canonicalize(&path)?
+    } else {
+        path
+    };
+    let dir = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::Builder::new()
+        .prefix(".")
+        .suffix(".tmp")
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(dir)?;
+    let existing = fs::metadata(&target).map_or(mode, |meta| meta.permissions().mode());
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(existing & mode & 0o7777))?;
+    file.write_all(rendered.as_bytes())?;
+    file.as_file().sync_all()?;
+    Ok(Some(StagedLock {
+        file,
+        target,
+        replace,
+        before,
+    }))
+}
+
+impl StagedLock {
+    /// Puts the lock file in place, with the owner of the entry file
+    /// `entry`, unless something wrote it since it was staged.
+    pub(crate) fn publish(self, entry: &Path) -> Result<()> {
+        let held = fs::File::open(entry)?;
+        held.lock()?;
+        if fs::read_to_string(&self.target).ok() != self.before {
+            return Err(ConfigError::Custom(format!(
+                "{} changed meanwhile",
+                self.target.display()
+            )));
+        }
+        let dir = self
+            .target
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let dir = fs::File::open(dir)?;
+        if self.replace {
+            self.file.persist(&self.target).map_err(|err| err.error)?;
+        } else {
+            self.file
+                .persist_noclobber(&self.target)
+                .map_err(|err| err.error)?;
+        }
+        if let Err(err) = dir.sync_all() {
+            warn!(
+                "syncing the directory of {}: {err}; the lock file is written but may not survive a crash",
+                self.target.display()
+            );
+        }
+        keep_owner(entry, &lock_path(entry))?;
+        info!("Updated {}", self.target.display());
+        Ok(())
     }
-    written?;
-    info!("Updated {}", path.display());
-    Ok(())
 }
 
 /// Gives the lock file the owner of the entry file when root wrote it, so the

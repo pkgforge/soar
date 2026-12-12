@@ -587,3 +587,64 @@ async fn an_unchanged_ghcr_install_is_in_sync() {
     assert!(diff.to_update.is_empty() && diff.to_install.is_empty());
     assert_eq!(diff.in_sync.len(), 1);
 }
+
+fn migrated(url: Option<&str>, github: Option<&str>) -> ResolvedPackage {
+    ResolvedPackage {
+        url: url.map(str::to_owned),
+        github: github.map(str::to_owned),
+        asset_pattern: github.map(|_| "foo-*.tar.gz".to_owned()),
+        version: Some("1.0".to_owned()),
+        ..declared(None)
+    }
+}
+
+/// What a migration finds for `pkg` when `foo` 1.0 was installed from
+/// `url`. The database is closed first, as it is when a migration runs.
+fn migration_finds(url: &str, pkg: ResolvedPackage) -> HashMap<String, Locked> {
+    let root = TempDir::new().unwrap();
+    let mut db = DbConnection::open(root.path().join("soar.db"), DbType::Core).unwrap();
+    CoreRepository::insert(
+        db.conn(),
+        &NewPackage {
+            repo_name: "local",
+            pkg_name: "foo",
+            version: "1.0",
+            download_url: Some(url),
+            installed_path: "/packages/foo",
+            installed_date: "2026-12-12 00:00:00",
+            profile: "default",
+            is_installed: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(db);
+    installed_local_locks_in(&root.path().join("soar.db"), &[pkg]).unwrap()
+}
+
+#[test]
+fn a_migration_takes_an_install_from_the_declared_url() {
+    let pkg = migrated(Some("https://a.example/foo-{version}"), None);
+
+    let locks = migration_finds("https://a.example/foo-1.0", pkg);
+
+    assert_eq!(locks["foo"].version, "1.0");
+}
+
+#[test]
+fn a_migration_skips_an_install_from_another_url() {
+    let pkg = migrated(Some("https://b.example/foo-{version}"), None);
+
+    assert!(migration_finds("https://a.example/foo-1.0", pkg).is_empty());
+}
+
+#[test]
+fn a_migration_skips_an_install_from_another_forge_project() {
+    let release = "https://github.com/a/foo/releases/download/v1.0/foo-1.0.tar.gz";
+
+    let ours = migration_finds(release, migrated(None, Some("a/foo")));
+    let theirs = migration_finds(release, migrated(None, Some("b/foo")));
+
+    assert_eq!(ours["foo"].url.as_deref(), Some(release));
+    assert!(theirs.is_empty());
+}

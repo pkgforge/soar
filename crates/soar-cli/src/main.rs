@@ -354,8 +354,8 @@ fn parse_headers(headers: &[String]) -> SoarResult<HeaderMap> {
 /// still be opened and fixed.
 fn handle_config(edit: Option<Option<String>>, migrate: bool) -> SoarResult<()> {
     if migrate {
-        let migration = soar_config::migrate::migrate(|config, names| {
-            soar_operations::apply::installed_local_locks(config, names)
+        let migration = soar_config::migrate::migrate(|config, declared| {
+            soar_operations::apply::installed_local_locks(config, declared)
                 .map_err(|err| soar_config::error::ConfigError::Custom(err.to_string()))
         })?;
         for (from, backup) in &migration.moved {

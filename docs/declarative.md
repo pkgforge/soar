@@ -236,7 +236,7 @@ system = true
 
 `soar apply` installs the unmarked packages first, then hands the marked ones to a second pass that asks for root. A file with nothing marked asks for no password. Packages declared in `/etc/soar/soar.stav` are system-wide by definition and need no marker. The second pass reads only the packages of your file. Its settings come from `/etc/soar/soar.stav`, so your own paths never apply to the system tree.
 
-`--prune` reaches that pass too, but it keeps whatever `/etc/soar/soar.stav` declares, so pruning against your own file cannot remove an administrator's packages.
+`--prune` reaches that pass too, but it keeps whatever the machine's packages file declares, so pruning against your own file cannot remove an administrator's packages. That file is `/etc/soar/soar.stav`, unless `SOAR_SYSTEM_PACKAGES_CONFIG` or `SOAR_SYSTEM_CONFIG` names another one. Then only the packages of that other file are kept.
 
 ### Architecture Mapping
 

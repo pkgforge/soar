@@ -515,41 +515,72 @@ fn is_web_url(url: &str) -> bool {
     scheme.is_some_and(|s| s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http"))
 }
 
-/// What the lock would record for each package in `names` that soar has
-/// installed from a URL or a forge in the tree of `config`.
+/// What the lock would record for each of `declared` that soar has
+/// installed in the tree of `config` from the source it declares.
+///
+/// A forge declaration accepts a download from its own repository and asset
+/// pattern, and a `url` the download that the URL names at the installed
+/// version. A `version_command` without a `url` names no source to compare,
+/// so its install is not taken.
 pub fn installed_local_locks(
     config: &Config,
-    names: &[String],
+    declared: &[ResolvedPackage],
 ) -> SoarResult<HashMap<String, Locked>> {
-    let path = config.get_db_path()?.join("soar.db");
+    installed_local_locks_in(&config.get_db_path()?.join("soar.db"), declared)
+}
+
+/// [`installed_local_locks`] for the core database at `path`.
+fn installed_local_locks_in(
+    path: &std::path::Path,
+    declared: &[ResolvedPackage],
+) -> SoarResult<HashMap<String, Locked>> {
     if !path.is_file() {
         return Ok(HashMap::new());
     }
-    let diesel_db = DieselDatabase::open_core_readonly(&path)?;
+    let diesel_db = DieselDatabase::open_core_readonly(path)?;
     let mut locks = HashMap::new();
-    for name in names {
-        let installed: Option<InstalledPackage> = diesel_db
-            .with_conn(|conn| {
-                CoreRepository::list_filtered(
-                    conn,
-                    Some("local"),
-                    Some(name),
-                    None,
-                    None,
-                    Some(true),
-                    None,
-                    Some(1),
-                    None,
-                )
-            })?
+    for pkg in declared {
+        let rows = diesel_db.with_conn(|conn| {
+            CoreRepository::list_filtered(
+                conn,
+                Some("local"),
+                Some(&pkg.name),
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+            )
+        })?;
+        let from_source = rows
             .into_iter()
-            .next()
-            .map(Into::into);
-        if let Some(installed) = installed {
-            locks.insert(name.clone(), installed_lock(&installed, None));
+            .map(InstalledPackage::from)
+            .find(|installed| declares_source(pkg, installed));
+        if let Some(installed) = from_source {
+            locks.insert(pkg.name.clone(), installed_lock(&installed, None));
         }
     }
     Ok(locks)
+}
+
+/// Whether `installed` was downloaded from the source that `pkg` declares.
+fn declares_source(pkg: &ResolvedPackage, installed: &InstalledPackage) -> bool {
+    let Some(url) = installed.download_url.as_deref() else {
+        return false;
+    };
+    if pkg.has_forge_source() {
+        return ReleaseSource::from_resolved(pkg)
+            .ok()
+            .flatten()
+            .is_some_and(|source| source.accepts_download_url(url));
+    }
+    pkg.url.as_deref().is_some_and(|template| {
+        let at = |version: &str| {
+            substitute_placeholders(template, Some(version), pkg.arch_map.as_ref()) == url
+        };
+        at(&installed.version) || pkg.version.as_deref().is_some_and(at)
+    })
 }
 
 /// The install of `pkg` at the version its lock records, from the locked
