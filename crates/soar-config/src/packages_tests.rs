@@ -228,15 +228,16 @@ firefox = { portable = { home = "~/.firefox-home", config = "~/.firefox-config" 
 }
 
 #[test]
-fn test_annotated_document() {
-    let config = PackagesConfig::default_config();
-    let doc = config.to_annotated_document();
+fn the_stav_template_is_a_valid_declaration() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let entry = dir.path().join("packages.stav");
+    fs::write(&entry, STAV_TEMPLATE).unwrap();
 
-    assert!(doc.is_ok());
-    let doc_str = doc.unwrap().to_string();
+    let config = crate::packages_stav::load(&entry).unwrap();
 
-    assert!(doc_str.contains("Soar Declarative Package Configuration"));
-    assert!(doc_str.contains("soar apply"));
-
-    assert!(doc_str.contains("#"));
+    assert!(config.packages.is_empty());
+    assert_eq!(
+        config.defaults.and_then(|d| d.profile).as_deref(),
+        Some("default")
+    );
 }

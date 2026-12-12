@@ -1,0 +1,126 @@
+## A CPU architecture that soar installs for.
+type Arch = x86_64 | aarch64 | riscv64
+
+## Maps an executable in the package to a link in the bin directory.
+struct BinaryMapping {
+  ## The path of the executable in the package, or a glob of several.
+  source:  Str
+  ## The name of the link, when it is not the file name of `source`.
+  link_as: Option<Str>
+}
+
+## Commands run at stages of an install or a removal.
+struct Hooks {
+  ## Runs after the download, before extraction.
+  post_download: Option<Str>
+  ## Runs after extraction.
+  post_extract:  Option<Str>
+  ## Runs after the links are created.
+  post_install:  Option<Str>
+  ## Runs before the package is removed.
+  pre_remove:    Option<Str>
+}
+
+## Builds the package from source.
+struct Build {
+  ## Shell commands, run in order. The build stops at the first that fails.
+  commands:     List<Str>
+  ## Programs the build needs. Soar warns when one is not in `PATH`.
+  dependencies: List<Str> = []
+}
+
+## Restricts what hooks and builds may reach, with Landlock.
+struct Sandbox {
+  ## `false` runs them unrestricted, even when `require` is set.
+  enabled:  Option<Bool>
+  ## Fails when Landlock is not available, instead of running unrestricted.
+  require:  Option<Bool>
+  ## Paths they may read, besides the system ones.
+  fs_read:  List<Str> = []
+  ## Paths they may write, besides the install directory and `/tmp`.
+  fs_write: List<Str> = []
+  ## Allows the network. Needs Linux 6.7 or newer.
+  network:  Option<Bool>
+}
+
+## Where a portable package keeps its data.
+struct Portable {
+  ## Sets both `home` and `config`.
+  path:   Option<Str>
+  home:   Option<Str>
+  config: Option<Str>
+  share:  Option<Str>
+  cache:  Option<Str>
+}
+
+## Settings for every package that does not set its own.
+struct Defaults {
+  profile:     Option<Str>
+  binary_only: Option<Bool>
+  system:      Option<Bool>
+  ## Merged into each package's `sandbox`, whose path lists add to these.
+  sandbox:     Option<Sandbox>
+}
+
+## A package with options. The block label is its name.
+struct Package {
+  ## The project the package belongs to, for names that several share.
+  family:  Option<Str>
+  ## The version to install. A repository package with one is pinned.
+  version: Option<Str>
+  ## The repository to install from.
+  repo:    Option<Str>
+  ## A direct download.
+  url:     Option<Str>
+  ## The BLAKE3 hash that a `url` or forge download must have.
+  bsum:    Option<Str>
+
+  ## A GitHub repository, as `owner/repo`.
+  github:   Option<Str>
+  ## A GitLab repository, as `owner/repo`.
+  gitlab:   Option<Str>
+  ## A Codeberg repository, as `owner/repo`.
+  codeberg: Option<Str>
+  ## A Gitea or Forgejo repository, as its full URL.
+  gitea:    Option<Str>
+  ## A glob that picks the release asset.
+  asset_pattern:      Option<Str>
+  ## A glob that picks the release tag.
+  tag_pattern:        Option<Str>
+  include_prerelease: Option<Bool>
+
+  ## Prints the version, then optionally the download URL and its size.
+  version_command: Option<Str>
+  pkg_type:        Option<Str>
+  entrypoint:      Option<Str>
+  binaries:        Option<List<BinaryMapping>>
+  nested_extract:  Option<Str>
+  extract_root:    Option<Str>
+  hooks:           Option<Hooks>
+  build:           Option<Build>
+  sandbox:         Option<Sandbox>
+  ## Keeps updates from changing the package.
+  pinned:          Bool = false
+  profile:         Option<Str>
+  portable:        Option<Portable>
+  binary_only:     Option<Bool>
+  ## Installs under the system root rather than your own.
+  system:          Option<Bool>
+}
+
+## The packages soar keeps installed.
+struct Packages {
+  ## The architecture soar runs on, set by soar.
+  arch:     Arch
+  defaults: Option<Defaults>
+  ## Packages that need no options, as `name` or `name@version`.
+  packages: Set<Pkg> = []
+  package:  Map<Str, Package> = {} block package
+}
+
+## The name Go and most of its tools give an architecture.
+fn goarch(a: Arch) -> Str = match a {
+  x86_64  => "amd64"
+  aarch64 => "arm64"
+  riscv64 => "riscv64"
+}
