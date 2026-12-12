@@ -166,6 +166,15 @@ pub fn generate(path: &Path, off: &[&str]) -> Result<()> {
     };
     file.write_all(text.as_bytes())?;
     info!("Wrote {}", path.display());
+    let system_mode = is_system_mode();
+    if let Err(err) = crate::interface::name_in(path, system_mode)
+        .and_then(|()| crate::interface::ensure(system_mode))
+    {
+        warn!(
+            "Could not set up soar's stav interface for {}: {err}",
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -192,7 +201,7 @@ fn entry_for(configured: &Path, system_mode: bool) -> PathBuf {
 }
 
 /// The directory soar reads its files from when nothing names them.
-fn default_dir(system_mode: bool) -> PathBuf {
+pub(crate) fn default_dir(system_mode: bool) -> PathBuf {
     if system_mode {
         PathBuf::from("/etc/soar")
     } else {
@@ -420,7 +429,7 @@ impl Loader for EditedLoader {
     }
 }
 
-fn host(edited: HashMap<PathBuf, String>) -> Host {
+pub(crate) fn host(edited: HashMap<PathBuf, String>) -> Host {
     let mut host = Host::new(EditedLoader {
         disk: DiskLoader::default(),
         edited,
@@ -448,7 +457,7 @@ fn host(edited: HashMap<PathBuf, String>) -> Host {
 }
 
 /// Accepts a package name, optionally followed by `@` and a version.
-fn package_word(text: &str) -> std::result::Result<String, String> {
+pub(crate) fn package_word(text: &str) -> std::result::Result<String, String> {
     let (name, version) = match text.split_once('@') {
         Some((name, version)) => (name, Some(version)),
         None => (text, None),

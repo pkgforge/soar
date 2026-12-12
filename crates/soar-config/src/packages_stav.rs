@@ -22,13 +22,14 @@ use stav::{AttrPath, Evaluated, Host, ImportRoot, Limits, RootSpec, Source};
 use tracing::info;
 
 use crate::{
+    config::is_system_mode,
     entry::{self, stav_error},
     error::{ConfigError, Result},
     packages::{Locked, PackageDefaults, PackageOptions, PackageSpec, PackagesConfig},
     utils::write_atomic,
 };
 
-const LOCK_PRELUDE: &str = "\
+pub(crate) const LOCK_PRELUDE: &str = "\
 struct Entry {
   version:  Str
   repo:     Option<Str>
@@ -326,8 +327,27 @@ fn read_lock(path: &Path) -> Result<Recorded> {
         .collect())
 }
 
+/// Names the lock interface in the lock file of the program whose entry
+/// file is `entry`, when a soar that did not name it wrote the file.
+pub(crate) fn name_interface(entry: &Path) -> Result<()> {
+    let path = lock_path(entry);
+    let _held = entry::lock(entry)?;
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    if text.starts_with("#! host ") {
+        return Ok(());
+    }
+    let (_, interface) = crate::interface::names(is_system_mode());
+    write_atomic(&path, &format!("#! host {interface}\n{text}"))?;
+    Ok(())
+}
+
 fn render_lock(lock: &Recorded) -> String {
-    let mut out = LOCK_HEADER.to_owned();
+    let (_, interface) = crate::interface::names(is_system_mode());
+    let mut out = format!("#! host {interface}\n{LOCK_HEADER}");
     for (name, by_arch) in lock {
         out.push_str(&format!("\nlock {} {{\n", label(name)));
         for (arch, entry) in by_arch {
