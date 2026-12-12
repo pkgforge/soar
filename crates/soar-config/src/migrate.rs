@@ -168,6 +168,14 @@ pub fn migrate(
         &moved,
     )?;
     drop(held);
+    if let Err(err) = crate::interface::name_in(&entry, system_mode)
+        .and_then(|()| crate::interface::ensure(system_mode))
+    {
+        notes.push(format!(
+            "soar could not set up its stav interface for {}: {err}",
+            entry.display()
+        ));
+    }
     if !records.is_empty()
         && let Err(err) = packages_stav::record(&entry, &records)
     {

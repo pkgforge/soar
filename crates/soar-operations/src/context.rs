@@ -9,6 +9,7 @@ use std::{
 use once_cell::sync::OnceCell;
 use soar_config::{
     config::{Config, is_system_mode},
+    interface,
     repository::Repository,
 };
 use soar_core::{
@@ -189,6 +190,7 @@ impl SoarContext {
         }
 
         let mut tasks = Vec::new();
+        let mut generations = Vec::new();
 
         for repo in self
             .inner
@@ -204,6 +206,7 @@ impl SoarContext {
             );
             let repo_clone = repo.clone();
             let etag = self.read_repo_etag(&repo_clone);
+            generations.push((repo.name.clone(), etag.clone()));
             let events = self.inner.events.clone();
             let repo_name = repo.name.clone();
 
@@ -227,11 +230,20 @@ impl SoarContext {
 
             match result {
                 Ok(Some((etag, content))) => {
-                    if let Err(err) = self.store_metadata(repo, &repo_name, &etag, content).await {
-                        self.inner.events.emit(SoarEvent::Log {
-                            level: LogLevel::Error,
-                            message: format!("Failed to sync repository {}: {err}", repo.name),
-                        });
+                    match self.store_metadata(repo, &repo_name, &etag, content).await {
+                        Ok(()) => {
+                            for (name, generation) in &mut generations {
+                                if *name == repo.name {
+                                    *generation = Some(etag.clone());
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            self.inner.events.emit(SoarEvent::Log {
+                                level: LogLevel::Error,
+                                message: format!("Failed to sync repository {}: {err}", repo.name),
+                            });
+                        }
                     }
                 }
                 Ok(None) => {
@@ -251,7 +263,65 @@ impl SoarContext {
             };
         }
 
+        self.refresh_interfaces(&generations);
         Ok(())
+    }
+
+    /// Writes soar's stav interfaces when the schema or the enabled
+    /// repositories, given with the etags of their metadata, differ from what
+    /// they were written for. Editors only lose checks and completions when
+    /// this fails, so a failure is logged and does not stop the command.
+    fn refresh_interfaces(&self, generations: &[(String, Option<String>)]) {
+        let refreshed = self
+            .config()
+            .get_db_path()
+            .map_err(|err| soar_config::error::ConfigError::Custom(err.to_string()))
+            .and_then(|db| {
+                interface::refresh(
+                    is_system_mode(),
+                    &db.join("stav-interfaces"),
+                    generations,
+                    || self.package_words(),
+                )
+            });
+        if let Err(err) = refreshed {
+            debug!(%err, "could not write the stav interfaces");
+        }
+    }
+
+    /// The name and `name@version` of every package of the enabled
+    /// repositories, as completions for a package in `soar.stav`. A
+    /// repository that cannot be read fails it, so incomplete completions are
+    /// not taken for complete ones.
+    fn package_words(&self) -> soar_config::error::Result<Vec<String>> {
+        let mut words = Vec::new();
+        for repo in self
+            .inner
+            .config
+            .repositories
+            .iter()
+            .filter(|r| r.is_enabled())
+        {
+            let Ok(path) = repo.get_path().map(|dir| dir.join("metadata.db")) else {
+                continue;
+            };
+            if !path.is_file() {
+                continue;
+            }
+            let packages = DieselDatabase::open_metadata_readonly(&path)
+                .and_then(|db| db.with_conn(MetadataRepository::list_all_minimal))
+                .map_err(|err| {
+                    soar_config::error::ConfigError::Custom(format!(
+                        "listing the packages of {}: {err}",
+                        repo.name
+                    ))
+                })?;
+            for package in packages {
+                words.push(format!("{}@{}", package.pkg_name, package.version));
+                words.push(package.pkg_name);
+            }
+        }
+        Ok(words)
     }
 
     /// Replaces a repository's metadata with what was fetched and checks the
