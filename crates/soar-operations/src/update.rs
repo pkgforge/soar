@@ -925,3 +925,7 @@ pub async fn perform_update(
         url_updates,
     })
 }
+
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod tests;

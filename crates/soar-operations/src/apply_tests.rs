@@ -1,0 +1,429 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+    thread,
+};
+
+use soar_config::{
+    config::{CONFIG, Config},
+    profile::Profile,
+    repository::Repository,
+};
+use soar_db::{connection::DbConnection, migration::DbType, models::core::NewPackage};
+use soar_events::NullSink;
+use soar_registry::RemotePackage;
+use soar_utils::hash::calculate_checksum;
+use tempfile::TempDir;
+
+use super::*;
+
+/// Repository paths are read from the global configuration, so the tests that
+/// set it take turns.
+static GLOBAL_CONFIG: Mutex<()> = Mutex::new(());
+
+const REPO: &str = "main";
+
+struct Fixture {
+    ctx: SoarContext,
+    root: TempDir,
+    _turn: MutexGuard<'static, ()>,
+}
+
+/// A context whose every path lies in a temporary directory, with one
+/// repository that lists `entries` and is never synced.
+fn fixture(entries: &[String]) -> Fixture {
+    let turn = GLOBAL_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    let root = TempDir::new().unwrap();
+    let path = |name: &str| root.path().join(name).display().to_string();
+
+    let mut config = Config::default_config(&["none"]);
+    config.repositories = vec![Repository {
+        name: REPO.to_owned(),
+        url: "https://example.invalid/metadata.json".to_owned(),
+        desktop_integration: Some(false),
+        pubkey: None,
+        enabled: Some(true),
+        signature_verification: Some(false),
+        sync_interval: Some("never".to_owned()),
+    }];
+    config.sync_interval = Some("never".to_owned());
+    config.db_path = Some(path("db"));
+    config.repositories_path = Some(path("repos"));
+    config.bin_path = Some(path("bin"));
+    config.cache_path = Some(path("cache"));
+    config.desktop_path = Some(path("desktop"));
+    config.default_profile = "default".to_owned();
+    config.profile.insert(
+        "default".to_owned(),
+        Profile {
+            root_path: path("root"),
+            packages_path: Some(path("packages")),
+        },
+    );
+    *CONFIG.write().unwrap() = Some(config.clone());
+
+    fs::create_dir_all(root.path().join("bin")).unwrap();
+    let repo_dir = root.path().join("repos").join(REPO);
+    fs::create_dir_all(&repo_dir).unwrap();
+    let packages: Vec<RemotePackage> =
+        serde_json::from_str(&format!("[{}]", entries.join(","))).unwrap();
+    let mut db = DbConnection::open(repo_dir.join("metadata.db"), DbType::Metadata).unwrap();
+    MetadataRepository::import_packages(db.conn(), &packages, REPO).unwrap();
+
+    Fixture {
+        ctx: SoarContext::new(config, Arc::new(NullSink)),
+        root,
+        _turn: turn,
+    }
+}
+
+fn entry(version: &str, bsum: &str, provides: &str) -> String {
+    format!(
+        r#"{{"pkg_id":"foo","pkg_name":"foo","version":"{version}",
+            "download_url":"https://example.com/foo-{version}.tar.xz",
+            "description":"x","bsum":"{bsum}","provides":["{provides}"]}}"#
+    )
+}
+
+/// Records `foo` as installed.
+fn installed(fx: &Fixture, repo: &str, version: &str, checksum: &str, url: Option<&str>) {
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: repo,
+                    pkg_id: (repo != "local").then_some("foo"),
+                    pkg_name: "foo",
+                    version,
+                    checksum: Some(checksum),
+                    download_url: url,
+                    installed_path: "/packages/foo",
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+}
+
+fn locked(version: &str) -> Locked {
+    Locked {
+        version: version.to_owned(),
+        repo: Some(REPO.to_owned()),
+        url: None,
+        bsum: None,
+        layout: None,
+    }
+}
+
+fn declared(locked: Option<Locked>) -> ResolvedPackage {
+    ResolvedPackage {
+        name: "foo".to_owned(),
+        locked,
+        ..Default::default()
+    }
+}
+
+async fn diff_of(fx: &Fixture, pkg: ResolvedPackage) -> ApplyDiff {
+    compute_diff(&fx.ctx, &[pkg], false).await.unwrap()
+}
+
+fn target(pairs: &[(ResolvedPackage, InstallTarget)]) -> &Package {
+    assert_eq!(pairs.len(), 1, "expected one package");
+    &pairs[0].1.package
+}
+
+#[tokio::test]
+async fn a_locked_version_is_installed_over_the_newest() {
+    let fx = fixture(&[entry("1.0", "aa", "foo"), entry("2.0", "bb", "foo")]);
+
+    let diff = diff_of(&fx, declared(Some(locked("1.0")))).await;
+
+    assert_eq!(target(&diff.to_install).version, "1.0");
+}
+
+#[tokio::test]
+async fn a_version_the_user_writes_wins_over_the_lock() {
+    let fx = fixture(&[entry("1.0", "aa", "foo"), entry("2.0", "bb", "foo")]);
+    installed(&fx, REPO, "1.0", "aa", None);
+    let mut pkg = declared(Some(locked("1.0")));
+    pkg.version = Some("2.0".to_owned());
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert_eq!(target(&diff.to_update).version, "2.0");
+}
+
+#[tokio::test]
+async fn an_install_at_the_locked_version_stays_after_the_repository_drops_it() {
+    let fx = fixture(&[entry("2.0", "bb", "foo")]);
+    installed(&fx, REPO, "1.0", "aa", None);
+    let lock = Locked {
+        bsum: Some("aa".to_owned()),
+        ..locked("1.0")
+    };
+
+    let diff = diff_of(&fx, declared(Some(lock.clone()))).await;
+
+    assert!(diff.to_install.is_empty() && diff.to_update.is_empty());
+    assert_eq!(diff.to_lock, [("foo".to_owned(), lock)]);
+}
+
+#[tokio::test]
+async fn a_dropped_version_installs_from_its_locked_url_while_the_layout_matches() {
+    let fx = fixture(&[entry("2.0", "bb", "foo")]);
+    let newest = find_in_metadata(
+        fx.ctx.metadata_manager().await.unwrap(),
+        &declared(None),
+        None,
+        None,
+    )
+    .unwrap();
+    let lock = Locked {
+        url: Some("https://example.com/foo-1.0.tar.xz".to_owned()),
+        bsum: Some("aa".to_owned()),
+        layout: Some(newest[0].layout_digest()),
+        ..locked("1.0")
+    };
+
+    let diff = diff_of(&fx, declared(Some(lock))).await;
+
+    let package = target(&diff.to_install);
+    assert_eq!(package.version, "1.0");
+    assert_eq!(package.download_url, "https://example.com/foo-1.0.tar.xz");
+    assert_eq!(package.bsum.as_deref(), Some("aa"));
+    assert!(package.ghcr_pkg.is_none());
+}
+
+#[tokio::test]
+async fn a_dropped_version_laid_out_differently_now_is_not_installed() {
+    let fx = fixture(&[entry("2.0", "bb", "foo-renamed")]);
+    let lock = Locked {
+        url: Some("https://example.com/foo-1.0.tar.xz".to_owned()),
+        bsum: Some("aa".to_owned()),
+        layout: Some("0123456789abcdef".to_owned()),
+        ..locked("1.0")
+    };
+
+    let diff = diff_of(&fx, declared(Some(lock))).await;
+
+    assert!(diff.to_install.is_empty());
+    assert!(diff.not_found[0].contains("soar update foo"));
+}
+
+#[tokio::test]
+async fn a_rebuilt_locked_version_is_not_installed() {
+    let fx = fixture(&[entry("1.0", "rebuilt", "foo")]);
+    let lock = Locked {
+        bsum: Some("original".to_owned()),
+        ..locked("1.0")
+    };
+
+    let diff = diff_of(&fx, declared(Some(lock))).await;
+
+    assert!(diff.to_install.is_empty());
+    assert!(diff.not_found[0].contains("not the build the lock file records"));
+}
+
+#[tokio::test]
+async fn a_package_in_sync_is_recorded_as_installed() {
+    let fx = fixture(&[entry("2.0", "bb", "foo")]);
+    installed(&fx, REPO, "2.0", "bb", None);
+
+    let diff = diff_of(&fx, declared(None)).await;
+
+    let (name, lock) = &diff.to_lock[0];
+    assert_eq!(name, "foo");
+    assert_eq!(lock.version, "2.0");
+    assert_eq!(lock.repo.as_deref(), Some(REPO));
+    assert_eq!(
+        lock.url.as_deref(),
+        Some("https://example.com/foo-2.0.tar.xz")
+    );
+    assert_eq!(lock.bsum.as_deref(), Some("bb"));
+    assert!(lock.layout.is_some());
+}
+
+fn url_lock(url: &str) -> Locked {
+    Locked {
+        repo: None,
+        url: Some(url.to_owned()),
+        bsum: Some("aa".to_owned()),
+        ..locked("1.0")
+    }
+}
+
+fn url_declared(lock: Locked) -> ResolvedPackage {
+    ResolvedPackage {
+        url: Some("https://example.com/foo".to_owned()),
+        ..declared(Some(lock))
+    }
+}
+
+#[tokio::test]
+async fn a_locked_url_package_at_its_url_stays() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1.0", "aa", Some("https://a.example/foo"));
+
+    let diff = diff_of(&fx, url_declared(url_lock("https://a.example/foo"))).await;
+
+    assert!(diff.to_install.is_empty() && diff.to_update.is_empty());
+    assert_eq!(diff.in_sync.len(), 1);
+}
+
+#[tokio::test]
+async fn a_locked_url_package_from_another_url_is_installed_again() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1.0", "aa", Some("https://b.example/foo"));
+
+    let diff = diff_of(&fx, url_declared(url_lock("https://a.example/foo"))).await;
+
+    let package = target(&diff.to_update);
+    assert_eq!(package.download_url, "https://a.example/foo");
+    assert_eq!(package.bsum.as_deref(), Some("aa"));
+}
+
+#[tokio::test]
+async fn a_locked_version_command_package_does_not_run_its_command() {
+    let fx = fixture(&[]);
+    let pkg = ResolvedPackage {
+        version_command: Some("exit 1".to_owned()),
+        ..declared(Some(url_lock("https://a.example/foo")))
+    };
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(diff.not_found.is_empty());
+    assert_eq!(
+        target(&diff.to_install).download_url,
+        "https://a.example/foo"
+    );
+}
+
+#[tokio::test]
+async fn a_version_command_without_a_url_resolves_through_the_command() {
+    let fx = fixture(&[entry("2.0", "bb", "foo")]);
+    let pkg = ResolvedPackage {
+        version_command: Some("printf '1.5\\nhttps://a.example/foo-1.5\\n'".to_owned()),
+        ..declared(None)
+    };
+
+    let diff = diff_of(&fx, pkg).await;
+
+    let package = target(&diff.to_install);
+    assert_eq!(package.version, "1.5");
+    assert_eq!(package.download_url, "https://a.example/foo-1.5");
+}
+
+#[tokio::test]
+async fn only_the_install_that_succeeded_is_recorded() {
+    let fx = fixture(&[]);
+    installed(&fx, REPO, "2.0", "bb", None);
+    installed(&fx, "other", "2.0", "cc", None);
+    let package = |repo: &str| {
+        Package {
+            repo_name: repo.to_owned(),
+            pkg_id: Some("foo".to_owned()),
+            pkg_name: "foo".to_owned(),
+            version: "2.0".to_owned(),
+            ..Default::default()
+        }
+    };
+    let succeeded = InstalledInfo {
+        pkg_name: "foo".to_owned(),
+        pkg_family: None,
+        repo_name: REPO.to_owned(),
+        version: "2.0".to_owned(),
+        install_dir: Default::default(),
+        symlinks: Vec::new(),
+        shared: Vec::new(),
+        notes: None,
+    };
+
+    let records = installed_locks(
+        fx.ctx.diesel_core_db().unwrap(),
+        &[package(REPO), package("other")],
+        &[succeeded],
+    );
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].1.repo.as_deref(), Some(REPO));
+    assert_eq!(records[0].1.bsum.as_deref(), Some("bb"));
+}
+
+/// Serves `body` over HTTP at every path.
+fn serve(body: Vec<u8>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let body = body.clone();
+            thread::spawn(move || {
+                let mut stream = stream;
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).ok();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).ok();
+                if !request.starts_with("HEAD") {
+                    stream.write_all(&body).ok();
+                }
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn an_apply_records_what_it_installs_and_installs_it_again_from_the_lock() {
+    let fx = fixture(&[]);
+    let program = Path::new("/usr/bin/true");
+    let port = serve(fs::read(program).unwrap());
+    let entry = fx.root.path().join("soar.stav");
+    fs::write(
+        &entry,
+        format!("package hello {{ url = \"http://127.0.0.1:{port}/hello\" }}\n"),
+    )
+    .unwrap();
+    let entry_path = entry.to_string_lossy().to_string();
+    let resolve = || {
+        PackagesConfig::load(Some(&entry_path))
+            .unwrap()
+            .resolved_packages()
+    };
+
+    let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
+    let report = execute_apply(&fx.ctx, diff, false, &entry_path)
+        .await
+        .unwrap();
+    assert_eq!(report.installed_count, 1);
+
+    let hello = resolve().pop().unwrap();
+    let lock = hello.locked.expect("the install is recorded");
+    assert_eq!(
+        lock.url.as_deref(),
+        Some(format!("http://127.0.0.1:{port}/hello").as_str())
+    );
+    assert_eq!(lock.bsum, Some(calculate_checksum(program).unwrap()));
+
+    let again = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
+    assert!(again.to_install.is_empty() && again.to_update.is_empty());
+    assert_eq!(again.in_sync.len(), 1);
+}

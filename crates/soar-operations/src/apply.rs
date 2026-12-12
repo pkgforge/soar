@@ -966,3 +966,7 @@ fn create_url_install_target(
         arch_map: resolved.arch_map.clone(),
     }
 }
+
+#[cfg(test)]
+#[path = "apply_tests.rs"]
+mod tests;
