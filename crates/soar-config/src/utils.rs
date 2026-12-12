@@ -1,8 +1,8 @@
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
     os::unix::fs::PermissionsExt as _,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Writes `contents` to `path` through a new file beside it that replaces it
@@ -10,35 +10,57 @@ use std::{
 /// The directory is synced after the rename, so success means it is durable.
 ///
 /// A symlinked file is written at its target, keeping the link, and an
-/// existing file keeps its permissions.
+/// existing file keeps its permissions. A symlink to nothing is an error.
 pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut name = target
-        .file_name()
-        .ok_or_else(|| std::io::Error::other(format!("{} names no file", path.display())))?
-        .to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = target.with_file_name(name);
-    fs::remove_file(&tmp).ok();
+    stage(path, contents)?.publish()?.sync_all()
+}
 
-    let result = (|| {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        if let Ok(meta) = fs::metadata(&target) {
-            file.set_permissions(fs::Permissions::from_mode(meta.permissions().mode()))?;
-        }
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&tmp, &target)?;
-        let dir = target
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        fs::File::open(dir)?.sync_all()
-    })();
-    if result.is_err() {
-        fs::remove_file(&tmp).ok();
+/// A new text for a file, written and synced beside it, that replaces the
+/// file when it is published and is removed when it is dropped instead.
+pub struct Staged {
+    file: tempfile::NamedTempFile,
+    target: PathBuf,
+    dir: fs::File,
+}
+
+/// Writes `contents` beside `path`, to replace it with
+/// [`Staged::publish`], as [`write_atomic`] does in one step.
+pub fn stage(path: &Path, contents: &str) -> std::io::Result<Staged> {
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    let dir_path = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = fs::File::open(dir_path)?;
+    // A new file is as open as any file soar creates, less the umask.
+    let mut file = tempfile::Builder::new()
+        .prefix(".")
+        .suffix(".tmp")
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(dir_path)?;
+    if let Ok(meta) = fs::metadata(&target) {
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(meta.permissions().mode()))?;
     }
-    result
+    file.write_all(contents.as_bytes())?;
+    file.as_file().sync_all()?;
+    Ok(Staged {
+        file,
+        target,
+        dir,
+    })
+}
+
+impl Staged {
+    /// Replaces the file with the new text, and returns its directory, to be
+    /// synced for the rename to be durable.
+    pub fn publish(self) -> std::io::Result<fs::File> {
+        self.file.persist(&self.target).map_err(|err| err.error)?;
+        Ok(self.dir)
+    }
 }
 
 pub fn default_install_patterns() -> Vec<String> {

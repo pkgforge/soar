@@ -5,7 +5,7 @@
 //! the two from falling out of step.
 
 /// The manifest format. A reader should refuse a version it does not know.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// The manifest, with `@schema_version@`, `@version@` and `@profiles@` filled
 /// in by [`manifest`].
@@ -32,89 +32,88 @@ command = "soar"
 version = ["--version"]
 min_version = "@version@"
 
-# The settings, as they are named in the configuration file. A frontend reads
-# and writes that file directly, so this says what is in it rather than
-# standing in front of it.
+# The settings, named by their path in soar.stav. A frontend reads one with
+# `ops.get_config` and changes one with `ops.set_config`, which edits the
+# file where the setting is declared, or `ops.unset_config`, which returns it
+# to its default. It never writes the file itself. A setting without a
+# `default` is unset until one is chosen, and `get_config` answers `null`
+# for it.
 [[config]]
-key = "parallel"
-label = "Parallel downloads"
-type = "toggle"
-default = true
-
-[[config]]
-key = "parallel_limit"
-label = "Parallel limit"
+key = "settings.parallel"
+label = "Parallel installs"
 type = "number"
 default = 4
 
 [[config]]
-key = "download_concurrency"
+key = "settings.connections"
 label = "Connections per download"
 type = "number"
 default = 8
 
 [[config]]
-key = "search_limit"
+key = "settings.search_limit"
 label = "Search result limit"
 type = "number"
 default = 20
 
+# Unset, each repository decides: one with a key is checked, and one
+# without a key is not. `true` requires a key for every repository.
 [[config]]
-key = "signature_verification"
+key = "settings.verify_signatures"
 label = "Signature verification"
 type = "toggle"
-default = true
 
+# Unset, each repository decides, and soarpkgs integrates its packages.
 [[config]]
-key = "desktop_integration"
+key = "settings.desktop_integration"
 label = "Desktop integration"
 type = "toggle"
-default = false
 
 [[config]]
-key = "bin_path"
+key = "settings.paths.bin"
 label = "Bin path"
 type = "path_list"
 section = "Paths"
 
 [[config]]
-key = "cache_path"
+key = "settings.paths.cache"
 label = "Cache path"
 type = "path_list"
 section = "Paths"
 
 [[config]]
-key = "db_path"
+key = "settings.paths.db"
 label = "DB path"
 type = "path_list"
 section = "Paths"
 
 [[config]]
-key = "desktop_path"
+key = "settings.paths.desktop"
 label = "Desktop path"
 type = "path_list"
 section = "Paths"
 
 [[config]]
-key = "repositories_path"
+key = "settings.paths.repositories"
 label = "Repos path"
 type = "path_list"
 section = "Paths"
 
 [[config]]
-key = "portable_dirs"
+key = "settings.paths.portable"
 label = "Portable dirs"
 type = "path_list"
 section = "Paths"
 
 [[config]]
-key = "sync_interval"
+key = "settings.sync_interval"
 label = "Sync interval"
 type = "text"
+default = "3h"
 section = "Advanced"
 
 [[config]]
-key = "default_profile"
+key = "settings.profile"
 label = "Default profile"
 type = "select"
 options = [@profiles@]
@@ -217,30 +216,48 @@ args = ["--json", "apply", "--yes", "--prune"]
 output = { format = "ndjson" }
 progress = { event = "type", stage = "stage", current = "current", total = "total", message = "pkg_name" }
 
-# Writing a first configuration file. Soar needs a whole one to start from,
-# so a frontend meaning to edit settings asks for this before writing any.
+# Writing a documented soar.stav. A frontend does not need it before changing
+# settings, since `set_config` writes the file when there is none.
 [ops.default_config]
-args = ["defconfig"]
+args = ["--json", "defconfig"]
 output = { format = "ndjson" }
 
-# Repository commands report nothing on success, so there is no shape to read.
+# `{key}` is a path from `[[config]]`, and `value` in the answer holds the
+# setting with its default applied.
+[ops.get_config]
+args = ["--json", "config", "get", "{key}"]
+output = { format = "json", select = "$.value" }
+
+# `{value}` is read as the type the setting has, so `4`, `true` and `~/bin`
+# each mean what they say.
+#
+# These commands, and the repository commands below, write nothing to stdout
+# on success, so there is no shape to read.
+[ops.set_config]
+args = ["--json", "config", "set", "{key}", "{value}"]
+output = { format = "ndjson" }
+
+[ops.unset_config]
+args = ["--json", "config", "unset", "{key}"]
+output = { format = "ndjson" }
+
 [ops.add_repo]
-args = ["repo", "add", "{name}", "{url}"]
+args = ["--json", "repo", "add", "{name}", "{url}"]
 output = { format = "ndjson" }
 
 [ops.remove_repo]
-args = ["repo", "remove", "{name}"]
+args = ["--json", "repo", "remove", "{name}"]
 output = { format = "ndjson" }
 
 [ops.set_repo_enabled]
-args = ["repo", "update", "{name}", "--enabled", "{enabled}"]
+args = ["--json", "repo", "update", "{name}", "--enabled", "{enabled}"]
 output = { format = "ndjson" }
 "#;
 
 /// Describes soar's commands as this build accepts them.
 ///
-/// `{selector}`, `{name}`, `{query}` and `{version}` are the only substitutions
-/// a caller makes; `selector` says how to build the first from a package's
+/// `{selector}`, `{name}`, `{query}`, `{version}`, `{key}` and `{value}` are
+/// the only substitutions a caller makes; `selector` says how to build the first from a package's
 /// fields. `profiles` are the ones this machine has, which is why the manifest
 /// is generated rather than shipped as a file.
 pub fn manifest(profiles: &[String]) -> String {

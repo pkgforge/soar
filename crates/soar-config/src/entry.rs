@@ -6,7 +6,8 @@
 //! still work beside it, but they are deprecated.
 
 use std::{
-    collections::HashSet,
+    borrow::Cow,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -15,9 +16,10 @@ use std::{
 
 use soar_utils::{path::xdg_config_home, stav::label};
 use stav::{
-    AttrPath, Diagnostics, Evaluated, Host, HostModule, HostValues, ImportRoot, Limits, Priority,
-    RootSpec, Source, SymbolType, TokenKind, Value,
+    AttrPath, Checked, Diagnostics, Evaluated, Host, HostModule, HostValues, ImportRoot, Limits,
+    LoadError, Loader, Priority, RelPath, RootSpec, Source, SymbolType, TokenKind, Value,
 };
+use stav_caps::DiskLoader;
 use tracing::{info, warn};
 
 use crate::{
@@ -85,7 +87,9 @@ pub const TEMPLATE: &str = r#"# Soar's settings and the packages it keeps instal
 #     spinners = true
 #   }
 #
-#   forge_tokens = { "git.example.com" = "GITEA_TOKEN" }
+#   forge_tokens {
+#     "git.example.com" = "GITEA_TOKEN"
+#   }
 # }
 
 # The `default` profile installs into soar's data directory. Other profiles
@@ -331,6 +335,23 @@ pub(crate) fn is_package_word(text: &str) -> bool {
         )
 }
 
+/// Locks the directory of the entry file `entry` against other soar
+/// processes that write the program or its lock file, until the returned
+/// file is dropped.
+///
+/// The directory is locked rather than the entry, since an edit replaces the
+/// entry with a new file, which a second process would lock separately.
+pub fn lock(entry: &Path) -> Result<fs::File> {
+    let dir = match entry.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(dir)?;
+    let held = fs::File::open(dir)?;
+    held.lock()?;
+    Ok(held)
+}
+
 /// Whether the program sets any of `fields` itself, rather than leaving them
 /// at their declared defaults.
 fn declares(evaluated: &Evaluated, fields: &[&str]) -> bool {
@@ -343,10 +364,17 @@ fn declares(evaluated: &Evaluated, fields: &[&str]) -> bool {
 
 /// Type checks and evaluates the program whose entry file is `entry`.
 pub(crate) fn evaluate(entry: &Path) -> Result<Evaluated> {
-    evaluate_program(entry).map_err(stav_error)
+    evaluate_with(entry, HashMap::new())
+        .map(|(_, evaluated)| evaluated)
+        .map_err(stav_error)
 }
 
-fn evaluate_program(entry: &Path) -> std::result::Result<Evaluated, Diagnostics> {
+/// Type checks and evaluates the program whose entry file is `entry`, reading
+/// the files in `edited` from there rather than from disk.
+pub(crate) fn evaluate_with(
+    entry: &Path,
+    edited: HashMap<PathBuf, String>,
+) -> std::result::Result<(Checked, Evaluated), Diagnostics> {
     let dir = entry.parent().unwrap_or(Path::new("."));
     let mut root = RootSpec::new(
         "Soar",
@@ -360,11 +388,43 @@ fn evaluate_program(entry: &Path) -> std::result::Result<Evaluated, Diagnostics>
         fields: None,
     };
     let values = HostValues::new().with(HOST_MODULE, "arch", arch);
-    stav::check(&host(), &root)?.eval_with(&Limits::default(), &values)
+    let checked = stav::check(&host(edited), &root)?;
+    let evaluated = checked.eval_with(&Limits::default(), &values)?;
+    Ok((checked, evaluated))
 }
 
-fn host() -> Host {
-    let mut host = Host::new(stav_caps::DiskLoader::default());
+/// Reads files from disk, except those it holds edited text for.
+struct EditedLoader {
+    disk: DiskLoader,
+    edited: HashMap<PathBuf, String>,
+}
+
+impl Loader for EditedLoader {
+    fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
+        self.disk.std_module(name)
+    }
+
+    fn read(&self, root: &ImportRoot, rel: &RelPath) -> std::result::Result<String, LoadError> {
+        match self.edited.get(&root.path().join(rel.as_str())) {
+            Some(text) => Ok(text.clone()),
+            None => self.disk.read(root, rel),
+        }
+    }
+
+    fn list(
+        &self,
+        root: &ImportRoot,
+        dir: Option<&RelPath>,
+    ) -> std::result::Result<Vec<String>, LoadError> {
+        self.disk.list(root, dir)
+    }
+}
+
+fn host(edited: HashMap<PathBuf, String>) -> Host {
+    let mut host = Host::new(EditedLoader {
+        disk: DiskLoader::default(),
+        edited,
+    });
     host.prelude.push(Source::new("soar/soar.stav", PRELUDE));
     host.implicit_parts.push(Source::new(
         "soar/host.stav",

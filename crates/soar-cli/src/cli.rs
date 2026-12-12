@@ -223,6 +223,28 @@ pub enum RepoAction {
 }
 
 #[derive(Subcommand)]
+pub enum ConfigAction {
+    /// Print the value of a setting, such as `settings.parallel`
+    Get {
+        /// The dotted path of the setting, such as `repository.soarpkgs.enabled`
+        key: String,
+    },
+    /// Change a setting in soar.stav where it is declared, or add it
+    Set {
+        /// The dotted path of the setting, such as `settings.paths.bin`
+        key: String,
+        /// The new value, such as `4`, `true`, `minimal` or `~/bin`
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Remove a setting from soar.stav, so that it has its default again
+    Unset {
+        /// The dotted path of the setting, such as `settings.parallel`
+        key: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum SelfAction {
     /// Update soar
     Update {
@@ -236,8 +258,12 @@ pub enum SelfAction {
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Print the configuration file to stdout
+    /// Print the configuration file, or read and change one setting
+    #[command(args_conflicts_with_subcommands = true)]
     Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+
         /// Open the configuration file in editor
         /// Optional value can be passed to set as editor (default is $EDITOR)
         #[arg(required = false, short, long, conflicts_with = "migrate")]

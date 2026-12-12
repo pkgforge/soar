@@ -8,7 +8,7 @@ description: Add, update, remove, and list Soar repositories from the command li
 Soar manages repositories directly from the command line through `soar repo` (or `soar repository`). You can add, update, remove, and list repositories without manually editing your configuration.
 
 ::: info
-`soar repo add`, `update` and `remove` currently change only a `config.toml`. With `soar.stav`, edit its `repository` blocks instead, as [Configuration](./configuration.md#repositories) describes. A later release makes these commands edit `soar.stav` too. `soar repo list` works with both.
+With `soar.stav`, `soar repo add`, `update` and `remove` edit its `repository` blocks in place, as [Configuration](./configuration.md#changing-one-setting) describes. They change only the block of that repository, in whichever file declares it, and leave the rest of your files as they are. A deprecated `config.toml` is rewritten whole instead.
 :::
 
 ## List Repositories
@@ -98,7 +98,7 @@ soar repo update myrepo --url https://new.example.com/metadata.sdb.zstd --sync-i
 soar repo remove <name>
 ```
 
-This removes the repository from the configuration and cleans up its local data directory.
+This removes the repository from the configuration and cleans up its local data directory. A repository built into soar, such as `soarpkgs`, cannot be removed from `soar.stav`, so `soar repo remove` turns it off with `enabled = false` instead.
 
 ### Example
 
