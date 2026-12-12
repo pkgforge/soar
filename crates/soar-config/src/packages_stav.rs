@@ -13,6 +13,7 @@ use std::{
 use serde::Deserialize;
 use soar_utils::{
     error::UtilsError,
+    hash::hash_string,
     lock::FileLock,
     stav::{label, string},
 };
@@ -131,7 +132,11 @@ pub fn record(entry: &Path, name: &str, url: Option<&str>, version: Option<&str>
 
     let path = lock_path(entry);
     let canonical = entry.canonicalize()?.with_extension("lock.stav");
-    let _held = FileLock::acquire(&canonical.to_string_lossy()).map_err(UtilsError::from)?;
+    let key = format!(
+        "stav-lock-{}",
+        &hash_string(&canonical.to_string_lossy())[..16]
+    );
+    let _held = FileLock::acquire(&key).map_err(UtilsError::from)?;
     let mut lock = read_lock(&path)?;
     let current = lock
         .get(name)
