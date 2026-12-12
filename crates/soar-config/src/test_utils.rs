@@ -29,3 +29,45 @@ where
         }
     }
 }
+
+/// Runs `f` with soar's files in a temporary configuration directory, which
+/// it is given, and `CONFIG_PATH` naming `soar.stav` in it.
+#[cfg(test)]
+pub fn in_config_dir(f: impl FnOnce(&std::path::Path)) {
+    use crate::{config::CONFIG_PATH, entry::FILE_NAME};
+
+    let home = tempfile::TempDir::new().unwrap();
+    let dir = home.path().join("soar");
+    std::fs::create_dir_all(&dir).unwrap();
+    with_env(
+        vec![("XDG_CONFIG_HOME", home.path().to_str().unwrap())],
+        || {
+            let previous =
+                std::mem::replace(&mut *CONFIG_PATH.write().unwrap(), dir.join(FILE_NAME));
+            f(&dir);
+            *CONFIG_PATH.write().unwrap() = previous;
+        },
+    );
+}
+
+/// Sets an environment variable until it is dropped. Only for use inside
+/// [`with_env`] or [`in_config_dir`], which hold the environment lock.
+#[cfg(test)]
+pub struct EnvVar(&'static str);
+
+#[cfg(test)]
+impl EnvVar {
+    pub fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        // SAFETY: test-only, and the caller holds `ENV_LOCK`.
+        unsafe { std::env::set_var(key, value) };
+        Self(key)
+    }
+}
+
+#[cfg(test)]
+impl Drop for EnvVar {
+    fn drop(&mut self) {
+        // SAFETY: as in `EnvVar::set`.
+        unsafe { std::env::remove_var(self.0) };
+    }
+}
