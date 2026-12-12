@@ -556,6 +556,13 @@ fn files_are_written_together_or_not_at_all() {
     .unwrap();
     let sub = program.dir.path().join("sub");
     fs::set_permissions(&sub, std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
+    // A process that ignores permissions, such as root, can still write there.
+    let probe = sub.join("probe");
+    if fs::write(&probe, "").is_ok() {
+        fs::remove_file(&probe).unwrap();
+        fs::set_permissions(&sub, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        return;
+    }
 
     let result = program.unset("repository.extra");
     fs::set_permissions(&sub, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -744,4 +751,102 @@ fn an_unset_does_not_remove_the_profile_it_goes_through() {
 
     assert!(err.to_string().contains("unset `profile.work`"), "{err}");
     assert!(program.read("soar.stav").contains("/srv/work"));
+}
+
+#[test]
+fn the_last_set_of_a_path_in_a_batch_decides() {
+    let program = Program::new("settings {\n  parallel = 2\n}\n");
+    let path = parse_path("settings.parallel").unwrap();
+
+    apply(
+        &program.entry(),
+        &[
+            Change::Set(path.clone(), "3".into()),
+            Change::Set(path, "5".into()),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(program.config().parallel_limit, Some(5));
+}
+
+#[test]
+fn a_default_value_is_unset_where_it_is_written() {
+    let program = Program::new("settings {\n  parallel = default(2)\n  search_limit = 9\n}\n");
+
+    program.unset("settings.parallel").unwrap();
+
+    assert!(!program.read("soar.stav").contains("parallel"));
+    assert_eq!(program.config().parallel_limit, Some(4));
+}
+
+#[test]
+fn a_bound_name_in_a_default_is_not_replaced() {
+    let program = Program::new("let n = 2\n\nsettings {\n  parallel = default(n)\n}\n");
+
+    assert!(program.set("settings.parallel", "5").is_err());
+    assert!(program.read("soar.stav").contains("default(n)"));
+}
+
+#[test]
+fn an_unset_refuses_a_declaration_under_another_condition() {
+    let other = if std::env::consts::ARCH == "aarch64" {
+        "x86_64"
+    } else {
+        "aarch64"
+    };
+    let text = format!(
+        "import \"soar/host\" as host\n\nsettings {{\n  if host.arch == {other} {{\n    parallel = \
+         2\n  }}\n}}\n"
+    );
+    let program = Program::new(&text);
+
+    let err = program.unset("settings.parallel").unwrap_err();
+
+    assert!(err.to_string().contains("under a condition"), "{err}");
+}
+
+#[test]
+fn a_field_of_an_entry_declared_outside_a_condition_is_not_set_inside_one() {
+    let program = Program::new(
+        "import \"soar/host\" as host\n\nrepository.extra.url = \"https://e.com/m\"\n\nif host.arch \
+         == host.arch {\n  repository extra {\n    enabled = true\n  }\n}\n",
+    );
+
+    program
+        .set("repository.extra.sync_interval", "\"never\"")
+        .unwrap();
+
+    let written = program.read("soar.stav");
+    assert!(
+        written.contains("  repository extra {\n    enabled = true\n  }\n"),
+        "{written}"
+    );
+    assert!(
+        written.ends_with("\nrepository extra {\n  sync_interval = \"never\"\n}\n"),
+        "{written}"
+    );
+}
+
+#[test]
+fn a_symlink_that_moves_during_the_edit_stops_it() {
+    let program = Program::new("include \"./link.stav\"\n")
+        .with("a.stav", "settings {\n  parallel = 2\n}\n")
+        .with("b.stav", "settings {\n  parallel = 2\n}\n");
+    let link = program.dir.path().join("link.stav");
+    std::os::unix::fs::symlink(program.dir.path().join("a.stav"), &link).unwrap();
+    let edit = Edit::begin(&program.entry()).unwrap();
+
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(program.dir.path().join("b.stav"), &link).unwrap();
+    let err = edit
+        .apply(&[Change::Set(
+            parse_path("settings.parallel").unwrap(),
+            "3".into(),
+        )])
+        .unwrap_err();
+
+    assert!(err.to_string().contains("another file"), "{err}");
+    assert!(program.read("a.stav").contains("parallel = 2"));
+    assert!(program.read("b.stav").contains("parallel = 2"));
 }

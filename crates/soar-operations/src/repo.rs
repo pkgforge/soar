@@ -6,7 +6,10 @@ use soar_config::{
     error::ConfigError,
     repository::{Repository, get_platform_repositories},
 };
-use soar_core::{SoarResult, error::ErrorContext};
+use soar_core::{
+    SoarResult,
+    error::{ErrorContext, SoarError},
+};
 
 use crate::SoarContext;
 
@@ -151,12 +154,15 @@ impl SoarContext {
     /// Remove a repository from the configuration and clean up its data.
     ///
     /// In stav, a repository built into soar cannot be removed, so it is
-    /// turned off instead.
+    /// turned off instead. The configuration is saved before the data is
+    /// deleted. A deletion that fails names what is left, since a later run
+    /// cannot tell it from a directory that is not soar's.
     pub fn remove_repository(&self, name: &str) -> SoarResult<()> {
         if let Some(entry) = edit::settings_entry()? {
             let edit = Edit::begin(&entry)?;
             let before = edit.config()?;
             find_repository(&edit, name)?;
+            let data = repository_data(&before, name)?;
             let path = vec!["repository".to_owned(), name.to_owned()];
             let mut changes = vec![Change::Unset(path.clone())];
             if get_platform_repositories()
@@ -168,23 +174,21 @@ impl SoarContext {
                     "false".to_owned(),
                 ));
             }
-            let data = repository_data(&before, name)?;
             commit(&edit, &changes)?;
-            return remove_repository_data(data);
+            return remove_repository_data(name, data);
         }
-        let data = repository_data(&soar_config::config::get_config(), name)?;
+        let mut data = Data::None;
         modify_config(|config| {
             let idx = config
                 .repositories
                 .iter()
                 .position(|r| r.name == name)
-                .ok_or_else(|| {
-                    soar_config::error::ConfigError::RepositoryNotFound(name.to_string())
-                })?;
+                .ok_or_else(|| ConfigError::RepositoryNotFound(name.to_string()))?;
+            data = repository_data(config, name)?;
             config.repositories.remove(idx);
             Ok(())
         })?;
-        remove_repository_data(data)
+        remove_repository_data(name, data)
     }
 }
 
@@ -230,17 +234,24 @@ fn repository_data(config: &Config, name: &str) -> SoarResult<Data> {
     Ok(Data::Dir(repo_path))
 }
 
-/// Deletes what [`repository_data`] found.
-fn remove_repository_data(data: Data) -> SoarResult<()> {
-    match data {
-        Data::None => Ok(()),
+/// Deletes what [`repository_data`] found for the repository `name`, which
+/// the configuration no longer declares.
+fn remove_repository_data(name: &str, data: Data) -> SoarResult<()> {
+    let (path, removed) = match data {
+        Data::None => return Ok(()),
         Data::Link(path) => {
-            fs::remove_file(&path)
-                .with_context(|| format!("removing repository symlink at {}", path.display()))
+            let removed = fs::remove_file(&path);
+            (path, removed)
         }
         Data::Dir(path) => {
-            fs::remove_dir_all(&path)
-                .with_context(|| format!("removing repository data at {}", path.display()))
+            let removed = fs::remove_dir_all(&path);
+            (path, removed)
         }
-    }
+    };
+    removed.map_err(|err| {
+        SoarError::Custom(format!(
+            "{name} is removed from the configuration, but its data at {} is left: {err}",
+            path.display()
+        ))
+    })
 }

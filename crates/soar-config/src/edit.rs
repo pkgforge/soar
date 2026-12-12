@@ -17,6 +17,7 @@ use soar_utils::stav::{label, string};
 use stav::{
     AttrPath, Contribution, Evaluated, NodeKind, Priority, SyntaxNode, TokenKind, Value, ast,
 };
+use tracing::warn;
 
 use crate::{
     config::{Config, is_system_mode},
@@ -24,7 +25,7 @@ use crate::{
     entry::{self, SettingsFile, stav_error},
     error::{ConfigError, Result},
     packages_stav,
-    utils::{stage, write_atomic},
+    utils::{stage, target_of, write_atomic},
 };
 
 /// The fields whose entries are written as labelled blocks, such as
@@ -235,6 +236,9 @@ struct Files {
     entry: PathBuf,
     /// `None` for an entry file that does not exist yet.
     original: HashMap<PathBuf, Option<String>>,
+    /// The file each path named when the edit began, which a symlink can
+    /// change.
+    targets: HashMap<PathBuf, PathBuf>,
     edited: HashMap<PathBuf, String>,
 }
 
@@ -260,9 +264,14 @@ impl Files {
         if !exists {
             original.insert(entry.to_path_buf(), None);
         }
+        let targets = original
+            .keys()
+            .filter_map(|path| Some((path.clone(), target_of(path).ok()?)))
+            .collect();
         let files = Self {
             entry: entry.to_path_buf(),
             original,
+            targets,
             edited: HashMap::new(),
         };
         Ok((files, evaluated))
@@ -335,7 +344,11 @@ impl Files {
     ///
     /// Every file is staged first. Just before the first is published,
     /// every file of the program is read again, edited or not, and nothing
-    /// is written if one of them changed since the edit began.
+    /// is written if one of them changed since the edit began, or if a
+    /// symlink to an edited file now points elsewhere. A new file is only
+    /// created, never replaced. Other soar commands take the same lock, but
+    /// a program such as a text editor does not, so a save between this
+    /// check and the rename can still be lost.
     fn write(self) -> Result<()> {
         let mut staged = Vec::new();
         for (path, text) in &self.edited {
@@ -343,6 +356,15 @@ impl Files {
                 path,
                 stage(path, text).map_err(|err| at("writing", path, err))?,
             ));
+        }
+        for (path, file) in &staged {
+            let now = target_of(path).map_err(|err| at("reading", path, err))?;
+            if now != file.target() || self.targets.get(*path).is_some_and(|was| was != &now) {
+                return Err(ConfigError::Custom(format!(
+                    "{} now points to another file; nothing was written",
+                    path.display()
+                )));
+            }
         }
         for (path, original) in &self.original {
             let now = match fs::read_to_string(path) {
@@ -359,7 +381,7 @@ impl Files {
         }
         let mut published: Vec<(&PathBuf, fs::File)> = Vec::new();
         for (path, file) in staged {
-            match file.publish() {
+            match file.publish(self.original[path].is_some()) {
                 Ok(dir) => published.push((path, dir)),
                 Err(err) => {
                     let mut left = Vec::new();
@@ -383,9 +405,16 @@ impl Files {
                 }
             }
         }
+        // The edit is in place once renamed. A failed sync only leaves it
+        // less certain to survive a crash, which is no reason to report
+        // that nothing changed.
         for (path, dir) in published {
-            dir.sync_all()
-                .map_err(|err| at("syncing the directory of", path, err))?;
+            if let Err(err) = dir.sync_all() {
+                warn!(
+                    "syncing the directory of {}: {err}; the edit is written but may not survive a crash",
+                    path.display()
+                );
+            }
         }
         Ok(())
     }
@@ -474,6 +503,15 @@ impl Program {
     fn check(&self, change: &Change, later: &[Change]) -> Result<()> {
         match change {
             Change::Set(path, value) => {
+                let superseded = later.iter().any(|c| {
+                    match c {
+                        Change::Set(set, _) => set == path,
+                        Change::Unset(unset) => path.starts_with(unset),
+                    }
+                });
+                if superseded {
+                    return Ok(());
+                }
                 let written = self.written(path);
                 if written.iter().filter(|c| c.won).any(|c| {
                     self.text_at(&self.site(c))
@@ -589,8 +627,9 @@ fn set(files: &mut Files, program: &Program, path: &[String], value: &str) -> Re
             }
         };
         let root = parsed.tree.root();
+        let bound = bound_names(root);
         if winner.priority == Priority::Default
-            && let Some(attr) = default_statement_at(root, &site)
+            && let Some(attr) = default_statement_at(root, &site, &bound)
         {
             if declared_path(attr).as_deref() == Some(path) {
                 return files.splice(&site.path, site.start..site.end, value);
@@ -599,7 +638,6 @@ fn set(files: &mut Files, program: &Program, path: &[String], value: &str) -> Re
         }
         let (statement, value_node) = statement_at(root, &site).ok_or_else(refused)?;
         let declares_it = declared_path(statement).as_deref() == Some(path);
-        let bound = bound_names(parsed.tree.root());
         match value_node {
             Some(node) if declares_it && is_literal(node, &bound) => {
                 return files.splice(&site.path, site.start..site.end, value);
@@ -610,7 +648,7 @@ fn set(files: &mut Files, program: &Program, path: &[String], value: &str) -> Re
 
     // A declaration added beside one under a condition would conflict with
     // it wherever the condition holds.
-    if let Some(at) = inactive(files, program, path)? {
+    if let Some(at) = inactive(files, program, |declared| path.starts_with(declared))? {
         return Err(ConfigError::Custom(format!(
             "`{}` is declared at {at}, under a condition that does not hold here; edit it there",
             dotted(path)
@@ -623,22 +661,34 @@ fn set(files: &mut Files, program: &Program, path: &[String], value: &str) -> Re
         // holds. It takes a new value only for an entry, such as a
         // repository, that is declared nowhere else.
         let mut blocks = Vec::new();
-        for contribution in program.written(prefix) {
-            let site = program.site(&contribution);
-            let text = files.text(&site.path)?;
-            let parsed = stav::parse(&text);
-            let Some((block, None)) = statement_at(parsed.tree.root(), &site) else {
-                continue;
-            };
-            if declared_path(block).as_deref() == Some(prefix) {
-                blocks.push((under_condition(block), site));
+        let mut unconditional = false;
+        let mut paths = program.below(prefix).unwrap_or_default();
+        if !paths.iter().any(|p| p == prefix) {
+            paths.push(prefix.to_vec());
+        }
+        for below in paths {
+            for contribution in program.written(&below) {
+                let site = program.site(&contribution);
+                let text = files.text(&site.path)?;
+                let parsed = stav::parse(&text);
+                let Some((statement, value)) = statement_at(parsed.tree.root(), &site) else {
+                    continue;
+                };
+                let conditional = under_condition(statement);
+                unconditional |= !conditional;
+                if below == prefix
+                    && value.is_none()
+                    && declared_path(statement).as_deref() == Some(prefix)
+                {
+                    blocks.push((conditional, site));
+                }
             }
         }
-        let entry = program.is_entry(prefix);
+        let only_conditional = program.is_entry(prefix) && !unconditional;
         blocks.sort_by_key(|(conditional, _)| *conditional);
         if let Some((_, site)) = blocks
             .into_iter()
-            .find(|(conditional, _)| !conditional || entry)
+            .find(|(conditional, _)| !conditional || only_conditional)
         {
             let text = files.text(&site.path)?;
             let indent = indent_of(&text, site.start);
@@ -694,6 +744,12 @@ fn unset(files: &mut Files, program: &Program, path: &[String]) -> Result<()> {
     if let Some((_, err)) = refused.into_iter().find(|(site, _)| !covered(site)) {
         return Err(err);
     }
+    if let Some(at) = inactive(files, program, |declared| declared.starts_with(path))? {
+        return Err(ConfigError::Custom(format!(
+            "`{}` is also declared at {at}, under a condition that does not hold here; edit it there",
+            dotted(path)
+        )));
+    }
     for (file, mut ranges) in removals {
         ranges.sort_by_key(|range| (range.start, std::cmp::Reverse(range.end)));
         let mut outermost: Vec<std::ops::Range<usize>> = Vec::new();
@@ -720,7 +776,12 @@ fn removal(
 ) -> Result<std::ops::Range<usize>> {
     let parsed = stav::parse(text);
     let root = parsed.tree.root();
-    let Some((statement, value)) = statement_at(root, site) else {
+    let bound = bound_names(root);
+    let found = match default_statement_at(root, site, &bound) {
+        Some(attr) => Some((attr, None)),
+        None => statement_at(root, site),
+    };
+    let Some((statement, value)) = found else {
         return Err(uneditable(program, site, path));
     };
     let Some(declared) = declared_path(statement) else {
@@ -733,17 +794,21 @@ fn removal(
             program.line(site)
         )));
     }
-    if value.is_some_and(|value| !is_literal(value, &bound_names(root))) {
+    if value.is_some_and(|value| !is_literal(value, &bound)) {
         return Err(uneditable(program, site, path));
     }
     let span = emptied(statement, path).span();
     Ok(whole_lines(text, span.start, span.end))
 }
 
-/// The first statement in the files of the program that declares `path`, or
-/// a value that holds it, without contributing: one under a condition that
-/// does not hold on this machine.
-fn inactive(files: &Files, program: &Program, path: &[String]) -> Result<Option<String>> {
+/// The first statement in the files of the program that declares a path that
+/// `selects` accepts without contributing: one under a condition that does
+/// not hold on this machine.
+fn inactive(
+    files: &Files,
+    program: &Program,
+    selects: impl Fn(&[String]) -> bool,
+) -> Result<Option<String>> {
     let mut paths: Vec<&PathBuf> = files.original.keys().collect();
     paths.sort();
     for file in paths {
@@ -754,7 +819,7 @@ fn inactive(files: &Files, program: &Program, path: &[String]) -> Result<Option<
             let declared = (node.kind() == NodeKind::Attr)
                 .then(|| declared_path(node))
                 .flatten()
-                .filter(|declared| path.starts_with(declared));
+                .filter(|declared| selects(declared));
             let span = node.span();
             let contributes = |declared: &[String]| {
                 program.written(declared).iter().any(|c| {
@@ -877,10 +942,14 @@ fn under_condition(node: SyntaxNode<'_>) -> bool {
 }
 
 /// The attribute whose value is `default(...)` of the literal at `site`.
-fn default_statement_at<'a>(root: SyntaxNode<'a>, site: &Site) -> Option<SyntaxNode<'a>> {
+fn default_statement_at<'a>(
+    root: SyntaxNode<'a>,
+    site: &Site,
+    bound: &HashSet<String>,
+) -> Option<SyntaxNode<'a>> {
     let literal = nodes_at(root, site.start, site.end)
         .into_iter()
-        .find(|node| is_literal(*node, &HashSet::new()))?;
+        .find(|node| is_literal(*node, bound))?;
     let mut node = literal.parent();
     while let Some(ancestor) = node {
         if ancestor.kind() == NodeKind::Call {

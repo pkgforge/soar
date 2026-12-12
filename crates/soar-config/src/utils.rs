@@ -12,7 +12,7 @@ use std::{
 /// A symlinked file is written at its target, keeping the link, and an
 /// existing file keeps its permissions. A symlink to nothing is an error.
 pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
-    stage(path, contents)?.publish()?.sync_all()
+    stage(path, contents)?.publish(true)?.sync_all()
 }
 
 /// A new text for a file, written and synced beside it, that replaces the
@@ -23,13 +23,19 @@ pub struct Staged {
     dir: fs::File,
 }
 
+/// The file that writing `path` replaces: the target of a symlink, else
+/// `path` itself.
+pub fn target_of(path: &Path) -> std::io::Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
 /// Writes `contents` beside `path`, to replace it with
 /// [`Staged::publish`], as [`write_atomic`] does in one step.
 pub fn stage(path: &Path, contents: &str) -> std::io::Result<Staged> {
-    let target = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
-        _ => path.to_path_buf(),
-    };
+    let target = target_of(path)?;
     let dir_path = target
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -55,10 +61,22 @@ pub fn stage(path: &Path, contents: &str) -> std::io::Result<Staged> {
 }
 
 impl Staged {
+    /// The file that publishing replaces.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
     /// Replaces the file with the new text, and returns its directory, to be
-    /// synced for the rename to be durable.
-    pub fn publish(self) -> std::io::Result<fs::File> {
-        self.file.persist(&self.target).map_err(|err| err.error)?;
+    /// synced for the rename to be durable. Unless `replace`, it creates the
+    /// file and fails when one is there.
+    pub fn publish(self, replace: bool) -> std::io::Result<fs::File> {
+        if replace {
+            self.file.persist(&self.target).map_err(|err| err.error)?;
+        } else {
+            self.file
+                .persist_noclobber(&self.target)
+                .map_err(|err| err.error)?;
+        }
         Ok(self.dir)
     }
 }
