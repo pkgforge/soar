@@ -31,7 +31,7 @@ Each topic below has a dedicated page with full details, flags, and examples.
 
 ## Declarative Management
 
-- [Declarative Packages](./declarative.md) defines packages in `~/.config/soar/packages.toml` and applies them with `soar apply`.
+- [Declarative Packages](./declarative.md) declares packages in `~/.config/soar/soar.stav` and applies them with `soar apply`.
 
 ## System Maintenance
 

@@ -1,11 +1,11 @@
 ---
 title: Declarative Package Management
-description: Define packages in packages.toml and apply them in one command to keep consistent environments across machines.
+description: Declare packages in soar.stav and apply them in one command to keep consistent environments across machines.
 ---
 
 # Declarative Package Management
 
-Soar supports declarative package management through `packages.toml`. Define your desired packages and apply them in one command to maintain consistent environments across machines.
+Soar supports declarative package management through `soar.stav`. Define your desired packages and apply them in one command to maintain consistent environments across machines. The same file holds soar's settings, which [Configuration](./configuration.md) describes.
 
 This page covers the file structure, every package field, advanced features such as hooks, builds, sandboxing, and portable mode, and the commands used to apply your configuration.
 
@@ -18,8 +18,12 @@ soar defpackages
 ```
 
 See [Writing Packages in Stav](#writing-packages-in-stav) for its syntax. The
-`packages.toml` format that the rest of this page describes still works, but
-it will be removed in a future release.
+`packages.toml` format that the rest of this page describes still works, but it
+is deprecated. Soar warns each time it reads one, and a future release stops
+reading it. Run `soar config --migrate` to move it into `soar.stav`. Soar
+checks that the new file declares the same packages before it moves anything,
+and keeps the old file as `packages.toml.bak`. See
+[Moving From config.toml](./configuration.md#moving-from-config-toml).
 
 ## File Structure
 
@@ -230,9 +234,9 @@ version = "*"
 system = true
 ```
 
-`soar apply` installs the unmarked packages first, then hands the marked ones to a second pass that asks for root. A file with nothing marked asks for no password. Packages declared in `/etc/soar/packages.toml` are system-wide by definition and need no marker.
+`soar apply` installs the unmarked packages first, then hands the marked ones to a second pass that asks for root. A file with nothing marked asks for no password. Packages declared in `/etc/soar/soar.stav` are system-wide by definition and need no marker. The second pass reads only the packages of your file. Its settings come from `/etc/soar/soar.stav`, so your own paths never apply to the system tree.
 
-`--prune` reaches that pass too, but it keeps whatever `/etc/soar/packages.toml` declares, so pruning against your own file cannot remove an administrator's packages.
+`--prune` reaches that pass too, but it keeps whatever `/etc/soar/soar.stav` declares, so pruning against your own file cannot remove an administrator's packages.
 
 ### Architecture Mapping
 
@@ -259,17 +263,16 @@ used as-is. The `{os}` placeholder resolves to the operating system (e.g.
 
 ## Writing Packages in Stav
 
-Packages can also be declared in [stav](https://docs.rs/stav), a typed
-configuration language, as `~/.config/soar/soar.stav`. Generate a starter
-file with:
+Packages are declared in [stav](https://docs.rs/stav), a typed configuration
+language, in `~/.config/soar/soar.stav`. Generate a starter file with:
 
 ```sh
 soar defpackages
 ```
 
-Soar reads `soar.stav` when it sits in the same directory as `packages.toml`.
-If both files exist, soar stops and asks you to keep one. `--packages` and
-`SOAR_PACKAGES_CONFIG` accept a `.stav` path too.
+A `packages.toml` beside `soar.stav` is still read while `soar.stav` declares
+no packages. If both declare packages, soar stops and asks you to keep one.
+`--packages` and `SOAR_PACKAGES_CONFIG` name another file, in stav or in TOML.
 
 ### Listing Packages
 
@@ -305,6 +308,8 @@ package gh {
 
 `self.arch` is the architecture soar runs on (`x86_64`, `aarch64` or
 `riscv64`), and `goarch` gives the name Go tools use for it (`amd64`, `arm64`).
+`soar config --migrate` writes an `arch_map` as a `match` on `self.arch` in each
+field that used `{arch}`.
 A package may be listed in `packages` and have a block too. If both name a
 version, they must agree.
 
@@ -755,7 +760,7 @@ fs_write = ["/tmp/build"]
 
 ### Basic Apply
 
-To install all packages defined in your `packages.toml`:
+To install all packages declared in your `soar.stav`:
 
 ```sh
 soar apply
@@ -765,23 +770,23 @@ soar apply
 
 | Option | Flag | Description |
 |--------|------|-------------|
-| Prune | `--prune` | Remove packages not listed in packages.toml |
+| Prune | `--prune` | Remove packages that are not declared |
 | Dry run | `--dry-run` | Show what would be done without making changes |
 | Yes | `--yes` | Auto-confirm all prompts |
-| Config | `--packages <path>` | Use custom packages.toml path |
+| Config | `--packages <path>` | Read the packages from another file |
 | No verify | `--no-verify` | Skip checksum verification (security risk) |
 | Only system | `--only-system` | With `--system`, apply only the packages marked `system = true`. `soar apply` passes this to the privileged pass itself |
 
 ### Pruning Unlisted Packages
 
-To also remove packages that are not listed in your `packages.toml`:
+To also remove packages that are not declared in your `soar.stav`:
 
 ```sh
 soar apply --prune
 ```
 
 ::: warning
-The `--prune` flag will remove any installed packages not defined in your `packages.toml`. Make sure your configuration includes all packages you want to keep.
+The `--prune` flag will remove any installed packages not declared in your `soar.stav`. Make sure your configuration includes all packages you want to keep.
 :::
 
 ### Dry Run
@@ -794,10 +799,10 @@ soar apply --dry-run
 
 ### Custom Config File
 
-Use a packages.toml from a custom location:
+Read the packages from another file:
 
 ```sh
-soar apply --packages /path/to/custom-packages.toml
+soar apply --packages /path/to/other.stav
 ```
 
 ## Defpackages Command
@@ -808,20 +813,24 @@ Generate a starter `soar.stav`:
 soar defpackages
 ```
 
-This creates `~/.config/soar/soar.stav`. It refuses to run when a `soar.stav`
-or `packages.toml` already exists there.
+This creates `~/.config/soar/soar.stav`, the same file `soar defconfig`
+writes. It refuses to run when `soar.stav` already exists, or when a
+`config.toml` or `packages.toml` sits beside it. Run `soar config --migrate`
+to move those files instead.
 
 ## Environment Override
 
-You can override the default packages.toml path using the `SOAR_PACKAGES_CONFIG` environment variable:
+Soar reads packages from `soar.stav`, or from the stav file that `SOAR_CONFIG`
+or `-c` names, unless the `SOAR_PACKAGES_CONFIG` environment variable names
+another file:
 
 ```sh
-export SOAR_PACKAGES_CONFIG=/path/to/my-packages.toml
+export SOAR_PACKAGES_CONFIG=/path/to/packages.stav
 soar apply
 ```
 
 In system mode the variable is `SOAR_SYSTEM_PACKAGES_CONFIG`, defaulting to
-`/etc/soar/packages.toml`. `SOAR_PACKAGES_CONFIG` is ignored there, so a user's
+`/etc/soar/soar.stav`. `SOAR_PACKAGES_CONFIG` is ignored there, so a user's
 file never becomes the machine's file by accident.
 
 ## Best Practices

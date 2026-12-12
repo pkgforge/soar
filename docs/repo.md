@@ -1,11 +1,15 @@
 ---
 title: Repository Management
-description: Add, update, remove, and list Soar repositories from the command line without editing config.toml by hand.
+description: Add, update, remove, and list Soar repositories from the command line, or declare them in soar.stav.
 ---
 
 # Repository Management
 
-Soar manages repositories directly from the command line through `soar repo` (or `soar repository`). You can add, update, remove, and list repositories without manually editing `config.toml`.
+Soar manages repositories directly from the command line through `soar repo` (or `soar repository`). You can add, update, remove, and list repositories without manually editing your configuration.
+
+::: info
+`soar repo add`, `update` and `remove` currently change only a `config.toml`. With `soar.stav`, edit its `repository` blocks instead, as [Configuration](./configuration.md#repositories) describes. A later release makes these commands edit `soar.stav` too. `soar repo list` works with both.
+:::
 
 ## List Repositories
 
@@ -108,5 +112,5 @@ Removing a repository deletes its cached metadata. Packages already installed fr
 
 ## Related Topics
 
-- [Configuration](./configuration.md) for manual repository configuration in `config.toml`
+- [Configuration](./configuration.md#repositories) for `repository` blocks in `soar.stav`
 - [Maintenance](./maintenance.md) for repository sync and maintenance
