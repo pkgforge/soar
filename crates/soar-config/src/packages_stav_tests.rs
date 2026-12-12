@@ -325,3 +325,24 @@ fn each_architecture_keeps_its_own_record() {
     );
     assert_eq!(recorded["tool"][ARCH].version, "1.0");
 }
+
+#[test]
+fn concurrent_records_keep_each_other() {
+    let dir = TempDir::new().unwrap();
+    let names: Vec<String> = (0..8).map(|i| format!("tool{i}")).collect();
+    let declarations: String = names
+        .iter()
+        .map(|n| format!("package {n} {{ url = \"https://example.com/{n}\" }}\n"))
+        .collect();
+    let entry = write(&dir, "packages.stav", &declarations);
+
+    std::thread::scope(|scope| {
+        for name in &names {
+            let entry = &entry;
+            scope.spawn(move || record(entry, name, None, Some("1.0")).unwrap());
+        }
+    });
+
+    let recorded = read_lock(&lock_path(&entry)).unwrap();
+    assert_eq!(recorded.len(), names.len());
+}
