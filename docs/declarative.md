@@ -329,8 +329,8 @@ declared package in `soar.lock.stav`, beside the entry file. Commit the lock
 file with your configuration, so that other machines install the same
 versions.
 
-For each package, the lock records the version, the repository or the download
-URL, and the BLAKE3 checksum of the download. `soar apply` installs exactly
+For each package, the lock records the version, the download URL, the BLAKE3
+checksum of the download, and the repository of a repository package. `soar apply` installs exactly
 that. It does not look for newer versions, and it does not run a
 `version_command` again. If the download does not match the recorded
 checksum, soar does not install it. `soar update` installs newer versions and
@@ -342,9 +342,13 @@ package, such as its `url`, `github`, `asset_pattern` or `repo`, soar ignores
 the old record and resolves the package again on the next apply. When you
 remove a declaration, the next apply removes its record.
 
-If a repository no longer has a locked version, or has a different build of
-it, `soar apply` reports the package and does not install it. To take the
-newest version, remove the entry of the package from the lock file.
+Repositories sometimes drop old versions. An installed package at its locked
+version stays as it is. On a machine without it, soar downloads the locked URL
+and checks it against the locked checksum. If that download is not available,
+or the repository has a different build of the locked version, `soar apply`
+reports the package and does not install it. Run `soar update <name>` to
+install the newest version from the same repository and record it in the
+lock.
 
 Each architecture has its own record, so machines of different architectures
 can share one lock file. A `packages.toml` has no lock file. Soar writes

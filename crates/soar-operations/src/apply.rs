@@ -4,7 +4,7 @@ use soar_config::packages::{Locked, PackagesConfig, ResolvedPackage};
 use soar_core::{
     SoarResult,
     database::{
-        connection::DieselDatabase,
+        connection::{DieselDatabase, MetadataManager},
         models::{InstalledPackage, Package},
     },
     package::{
@@ -15,9 +15,12 @@ use soar_core::{
     },
     utils::substitute_placeholders,
 };
-use soar_db::repository::{
-    core::{CoreRepository, SortDirection},
-    metadata::MetadataRepository,
+use soar_db::{
+    models::metadata::Package as MetadataPackage,
+    repository::{
+        core::{CoreRepository, SortDirection},
+        metadata::MetadataRepository,
+    },
 };
 use soar_events::{RemoveStage, SoarEvent};
 use tracing::{debug, warn};
@@ -86,56 +89,45 @@ pub async fn compute_diff(
             .as_deref()
             .or(locked.and_then(|l| l.repo.as_deref()));
 
-        let found_packages: Vec<Package> = if let Some(repo_name) = repo {
-            metadata_mgr
-                .query_repo(repo_name, |conn| {
-                    MetadataRepository::find_filtered(
-                        conn,
-                        Some(&pkg.name),
-                        declared_pkg_id(pkg),
-                        pkg.family.as_deref(),
-                        version,
-                        None,
-                        Some(SortDirection::Asc),
-                    )
-                })?
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| {
-                    let mut package: Package = p.into();
-                    package.repo_name = repo_name.to_string();
-                    package
-                })
-                .collect()
-        } else {
-            metadata_mgr.query_all_flat(|repo_name, conn| {
-                let pkgs = MetadataRepository::find_filtered(
-                    conn,
-                    Some(&pkg.name),
-                    declared_pkg_id(pkg),
-                    pkg.family.as_deref(),
-                    version,
-                    None,
-                    Some(SortDirection::Asc),
-                )?;
-                Ok(pkgs
+        // An install of the locked version is kept, even once the repository
+        // no longer lists it.
+        if let Some(l) = locked
+            && installed_at_lock(&diesel_db, pkg, l)?.is_some()
+        {
+            diff.in_sync.push(format!("{}@{}", pkg.name, l.version));
+            diff.to_lock.push((pkg.name.clone(), l.clone()));
+            continue;
+        }
+
+        let mut found_packages = find_in_metadata(metadata_mgr, pkg, repo, version)?;
+        // Repositories drop old versions, but the locked download may still
+        // be there. The newest entry of the package describes the rest.
+        if found_packages.is_empty()
+            && let Some(l) = locked
+            && let Some(url) = &l.url
+            && let Some(mut package) =
+                newest_per_identity(find_in_metadata(metadata_mgr, pkg, repo, None)?)
                     .into_iter()
-                    .map(|p| {
-                        let mut package: Package = p.into();
-                        package.repo_name = repo_name.to_string();
-                        package
-                    })
-                    .collect())
-            })?
-        };
+                    .next()
+        {
+            package.version = l.version.clone();
+            package.download_url = url.clone();
+            package.bsum = l.bsum.clone();
+            package.size = None;
+            package.ghcr_pkg = None;
+            package.ghcr_size = None;
+            package.ghcr_blob = None;
+            package.ghcr_url = None;
+            found_packages.push(package);
+        }
 
         if found_packages.is_empty() {
             match locked {
                 Some(l) => {
                     diff.not_found.push(format!(
-                        "{} (locked at {}, which is no longer available; remove its entry from \
-                         the lock file to take the newest)",
-                        pkg.name, l.version
+                        "{} (locked at {}, which is no longer available; `soar update {}` \
+                         takes the newest)",
+                        pkg.name, l.version, pkg.name
                     ));
                 }
                 None => diff.not_found.push(pkg.name.clone()),
@@ -156,8 +148,9 @@ pub async fn compute_diff(
             && !sum.eq_ignore_ascii_case(locked_sum)
         {
             diff.not_found.push(format!(
-                "{} ({} in {} is not the build the lock file records)",
-                pkg.name, metadata_pkg.version, metadata_pkg.repo_name
+                "{} ({} in {} is not the build the lock file records; `soar update {}` \
+                 accepts it)",
+                pkg.name, metadata_pkg.version, metadata_pkg.repo_name, pkg.name
             ));
             continue;
         }
@@ -191,8 +184,10 @@ pub async fn compute_diff(
             if version_matches && existing.version == metadata_pkg.version {
                 diff.in_sync
                     .push(format!("{}@{}", existing.pkg_name, existing.version));
-                diff.to_lock
-                    .push((pkg.name.clone(), installed_lock(existing)));
+                diff.to_lock.push((
+                    pkg.name.clone(),
+                    installed_lock(existing, Some(&metadata_pkg)),
+                ));
             } else if !existing.pinned || version.is_some() {
                 let mut resolved_pkg = metadata_pkg.resolve(version);
                 expect_locked_sum(&mut resolved_pkg, locked);
@@ -204,7 +199,7 @@ pub async fn compute_diff(
                     existing.pkg_name, existing.version
                 ));
                 diff.to_lock
-                    .push((pkg.name.clone(), installed_lock(existing)));
+                    .push((pkg.name.clone(), installed_lock(existing, None)));
             }
         } else {
             let mut resolved_pkg = metadata_pkg.resolve(version);
@@ -460,19 +455,98 @@ pub fn record_lock(records: &[(String, Locked)], packages_path: &str) {
     }
 }
 
-/// What the lock records for an installed package: its version, and the
-/// checksum of what was downloaded. A repository package also records its
-/// repository, and a `url` or forge package its download URL.
-fn installed_lock(installed: &InstalledPackage) -> Locked {
+/// What the lock records for an installed package: its version, the checksum
+/// of what was downloaded, and where it was downloaded from. A repository
+/// package also records its repository, and takes its download URL from
+/// `package`, the repository's entry for the installed version.
+fn installed_lock(installed: &InstalledPackage, package: Option<&Package>) -> Locked {
     let local = installed.repo_name == "local";
+    let url = if local {
+        installed.download_url.clone()
+    } else {
+        package
+            .filter(|p| p.ghcr_pkg.is_none())
+            .map(|p| p.download_url.clone())
+    };
     Locked {
         version: installed.version.clone(),
         repo: (!local).then(|| installed.repo_name.clone()),
-        url: installed
-            .download_url
-            .clone()
-            .filter(|url| local && !url.is_empty()),
+        url: url.filter(|url| url.starts_with("https://") || url.starts_with("http://")),
         bsum: installed.checksum.clone(),
+    }
+}
+
+/// The install of `pkg` at the version its lock records, from the locked
+/// repository, unless its checksum differs from the locked one.
+fn installed_at_lock(
+    diesel_db: &DieselDatabase,
+    pkg: &ResolvedPackage,
+    locked: &Locked,
+) -> SoarResult<Option<InstalledPackage>> {
+    let Some(repo) = locked.repo.as_deref() else {
+        return Ok(None);
+    };
+    let rows = diesel_db.with_conn(|conn| {
+        CoreRepository::list_filtered(
+            conn,
+            Some(repo),
+            Some(&pkg.name),
+            declared_pkg_id(pkg),
+            Some(&locked.version),
+            Some(true),
+            None,
+            None,
+            None,
+        )
+    })?;
+    Ok(rows.into_iter().map(InstalledPackage::from).find(|ip| {
+        pkg.family
+            .as_deref()
+            .is_none_or(|f| ip.pkg_family.as_deref() == Some(f))
+            && match (&locked.bsum, &ip.checksum) {
+                (Some(want), Some(have)) => want.eq_ignore_ascii_case(have),
+                _ => true,
+            }
+    }))
+}
+
+/// The entries the repositories list for `pkg`, at `version` when given.
+fn find_in_metadata(
+    metadata_mgr: &MetadataManager,
+    pkg: &ResolvedPackage,
+    repo: Option<&str>,
+    version: Option<&str>,
+) -> SoarResult<Vec<Package>> {
+    let find = |conn: &mut _| {
+        MetadataRepository::find_filtered(
+            conn,
+            Some(&pkg.name),
+            declared_pkg_id(pkg),
+            pkg.family.as_deref(),
+            version,
+            None,
+            Some(SortDirection::Asc),
+        )
+    };
+    let named = |repo_name: &str, pkgs: Vec<MetadataPackage>| -> Vec<Package> {
+        pkgs.into_iter()
+            .map(|p| {
+                let mut package: Package = p.into();
+                package.repo_name = repo_name.to_string();
+                package
+            })
+            .collect()
+    };
+    match repo {
+        Some(repo_name) => {
+            Ok(named(
+                repo_name,
+                metadata_mgr
+                    .query_repo(repo_name, find)?
+                    .unwrap_or_default(),
+            ))
+        }
+        None => metadata_mgr.query_all_flat(|repo_name, conn| Ok(named(repo_name, find(conn)?))),
     }
 }
 
@@ -513,7 +587,7 @@ pub(crate) fn installed_locks(
                 )
             });
             match row {
-                Ok(Some(row)) => Some((p.pkg_name.clone(), installed_lock(&row.into()))),
+                Ok(Some(row)) => Some((p.pkg_name.clone(), installed_lock(&row.into(), Some(p)))),
                 Ok(None) => None,
                 Err(e) => {
                     warn!(
@@ -531,7 +605,7 @@ pub(crate) fn installed_locks(
 fn local_in_sync(diff: &mut ApplyDiff, pkg: &ResolvedPackage, installed: &InstalledPackage) {
     diff.in_sync.push(format!("{} (local)", pkg.name));
     diff.to_lock
-        .push((pkg.name.clone(), installed_lock(installed)));
+        .push((pkg.name.clone(), installed_lock(installed, None)));
 }
 
 /// What a declaration identifies: name, package id, family and repository.
