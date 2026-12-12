@@ -182,7 +182,9 @@ fn serve_one(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
 
     let path = root.join(&target);
     if !path.starts_with(root) || !path.is_file() {
-        stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")?;
+        stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
         return Ok(());
     }
 
@@ -198,7 +200,7 @@ fn serve_one(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
             file.read_exact(&mut body)?;
             stream.write_all(
                 format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\n\r\n"
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
                 )
                 .as_bytes(),
             )?;
@@ -209,7 +211,7 @@ fn serve_one(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
             file.read_to_end(&mut body)?;
             stream.write_all(
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nAccept-Ranges: bytes\r\n\r\n"
+                    "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
                 )
                 .as_bytes(),
             )?;
