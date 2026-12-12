@@ -31,16 +31,21 @@ where
 }
 
 /// Runs `f` with soar's files in a temporary configuration directory, which
-/// it is given, and `CONFIG_PATH` naming `soar.stav` in it.
+/// it is given, and `CONFIG_PATH` naming `soar.stav` in it. The data
+/// directory is temporary too, so the interfaces soar installs stay inside.
 #[cfg(test)]
 pub fn in_config_dir(f: impl FnOnce(&std::path::Path)) {
     use crate::{config::CONFIG_PATH, entry::FILE_NAME};
 
     let home = tempfile::TempDir::new().unwrap();
     let dir = home.path().join("soar");
+    let data = home.path().join("data");
     std::fs::create_dir_all(&dir).unwrap();
     with_env(
-        vec![("XDG_CONFIG_HOME", home.path().to_str().unwrap())],
+        vec![
+            ("XDG_CONFIG_HOME", home.path().to_str().unwrap()),
+            ("XDG_DATA_HOME", data.to_str().unwrap()),
+        ],
         || {
             let previous =
                 std::mem::replace(&mut *CONFIG_PATH.write().unwrap(), dir.join(FILE_NAME));
