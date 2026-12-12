@@ -23,7 +23,7 @@ use soar_events::{RemoveStage, SoarEvent};
 use tracing::{debug, warn};
 
 use crate::{
-    ApplyDiff, ApplyReport, InstallOptions, SoarContext,
+    ApplyDiff, ApplyReport, InstallOptions, InstalledInfo, SoarContext,
     install::{newest_per_identity, perform_installation},
     progress::next_op_id,
     utils::declared_hooks,
@@ -35,7 +35,7 @@ use crate::{
 /// only freezes it: a bare `version = "*"` would come back as a number, which
 /// the format reads as a pin. These sources have nothing to ask, so what was
 /// installed is written down instead.
-fn tracks_own_version(pkg: &ResolvedPackage) -> bool {
+pub(crate) fn tracks_own_version(pkg: &ResolvedPackage) -> bool {
     pkg.url.is_some() || pkg.has_forge_source() || pkg.version_command.is_some()
 }
 
@@ -70,7 +70,7 @@ pub async fn compute_diff(
         declared_keys.insert(declared_key(pkg));
 
         let has_forge_source = pkg.has_forge_source();
-        if has_forge_source || pkg.url.is_some() {
+        if has_forge_source || pkg.url.is_some() || pkg.version_command.is_some() {
             handle_local_package(pkg, has_forge_source, &diesel_db, &mut diff)?;
             continue;
         }
@@ -192,9 +192,10 @@ pub async fn compute_diff(
                 diff.in_sync
                     .push(format!("{}@{}", existing.pkg_name, existing.version));
                 diff.to_lock
-                    .push((pkg.name.clone(), repo_lock(&metadata_pkg)));
+                    .push((pkg.name.clone(), installed_lock(existing)));
             } else if !existing.pinned || version.is_some() {
-                let resolved_pkg = metadata_pkg.resolve(version);
+                let mut resolved_pkg = metadata_pkg.resolve(version);
+                expect_locked_sum(&mut resolved_pkg, locked);
                 let target = create_install_target(pkg, resolved_pkg, Some(existing.clone()));
                 diff.to_update.push((pkg.clone(), target));
             } else {
@@ -202,9 +203,12 @@ pub async fn compute_diff(
                     "{}@{} (pinned)",
                     existing.pkg_name, existing.version
                 ));
+                diff.to_lock
+                    .push((pkg.name.clone(), installed_lock(existing)));
             }
         } else {
-            let resolved_pkg = metadata_pkg.resolve(version);
+            let mut resolved_pkg = metadata_pkg.resolve(version);
+            expect_locked_sum(&mut resolved_pkg, locked);
             let target = create_install_target(pkg, resolved_pkg, None);
             diff.to_install.push((pkg.clone(), target));
         }
@@ -318,7 +322,7 @@ pub async fn execute_apply(
             .iter()
             .map(|i| i.pkg_name.as_str())
             .collect();
-        to_lock.extend(installed_locks(&diesel_db, &lockable, &succeeded));
+        to_lock.extend(installed_locks(&diesel_db, &lockable, &report.installed));
         for (pkg_name, version) in &version_updates {
             if succeeded.contains(pkg_name.as_str())
                 && let Err(e) = PackagesConfig::update_package(
@@ -372,7 +376,7 @@ pub async fn execute_apply(
             .iter()
             .map(|i| i.pkg_name.as_str())
             .collect();
-        to_lock.extend(installed_locks(&diesel_db, &lockable, &succeeded));
+        to_lock.extend(installed_locks(&diesel_db, &lockable, &report.installed));
         for (pkg_name, version) in &update_version_updates {
             if succeeded.contains(pkg_name.as_str())
                 && let Err(e) = PackagesConfig::update_package(
@@ -456,54 +460,69 @@ pub fn record_lock(records: &[(String, Locked)], packages_path: &str) {
     }
 }
 
-/// What the lock records for a repository package.
-fn repo_lock(package: &Package) -> Locked {
-    Locked {
-        version: package.version.clone(),
-        repo: Some(package.repo_name.clone()),
-        url: None,
-        bsum: package.bsum.clone(),
-    }
-}
-
-/// What the lock records for an installed `url` or forge package.
-fn local_lock(installed: &InstalledPackage) -> Locked {
+/// What the lock records for an installed package: its version, and the
+/// checksum of what was downloaded. A repository package also records its
+/// repository, and a `url` or forge package its download URL.
+fn installed_lock(installed: &InstalledPackage) -> Locked {
+    let local = installed.repo_name == "local";
     Locked {
         version: installed.version.clone(),
-        repo: None,
-        url: installed.download_url.clone(),
+        repo: (!local).then(|| installed.repo_name.clone()),
+        url: installed
+            .download_url
+            .clone()
+            .filter(|url| local && !url.is_empty()),
         bsum: installed.checksum.clone(),
     }
 }
 
-/// What the lock records for each of `packages` that installed, by the name
-/// it is declared under.
+/// Holds a repository package to the locked checksum when its metadata
+/// names none.
+fn expect_locked_sum(package: &mut Package, locked: Option<&Locked>) {
+    if package.bsum.is_none() {
+        package.bsum = locked.and_then(|l| l.bsum.clone());
+    }
+}
+
+/// What the lock records for each of `packages` that `installed` reports, by
+/// the name it is declared under.
 pub(crate) fn installed_locks(
     diesel_db: &DieselDatabase,
     packages: &[Package],
-    succeeded: &HashSet<&str>,
+    installed: &[InstalledInfo],
 ) -> Vec<(String, Locked)> {
     packages
         .iter()
-        .filter(|p| succeeded.contains(p.pkg_name.as_str()))
+        .filter(|p| {
+            installed.iter().any(|i| {
+                i.pkg_name == p.pkg_name
+                    && i.pkg_family == p.pkg_family
+                    && i.repo_name == p.repo_name
+                    && i.version == p.version
+            })
+        })
         .filter_map(|p| {
-            if p.repo_name != "local" {
-                return Some((p.pkg_name.clone(), repo_lock(p)));
+            let row = diesel_db.with_conn(|conn| {
+                CoreRepository::find_exact(
+                    conn,
+                    &p.repo_name,
+                    &p.pkg_name,
+                    p.pkg_id.as_deref(),
+                    p.pkg_family.as_deref(),
+                    &p.version,
+                )
+            });
+            match row {
+                Ok(Some(row)) => Some((p.pkg_name.clone(), installed_lock(&row.into()))),
+                Ok(None) => None,
+                Err(e) => {
+                    warn!(
+                        "Could not read the install of '{}' for the lock file: {e}",
+                        p.pkg_name
+                    );
+                    None
+                }
             }
-            let installed = diesel_db
-                .with_conn(|conn| {
-                    CoreRepository::find_exact(
-                        conn,
-                        &p.repo_name,
-                        &p.pkg_name,
-                        p.pkg_id.as_deref(),
-                        p.pkg_family.as_deref(),
-                        &p.version,
-                    )
-                })
-                .ok()
-                .flatten()?;
-            Some((p.pkg_name.clone(), local_lock(&installed.into())))
         })
         .collect()
 }
@@ -511,7 +530,8 @@ pub(crate) fn installed_locks(
 /// Notes a local package as in sync, and what the lock records for it.
 fn local_in_sync(diff: &mut ApplyDiff, pkg: &ResolvedPackage, installed: &InstalledPackage) {
     diff.in_sync.push(format!("{} (local)", pkg.name));
-    diff.to_lock.push((pkg.name.clone(), local_lock(installed)));
+    diff.to_lock
+        .push((pkg.name.clone(), installed_lock(installed)));
 }
 
 /// What a declaration identifies: name, package id, family and repository.
@@ -571,6 +591,7 @@ fn handle_local_package(
     {
         if let Some(ref existing) = installed
             && existing.version == locked.version
+            && existing.download_url.as_deref() == Some(url.as_str())
         {
             local_in_sync(diff, pkg, existing);
             return Ok(());
@@ -584,7 +605,11 @@ fn handle_local_package(
             pkg.pkg_type.as_deref(),
             local_pkg_id.as_deref(),
         )?;
-        push_url_status(&url_pkg, &pkg, diesel_db, diff)?;
+        let target = create_url_install_target(&url_pkg, &pkg, installed.clone());
+        match installed {
+            Some(_) => diff.to_update.push((pkg, target)),
+            None => diff.to_install.push((pkg, target)),
+        }
         return Ok(());
     }
 

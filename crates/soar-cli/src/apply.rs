@@ -110,6 +110,9 @@ pub async fn apply_packages(
     };
 
     if resolved.is_empty() && !answers_with_diff {
+        if !dry_run {
+            apply::record_lock(&[], &packages_path.to_string_lossy());
+        }
         if deferred_system.is_empty() {
             info!("No packages declared in configuration");
             return Ok(());
