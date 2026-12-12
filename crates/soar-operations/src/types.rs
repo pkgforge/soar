@@ -106,6 +106,10 @@ pub struct UpdateInfo {
     pub new_version: String,
     pub target: InstallTarget,
     pub update_toml_url: Option<String>,
+    /// Whether a declaration or a repository chose the source of the
+    /// update. Only such an update moves the lock entry of a declaration,
+    /// not one from the source an install recorded.
+    pub declared: bool,
 }
 
 pub struct UpdateReport {

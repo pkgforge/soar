@@ -252,6 +252,21 @@ async fn a_package_in_sync_is_recorded_as_installed() {
     assert!(lock.layout.is_some());
 }
 
+#[tokio::test]
+async fn another_build_of_the_locked_version_is_installed_again() {
+    let fx = fixture(&[entry("1.0", "original", "foo")]);
+    installed(&fx, REPO, "1.0", "other", None);
+    let lock = Locked {
+        bsum: Some("original".to_owned()),
+        ..locked("1.0")
+    };
+
+    let diff = diff_of(&fx, declared(Some(lock))).await;
+
+    assert!(diff.in_sync.is_empty() && diff.to_lock.is_empty());
+    assert_eq!(target(&diff.to_update).bsum.as_deref(), Some("original"));
+}
+
 fn url_lock(url: &str) -> Locked {
     Locked {
         repo: None,
@@ -277,6 +292,17 @@ async fn a_locked_url_package_at_its_url_stays() {
 
     assert!(diff.to_install.is_empty() && diff.to_update.is_empty());
     assert_eq!(diff.in_sync.len(), 1);
+}
+
+#[tokio::test]
+async fn a_locked_url_package_of_another_build_is_installed_again() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1.0", "bb", Some("https://a.example/foo"));
+
+    let diff = diff_of(&fx, url_declared(url_lock("https://a.example/foo"))).await;
+
+    assert!(diff.in_sync.is_empty() && diff.to_lock.is_empty());
+    assert_eq!(target(&diff.to_update).bsum.as_deref(), Some("aa"));
 }
 
 #[tokio::test]

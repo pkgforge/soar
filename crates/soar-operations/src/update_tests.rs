@@ -45,3 +45,32 @@ fn an_update_moves_only_the_lock_of_the_declared_source() {
     };
     assert!(!declares(&system_wide, &package("main")));
 }
+
+fn query(text: &str) -> PackageQuery {
+    PackageQuery::try_from(text).unwrap()
+}
+
+#[test]
+fn a_query_narrows_the_declaration_it_names() {
+    let declared = ResolvedPackage {
+        name: "foo".to_owned(),
+        ..Default::default()
+    };
+
+    let narrowed = narrowed(&declared, &query("foo:extra")).unwrap();
+    assert_eq!(narrowed.repo.as_deref(), Some("extra"));
+    assert!(super::narrowed(&declared, &query("bar")).is_none());
+}
+
+#[test]
+fn a_query_for_another_repository_skips_the_declaration() {
+    let declared = ResolvedPackage {
+        name: "foo".to_owned(),
+        repo: Some("main".to_owned()),
+        ..Default::default()
+    };
+
+    assert!(narrowed(&declared, &query("foo:other")).is_none());
+    assert!(narrowed(&declared, &query("foo:main")).is_some());
+    assert!(narrowed(&declared, &query("foo")).is_some());
+}
