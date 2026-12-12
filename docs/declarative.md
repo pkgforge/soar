@@ -344,7 +344,10 @@ remove a declaration, the next apply removes its record.
 
 Repositories sometimes drop old versions. An installed package at its locked
 version stays as it is. On a machine without it, soar downloads the locked URL
-and checks it against the locked checksum. If that download is not available,
+and checks it against the locked checksum. It does this only while the newest
+entry of the package installs it the same way, with the same binaries, files
+and side files, which the `layout` digest in the lock records. If that is not
+the case, if the download is not available,
 or the repository has a different build of the locked version, `soar apply`
 reports the package and does not install it. Run `soar update <name>` to
 install the newest version from the same repository and record it in the
