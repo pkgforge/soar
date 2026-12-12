@@ -32,7 +32,7 @@ fn listed_packages_need_no_block() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         r#"packages = [bat, yt-dlp, ripgrep@14.1.0, "7z"]"#,
     );
 
@@ -54,7 +54,7 @@ fn included_files_add_to_the_same_declaration() {
     );
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "packages = [bat]\n\ninclude \"./dev/tools.stav\"\n",
     );
 
@@ -71,7 +71,7 @@ fn a_listed_version_reaches_the_block_of_the_same_package() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "packages = [obsidian@1.5.0]\n\npackage obsidian { portable { path = \"~/.obsidian\" } }\n",
     );
 
@@ -90,7 +90,7 @@ fn two_different_versions_for_one_package_are_refused() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "packages = [jq@1.7]\n\npackage jq { version = \"1.6\" }\n",
     );
 
@@ -103,7 +103,7 @@ fn two_listed_versions_of_one_package_are_refused() {
     write(&dir, "more.stav", "packages = [jq@1.7]\n");
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "packages = [jq@1.6]\n\ninclude \"./more.stav\"\n",
     );
 
@@ -113,7 +113,7 @@ fn two_listed_versions_of_one_package_are_refused() {
 #[test]
 fn a_listed_version_wins_over_a_bare_listing() {
     let dir = TempDir::new().unwrap();
-    let entry = write(&dir, "packages.stav", "packages = [jq, jq@1.7]\n");
+    let entry = write(&dir, "soar.stav", "packages = [jq, jq@1.7]\n");
 
     assert_eq!(simple(&load(&entry).unwrap(), "jq"), "1.7");
 }
@@ -131,7 +131,7 @@ fn a_declaration_can_use_the_running_architecture() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "package gh {\n  github = \"cli/cli\"\n  asset_pattern = \"gh_*_linux_#{goarch(self.arch)}.tar.gz\"\n}\n",
     );
 
@@ -153,7 +153,7 @@ fn defaults_apply_through_the_existing_resolution() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "defaults { profile = \"work\" }\n\npackages = [bat]\n",
     );
 
@@ -167,7 +167,7 @@ fn an_unset_option_stays_unset() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "package tool { url = \"https://example.com/tool\" }\n",
     );
 
@@ -179,46 +179,54 @@ fn an_unset_option_stays_unset() {
     assert!(!opts.pinned);
 }
 
-#[test]
-fn a_recorded_version_fills_in_an_unversioned_declaration() {
-    let dir = TempDir::new().unwrap();
-    let entry = write(
-        &dir,
-        "packages.stav",
-        "package tool { url = \"https://example.com/tool-{version}\" }\n",
-    );
+fn locked(version: &str) -> Locked {
+    Locked {
+        version: version.to_owned(),
+        repo: None,
+        url: None,
+        bsum: None,
+    }
+}
 
-    record(&entry, "tool", None, Some("1.2.0")).unwrap();
-    let config = load(&entry).unwrap();
-
-    let opts = detailed(&config, "tool");
-    assert_eq!(opts.version.as_deref(), Some("1.2.0"));
-    assert_eq!(
-        opts.url.as_deref(),
-        Some("https://example.com/tool-{version}")
-    );
-    assert_eq!(
-        fs::read_to_string(&entry).unwrap(),
-        "package tool { url = \"https://example.com/tool-{version}\" }\n"
-    );
+fn records(items: &[(&str, Locked)]) -> Vec<(String, Locked)> {
+    items
+        .iter()
+        .map(|(name, locked)| (name.to_string(), locked.clone()))
+        .collect()
 }
 
 #[test]
-fn a_recorded_url_replaces_the_declared_one() {
+fn a_recorded_package_is_locked_without_changing_its_declaration() {
     let dir = TempDir::new().unwrap();
-    let entry = write(
-        &dir,
-        "packages.stav",
-        "package tool {\n  url = \"https://example.com/latest\"\n  version_command = \"echo 2.0\"\n}\n",
-    );
+    let text = "packages = [bat]\n\npackage tool { url = \"https://example.com/tool\" }\n";
+    let entry = write(&dir, "soar.stav", text);
+    let bat = Locked {
+        repo: Some("soarpkgs".to_owned()),
+        bsum: Some("ab12".to_owned()),
+        ..locked("0.24.0")
+    };
+    let tool = Locked {
+        url: Some("https://example.com/tool".to_owned()),
+        ..locked("1.2.0")
+    };
 
-    record(&entry, "tool", Some("https://example.com/2.0"), Some("2.0")).unwrap();
+    record(
+        &entry,
+        &records(&[("bat", bat.clone()), ("tool", tool.clone())]),
+    )
+    .unwrap();
     let config = load(&entry).unwrap();
 
-    assert_eq!(
-        detailed(&config, "tool").url.as_deref(),
-        Some("https://example.com/2.0")
-    );
+    assert_eq!(config.locked.get("bat"), Some(&bat));
+    assert_eq!(config.locked.get("tool"), Some(&tool));
+    assert_eq!(simple(&config, "bat"), "*");
+    assert_eq!(detailed(&config, "tool").version, None);
+    assert_eq!(fs::read_to_string(&entry).unwrap(), text);
+
+    let resolved = config.resolved_packages();
+    let bat_resolved = resolved.iter().find(|p| p.name == "bat").unwrap();
+    assert_eq!(bat_resolved.locked, Some(bat));
+    assert!(!bat_resolved.pinned);
 }
 
 #[test]
@@ -226,21 +234,18 @@ fn a_changed_declaration_outdates_what_was_recorded() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "package tool { url = \"https://old.example.com/tool\" }\n",
     );
-    record(&entry, "tool", None, Some("1.0")).unwrap();
+    record(&entry, &records(&[("tool", locked("1.0"))])).unwrap();
 
     write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "package tool { url = \"https://new.example.com/tool\" }\n",
     );
-    let config = load(&entry).unwrap();
 
-    let opts = detailed(&config, "tool");
-    assert_eq!(opts.version, None);
-    assert_eq!(opts.url.as_deref(), Some("https://new.example.com/tool"));
+    assert!(load(&entry).unwrap().locked.is_empty());
 }
 
 #[test]
@@ -248,42 +253,62 @@ fn a_version_the_user_wrote_is_never_recorded() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
-        "packages = [bat]\n\npackage tool {\n  url = \"https://example.com/tool\"\n  version = \"1.0\"\n}\n",
+        "soar.stav",
+        "packages = [bat@0.23.0]\n\npackage tool {\n  url = \"https://example.com/tool\"\n  version = \"1.0\"\n}\n",
     );
 
-    record(&entry, "tool", None, Some("2.0")).unwrap();
-    record(&entry, "bat", None, Some("0.24.0")).unwrap();
+    record(
+        &entry,
+        &records(&[("tool", locked("2.0")), ("bat", locked("0.24.0"))]),
+    )
+    .unwrap();
 
     assert!(!lock_path(&entry).exists());
-    assert_eq!(
-        detailed(&load(&entry).unwrap(), "tool").version.as_deref(),
-        Some("1.0")
-    );
+    assert!(load(&entry).unwrap().locked.is_empty());
+}
+
+#[test]
+fn packages_no_longer_declared_leave_the_lock() {
+    let dir = TempDir::new().unwrap();
+    let entry = write(&dir, "soar.stav", "packages = [bat, fd]\n");
+    record(
+        &entry,
+        &records(&[("bat", locked("0.24.0")), ("fd", locked("10.2.0"))]),
+    )
+    .unwrap();
+
+    write(&dir, "soar.stav", "packages = [fd]\n");
+    record(&entry, &[]).unwrap();
+
+    let recorded = read_lock(&lock_path(&entry)).unwrap();
+    assert_eq!(recorded.keys().collect::<Vec<_>>(), ["fd"]);
 }
 
 #[test]
 fn the_lock_reads_back_what_it_wrote() {
-    let locked = |version: &str, url: Option<&str>| {
-        Locked {
-            version: version.to_owned(),
-            url: url.map(str::to_owned),
-            declared_url: None,
-        }
+    let entry = |version: &str, url: Option<&str>| {
+        Entry::new(
+            Locked {
+                url: url.map(str::to_owned),
+                bsum: Some("0590037ce2ba".to_owned()),
+                ..locked(version)
+            },
+            "3f9a0c1d".to_owned(),
+        )
     };
     let mut lock = Recorded::new();
     lock.entry("yt-dlp".to_owned()).or_default().extend([
         (
             "x86_64".to_owned(),
-            locked(
+            entry(
                 "2026.12.01",
                 Some("https://example.com/a \"quoted\" #{path}"),
             ),
         ),
-        ("aarch64".to_owned(), locked("2026.11.20", None)),
+        ("aarch64".to_owned(), entry("2026.11.20", None)),
     ]);
     let dir = TempDir::new().unwrap();
-    let path = write(&dir, "packages.lock.stav", &render_lock(&lock));
+    let path = write(&dir, "soar.lock.stav", &render_lock(&lock));
 
     assert_eq!(read_lock(&path).unwrap(), lock);
 }
@@ -298,48 +323,40 @@ fn each_architecture_keeps_its_own_record() {
     let dir = TempDir::new().unwrap();
     let entry = write(
         &dir,
-        "packages.stav",
+        "soar.stav",
         "package tool { url = \"https://example.com/tool-#{self.arch}\" }\n",
     );
-    let declared_there = format!("https://example.com/tool-{other}");
     let mut lock = Recorded::new();
     lock.entry("tool".to_owned()).or_default().insert(
         other.to_owned(),
-        Locked {
-            version: "0.9".to_owned(),
-            url: None,
-            declared_url: Some(declared_there.clone()),
-        },
+        Entry::new(locked("0.9"), "elsewhere".to_owned()),
     );
-    write(&dir, "packages.lock.stav", &render_lock(&lock));
+    write(&dir, "soar.lock.stav", &render_lock(&lock));
 
-    assert_eq!(detailed(&load(&entry).unwrap(), "tool").version, None);
+    assert!(load(&entry).unwrap().locked.is_empty());
 
-    record(&entry, "tool", None, Some("1.0")).unwrap();
+    record(&entry, &records(&[("tool", locked("1.0"))])).unwrap();
 
-    let recorded = read_lock(&lock_path(&entry)).unwrap();
-    assert_eq!(recorded["tool"][other].version, "0.9");
-    assert_eq!(
-        recorded["tool"][other].declared_url.as_deref(),
-        Some(declared_there.as_str())
-    );
-    assert_eq!(recorded["tool"][ARCH].version, "1.0");
+    let recorded = &read_lock(&lock_path(&entry)).unwrap()["tool"];
+    assert_eq!(recorded[other].version, "0.9");
+    assert_eq!(recorded[ARCH].version, "1.0");
+    assert_eq!(load(&entry).unwrap().locked["tool"], locked("1.0"));
 }
 
 #[test]
 fn concurrent_records_keep_each_other() {
     let dir = TempDir::new().unwrap();
     let names: Vec<String> = (0..8).map(|i| format!("tool{i}")).collect();
-    let declarations: String = names
-        .iter()
-        .map(|n| format!("package {n} {{ url = \"https://example.com/{n}\" }}\n"))
-        .collect();
-    let entry = write(&dir, "packages.stav", &declarations);
+    let entry = write(
+        &dir,
+        "soar.stav",
+        &format!("packages = [{}]\n", names.join(", ")),
+    );
 
     std::thread::scope(|scope| {
         for name in &names {
             let entry = &entry;
-            scope.spawn(move || record(entry, name, None, Some("1.0")).unwrap());
+            scope.spawn(move || record(entry, &records(&[(name, locked("1.0"))])).unwrap());
         }
     });
 

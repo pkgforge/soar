@@ -27,7 +27,7 @@ use soar_events::{SoarEvent, UpdateCheckStatus, UpdateCleanupStage};
 use tracing::{debug, warn};
 
 use crate::{
-    InstallOptions, SoarContext, UpdateInfo, UpdateReport, UrlUpdateInfo,
+    InstallOptions, SoarContext, UpdateInfo, UpdateReport, UrlUpdateInfo, apply::installed_locks,
     install::perform_installation, progress::next_op_id, utils::installed_from_source,
 };
 
@@ -724,6 +724,34 @@ pub async fn perform_update(
     };
 
     let install_report = perform_installation(ctx, targets.clone(), &options).await?;
+
+    // Only an update of what a declaration names moves its lock entry: a
+    // package of the same name from another source is not the declared one.
+    let declared: Vec<Package> = targets
+        .iter()
+        .map(|t| t.package.clone())
+        .filter(|p| {
+            resolved_packages.iter().any(|r| {
+                r.name == p.pkg_name
+                    && r.repo.as_ref().is_none_or(|repo| *repo == p.repo_name)
+                    && r.family
+                        .as_deref()
+                        .is_none_or(|f| Some(f) == p.pkg_family.as_deref())
+            })
+        })
+        .collect();
+    if !declared.is_empty() {
+        let succeeded: HashSet<&str> = install_report
+            .installed
+            .iter()
+            .map(|i| i.pkg_name.as_str())
+            .collect();
+        let diesel_db = ctx.diesel_core_db()?;
+        let records = installed_locks(diesel_db, &declared, &succeeded);
+        if let Err(e) = PackagesConfig::record_locked(&records, None) {
+            warn!("Failed to update the lock file: {e}");
+        }
+    }
 
     // Clean up old versions only for successfully updated packages
     if !keep_old {

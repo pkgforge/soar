@@ -1,12 +1,14 @@
 //! Declarative packages written in stav.
 //!
-//! The entry file, such as `packages.stav`, may include other files below its
+//! The entry file, such as `soar.stav`, may include other files below its
 //! directory, so a user lays them out however they like. Soar never rewrites
-//! them: what it records about an install goes to the lock file beside the
-//! entry, `packages.lock.stav`.
+//! them: what it installs for each declared package goes to the lock file
+//! beside the entry, such as `soar.lock.stav`, and later applies install
+//! exactly that.
 
 use std::{
     collections::{BTreeMap, HashMap},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -25,7 +27,7 @@ use tracing::info;
 
 use crate::{
     error::{ConfigError, Result},
-    packages::{PackageDefaults, PackageOptions, PackageSpec, PackagesConfig},
+    packages::{Locked, PackageDefaults, PackageOptions, PackageSpec, PackagesConfig},
     utils::write_atomic,
 };
 
@@ -35,16 +37,18 @@ pub const PRELUDE: &str = include_str!("packages.prelude.stav");
 const HOST_MODULE: &str = "soar/host";
 
 const LOCK_PRELUDE: &str = "\
-struct Locked {
-  version:      Str
-  url:          Option<Str>
-  declared_url: Option<Str>
+struct Entry {
+  version:  Str
+  repo:     Option<Str>
+  url:      Option<Str>
+  bsum:     Option<Str>
+  declared: Str
 }
 
 struct ByArch {
-  x86_64:  Option<Locked>
-  aarch64: Option<Locked>
-  riscv64: Option<Locked>
+  x86_64:  Option<Entry>
+  aarch64: Option<Entry>
+  riscv64: Option<Entry>
 }
 
 struct Lock {
@@ -53,9 +57,11 @@ struct Lock {
 ";
 
 const LOCK_HEADER: &str = "\
-# Written by soar. It records, for each architecture, the version installed
-# for each package whose declaration names none, and is only used while that
-# declaration's `url` stays as it was.
+# Written by soar. For each architecture, it records what was installed for
+# each package whose declaration names no version, and `soar apply` installs
+# exactly that. `soar update` moves an entry forward. `declared` is a digest of
+# where the declaration says to get the package, and changing that makes soar
+# resolve the package again.
 ";
 
 #[derive(Deserialize)]
@@ -66,19 +72,42 @@ struct Declared {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct Locked {
+struct Entry {
     version: String,
+    repo: Option<String>,
     url: Option<String>,
-    declared_url: Option<String>,
+    bsum: Option<String>,
+    declared: String,
+}
+
+impl Entry {
+    fn new(locked: Locked, declared: String) -> Self {
+        Self {
+            version: locked.version,
+            repo: locked.repo,
+            url: locked.url,
+            bsum: locked.bsum,
+            declared,
+        }
+    }
+
+    fn locked(self) -> Locked {
+        Locked {
+            version: self.version,
+            repo: self.repo,
+            url: self.url,
+            bsum: self.bsum,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct Lock {
-    locked: BTreeMap<String, BTreeMap<String, Option<Locked>>>,
+    locked: BTreeMap<String, BTreeMap<String, Option<Entry>>>,
 }
 
 /// What a lock file records, by package and then by architecture.
-type Recorded = BTreeMap<String, BTreeMap<String, Locked>>;
+type Recorded = BTreeMap<String, BTreeMap<String, Entry>>;
 
 const ARCH: &str = std::env::consts::ARCH;
 
@@ -88,47 +117,32 @@ pub fn lock_path(entry: &Path) -> PathBuf {
 }
 
 /// Reads the packages declared by the entry file `entry`, with what its lock
-/// file records applied.
+/// file records for them.
 pub fn load(entry: &Path) -> Result<PackagesConfig> {
     let mut config = declared(entry)?;
     for (name, mut by_arch) in read_lock(&lock_path(entry))? {
-        let Some(locked) = by_arch.remove(ARCH) else {
+        let Some(recorded) = by_arch.remove(ARCH) else {
             continue;
         };
-        if let Some(PackageSpec::Detailed(opts)) = config.packages.get_mut(&name)
-            && opts.version.is_none()
-            && opts.url == locked.declared_url
+        if let Some(spec) = config.packages.get(&name)
+            && names_no_version(spec)
+            && recorded.declared == digest(spec)
         {
-            opts.version = Some(locked.version);
-            if locked.url.is_some() {
-                opts.url = locked.url;
-            }
+            config.locked.insert(name, recorded.locked());
         }
     }
     Ok(config)
 }
 
-/// Records in the lock file of `entry` that `name` is installed at `version`,
-/// downloaded from `url` when that changed.
+/// Records in the lock file of `entry` what is installed for each package in
+/// `records`, on this architecture.
 ///
-/// A package whose declaration names its own version, or that has no options
-/// at all, is left out: the user decides its version.
-pub fn record(entry: &Path, name: &str, url: Option<&str>, version: Option<&str>) -> Result<()> {
+/// A package whose declaration names its own version is left out, since the
+/// user decides its version. Entries for packages no longer declared that way
+/// are dropped.
+pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
     let config = declared(entry)?;
-    let Some(PackageSpec::Detailed(opts)) = config.packages.get(name) else {
-        info!(
-            "Left '{name}' out of {}: it is declared without options",
-            lock_path(entry).display()
-        );
-        return Ok(());
-    };
-    if opts.version.is_some() {
-        info!(
-            "Left '{name}' out of {}: its declaration names a version",
-            lock_path(entry).display()
-        );
-        return Ok(());
-    }
+    let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
 
     let path = lock_path(entry);
     let canonical = entry.canonicalize()?.with_extension("lock.stav");
@@ -138,31 +152,77 @@ pub fn record(entry: &Path, name: &str, url: Option<&str>, version: Option<&str>
     );
     let _held = FileLock::acquire(&key).map_err(UtilsError::from)?;
     let mut lock = read_lock(&path)?;
-    let current = lock
-        .get(name)
-        .and_then(|by_arch| by_arch.get(ARCH))
-        .filter(|l| l.declared_url == opts.url)
-        .cloned();
-    let Some(version) = version
-        .map(str::to_owned)
-        .or_else(|| current.as_ref().map(|l| l.version.clone()))
-    else {
+    for (name, locked) in records {
+        if let Some(spec) = lockable(name) {
+            lock.entry(name.clone())
+                .or_default()
+                .insert(ARCH.to_owned(), Entry::new(locked.clone(), digest(spec)));
+        }
+    }
+    for (name, by_arch) in &mut lock {
+        if lockable(name).is_none() {
+            by_arch.remove(ARCH);
+        }
+    }
+    lock.retain(|_, by_arch| !by_arch.is_empty());
+
+    let exists = path.try_exists()?;
+    if lock.is_empty() && !exists {
         return Ok(());
-    };
-    let url = url
-        .map(str::to_owned)
-        .or_else(|| current.and_then(|l| l.url));
-    lock.entry(name.to_owned()).or_default().insert(
-        ARCH.to_owned(),
-        Locked {
-            version,
-            url,
-            declared_url: opts.url.clone(),
-        },
-    );
-    write_atomic(&path, &render_lock(&lock))?;
-    info!("Recorded '{name}' in {}", path.display());
+    }
+    let rendered = render_lock(&lock);
+    if exists && fs::read_to_string(&path)? == rendered {
+        return Ok(());
+    }
+    write_atomic(&path, &rendered)?;
+    info!("Updated {}", path.display());
     Ok(())
+}
+
+/// Whether a declaration leaves the version to soar.
+fn names_no_version(spec: &PackageSpec) -> bool {
+    match spec {
+        PackageSpec::Simple(version) => version == "*",
+        PackageSpec::Detailed(opts) => opts.version.as_deref().is_none_or(|v| v == "*"),
+    }
+}
+
+/// A digest of where a declaration says to get its package, so a lock entry
+/// is only used while that stays as it was.
+#[allow(deprecated)]
+fn digest(spec: &PackageSpec) -> String {
+    let PackageSpec::Detailed(opts) = spec else {
+        return hash_string("")[..16].to_owned();
+    };
+    let mut arch_map: Vec<_> = opts.arch_map.iter().flatten().collect();
+    arch_map.sort();
+    let fields = [
+        ("url", opts.url.clone()),
+        ("github", opts.github.clone()),
+        ("gitlab", opts.gitlab.clone()),
+        ("codeberg", opts.codeberg.clone()),
+        ("gitea", opts.gitea.clone()),
+        ("asset_pattern", opts.asset_pattern.clone()),
+        ("tag_pattern", opts.tag_pattern.clone()),
+        (
+            "include_prerelease",
+            opts.include_prerelease.map(|b| b.to_string()),
+        ),
+        ("version_command", opts.version_command.clone()),
+        ("repo", opts.repo.clone()),
+        ("family", opts.family.clone()),
+        ("pkg_id", opts.pkg_id.clone()),
+        ("pkg_type", opts.pkg_type.clone()),
+        (
+            "arch_map",
+            (!arch_map.is_empty()).then(|| format!("{arch_map:?}")),
+        ),
+    ];
+    let text: String = fields
+        .iter()
+        .filter_map(|(key, value)| Some(format!("{key}={}\n", value.as_ref()?)))
+        .collect();
+    hash_string(&text)[..16].to_owned()
 }
 
 fn declared(entry: &Path) -> Result<PackagesConfig> {
@@ -208,6 +268,7 @@ fn declared(entry: &Path) -> Result<PackagesConfig> {
     Ok(PackagesConfig {
         defaults: declared.defaults,
         packages,
+        locked: HashMap::new(),
     })
 }
 
@@ -303,14 +364,19 @@ fn render_lock(lock: &Recorded) -> String {
     let mut out = LOCK_HEADER.to_owned();
     for (name, by_arch) in lock {
         out.push_str(&format!("\nlock {} {{\n", label(name)));
-        for (arch, locked) in by_arch {
+        for (arch, entry) in by_arch {
             out.push_str(&format!("  {arch} {{\n"));
-            out.push_str(&format!("    version = {}\n", string(&locked.version)));
-            if let Some(url) = &locked.url {
-                out.push_str(&format!("    url = {}\n", string(url)));
-            }
-            if let Some(url) = &locked.declared_url {
-                out.push_str(&format!("    declared_url = {}\n", string(url)));
+            let fields = [
+                ("version", Some(&entry.version)),
+                ("repo", entry.repo.as_ref()),
+                ("url", entry.url.as_ref()),
+                ("bsum", entry.bsum.as_ref()),
+                ("declared", Some(&entry.declared)),
+            ];
+            for (key, value) in fields {
+                if let Some(value) = value {
+                    out.push_str(&format!("    {key:<8} = {}\n", string(value)));
+                }
             }
             out.push_str("  }\n");
         }

@@ -11,7 +11,7 @@ This page covers the file structure, every package field, advanced features such
 
 ## Configuration File
 
-Generate `~/.config/soar/packages.stav`:
+Generate `~/.config/soar/soar.stav`:
 
 ```sh
 soar defpackages
@@ -260,15 +260,15 @@ used as-is. The `{os}` placeholder resolves to the operating system (e.g.
 ## Writing Packages in Stav
 
 Packages can also be declared in [stav](https://docs.rs/stav), a typed
-configuration language, as `~/.config/soar/packages.stav`. Generate a starter
+configuration language, as `~/.config/soar/soar.stav`. Generate a starter
 file with:
 
 ```sh
 soar defpackages
 ```
 
-Soar reads `packages.stav` when it sits where `packages.toml` would. If both
-files exist, soar stops and asks you to keep one. `--packages` and
+Soar reads `soar.stav` when it sits in the same directory as `packages.toml`.
+If both files exist, soar stops and asks you to keep one. `--packages` and
 `SOAR_PACKAGES_CONFIG` accept a `.stav` path too.
 
 ### Listing Packages
@@ -320,19 +320,35 @@ include "./dev/tools.stav"
 include "./desktop.stav"
 ```
 
-Included files must sit in the directory of `packages.stav` or below it.
+Included files must sit in the directory of `soar.stav` or below it.
 
 ### The Lock File
 
-Soar never rewrites the files you write. Where it would write a version back
-into `packages.toml`, it records it in `packages.lock.stav` beside the entry
-file instead. Commit the lock file with your configuration so that other
-machines install the same versions.
+Soar never rewrites the files you write. It records what it installs for each
+declared package in `soar.lock.stav`, beside the entry file. Commit the lock
+file with your configuration, so that other machines install the same
+versions.
+
+For each package, the lock records the version, the repository or the download
+URL, and the BLAKE3 checksum of the download. `soar apply` installs exactly
+that. It does not look for newer versions, and it does not run a
+`version_command` again. If the download does not match the recorded
+checksum, soar does not install it. `soar update` installs newer versions and
+records them in the lock.
+
+The lock applies only to packages whose declarations name no version. A
+version you write always wins. If you change where a declaration gets its
+package, such as its `url`, `github`, `asset_pattern` or `repo`, soar ignores
+the old record and resolves the package again on the next apply. When you
+remove a declaration, the next apply removes its record.
+
+If a repository no longer has a locked version, or has a different build of
+it, `soar apply` reports the package and does not install it. To take the
+newest version, remove the entry of the package from the lock file.
 
 Each architecture has its own record, so machines of different architectures
-can share one lock file. A recorded version is used only for a package whose
-declaration names no version, and only while its `url` is unchanged. Changing the declaration makes
-the recorded version obsolete, and soar records a new one on the next apply.
+can share one lock file. A `packages.toml` has no lock file. Soar writes
+versions back into that file instead.
 
 ## Forge Integration
 
@@ -779,14 +795,14 @@ soar apply --packages /path/to/custom-packages.toml
 
 ## Defpackages Command
 
-Generate a starter `packages.stav`:
+Generate a starter `soar.stav`:
 
 ```sh
 soar defpackages
 ```
 
-This creates `~/.config/soar/packages.stav`. It refuses to run when a
-`packages.stav` or `packages.toml` already exists there.
+This creates `~/.config/soar/soar.stav`. It refuses to run when a `soar.stav`
+or `packages.toml` already exists there.
 
 ## Environment Override
 
