@@ -27,6 +27,7 @@ use soar_config::{
         self, CONFIG_PATH, PATH_ENV_SUFFIXES, enable_system_mode, generate_default_config,
         get_config, path_env_var, set_current_profile,
     },
+    edit,
     entry::{self, SettingsFile},
 };
 use soar_core::{
@@ -169,6 +170,10 @@ fn requires_root(command: &cli::Commands) -> bool {
             }
             | cli::Commands::Config {
                 edit: Some(_),
+                ..
+            }
+            | cli::Commands::Config {
+                action: Some(cli::ConfigAction::Set { .. } | cli::ConfigAction::Unset { .. }),
                 ..
             }
             | cli::Commands::Config {
@@ -348,6 +353,64 @@ fn parse_headers(headers: &[String]) -> SoarResult<HeaderMap> {
         .collect()
 }
 
+/// Reads or changes one setting in the stav program.
+fn handle_config_action(action: cli::ConfigAction) -> SoarResult<()> {
+    let entry = edit::settings_entry()?.ok_or_else(|| {
+        SoarError::Custom(
+            "settings come from config.toml, which soar does not edit; run `soar config \
+             --migrate` first"
+                .to_owned(),
+        )
+    })?;
+    let key = match &action {
+        cli::ConfigAction::Get {
+            key,
+        }
+        | cli::ConfigAction::Set {
+            key, ..
+        }
+        | cli::ConfigAction::Unset {
+            key,
+        } => key.clone(),
+    };
+    let path = edit::parse_path(&key)?;
+    if !matches!(action, cli::ConfigAction::Get { .. })
+        && !["settings", "profile", "repository"].contains(&path[0].as_str())
+    {
+        return Err(SoarError::Custom(format!(
+            "`{key}` is not a setting; settings start with `settings`, `profile` or `repository`"
+        )));
+    }
+    match action {
+        cli::ConfigAction::Get {
+            ..
+        } => {
+            let value = edit::get(&entry, &path)?;
+            if utils::json_enabled() {
+                json_output::emit(&serde_json::json!({ "key": key, "value": value }))?;
+            } else {
+                match value {
+                    serde_json::Value::String(text) => info!("{text}"),
+                    other => info!("{other}"),
+                }
+            }
+        }
+        cli::ConfigAction::Set {
+            value, ..
+        } => {
+            edit::set_text(&entry, &path, &value)?;
+            info!("Set {key} in {}", entry.display());
+        }
+        cli::ConfigAction::Unset {
+            ..
+        } => {
+            edit::apply(&entry, &[edit::Change::Unset(path)])?;
+            info!("Unset {key} in {}", entry.display());
+        }
+    }
+    Ok(())
+}
+
 /// Prints, opens or migrates the file soar reads its settings from.
 ///
 /// It runs before the configuration loads, so a file that does not load can
@@ -504,6 +567,11 @@ async fn handle_cli() -> SoarResult<()> {
             action,
         } => recipe::handle_recipe_action(action)?,
         cli::Commands::Config {
+            action: Some(action),
+            ..
+        } => handle_config_action(action)?,
+        cli::Commands::Config {
+            action: None,
             edit,
             migrate,
         } => handle_config(edit, migrate)?,

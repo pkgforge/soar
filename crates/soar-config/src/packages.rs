@@ -625,6 +625,8 @@ impl PackagesConfig {
             return Ok(());
         }
 
+        // The same lock as a migration, which moves this file away.
+        let _held = crate::entry::lock(&config_path)?;
         let content = fs::read_to_string(&config_path)?;
         let mut doc = content.parse::<DocumentMut>()?;
 

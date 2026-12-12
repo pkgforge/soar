@@ -93,11 +93,7 @@ pub fn migrate(
 
     let dir = entry.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).map_err(|err| at("creating", dir, err))?;
-    // Held on the entry itself, as soar does whenever it writes beside it.
-    let held = fs::File::open(&entry).ok();
-    if let Some(held) = &held {
-        held.lock()?;
-    }
+    let held = entry::lock(&entry)?;
     let existing = match fs::read_to_string(&entry) {
         Ok(text) => Some(text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -655,11 +651,11 @@ fn render_settings(config: &Config, system_mode: bool, notes: &mut Vec<String>) 
         .filter(|tokens| !tokens.is_empty())
     {
         let tokens: BTreeMap<_, _> = tokens.iter().collect();
-        let entries: Vec<String> = tokens
-            .into_iter()
-            .map(|(host, var)| format!("{} = {}", string(host), string(var)))
-            .collect();
-        settings.set("forge_tokens", format!("{{ {} }}", entries.join(", ")));
+        let mut body = Body::default();
+        for (host, var) in tokens {
+            body.set(host, string(var));
+        }
+        settings.block("forge_tokens", body);
     }
     if config.install_patterns.as_ref() != defaults.install_patterns.as_ref()
         && config.install_patterns.is_some()

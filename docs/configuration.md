@@ -264,6 +264,40 @@ fixed.
 turns the others off. It refuses to run when `soar.stav` already exists, or
 when a `config.toml` or `packages.toml` beside it would conflict with it.
 
+## Changing One Setting
+
+```sh
+soar config get settings.parallel
+soar config set settings.parallel 2
+soar config set settings.paths.bin ~/bin
+soar config set repository.soarpkgs.enabled false
+soar config unset settings.parallel
+```
+
+A setting is named by its path, such as `settings.display.progress` or
+`repository.extra.url`. A key that is not a plain word is quoted:
+`settings.forge_tokens."git.example.com"`. `soar config get` prints the value
+with its default applied, and prints JSON with `--json`.
+
+soar changes only a value that is written out in full, in a block or as
+`key = value`. It does not change a value that the program computes, such as
+one in a `match`, a `let` or a function, or one inside a map or struct
+literal such as `forge_tokens = { ... }`. soar shows where such a value is, so
+that you can edit it there.
+
+`soar config set` reads the value as the type the setting has, so `2` is a
+number, `false` a boolean, `minimal` a progress style, and `~/bin` or `6h` a
+string. It changes the value where your files declare it, even in an included
+file. When nothing declares it yet, soar adds it to the block it belongs in, or
+adds a new block to `soar.stav`. `soar config unset` removes the declaration,
+so the setting has its default again. Nothing else in your files changes, and a
+file that `stav fmt` formatted stays formatted.
+
+Soar evaluates the whole program with the change before it writes anything. It
+refuses a change that would not load, that something else overrides, or that
+would edit a value your files compute, such as one inside a `match`, and it
+names the place to edit by hand.
+
 ## Moving From config.toml
 
 `config.toml` and `packages.toml` still work. Soar warns each time it reads
@@ -399,7 +433,7 @@ holding its token, and a host that is not listed is never sent one:
 
 ```stav
 settings {
-  forge_tokens = {
+  forge_tokens {
     "git.example.com"    = "GITEA_TOKEN"
     "git.other.org:3000" = "OTHER_FORGE_TOKEN"
   }

@@ -18,7 +18,7 @@ use soar_utils::{
     hash::hash_string,
     stav::{label, string},
 };
-use stav::{AttrPath, Host, ImportRoot, Limits, RootSpec, Source};
+use stav::{AttrPath, Evaluated, Host, ImportRoot, Limits, RootSpec, Source};
 use tracing::info;
 
 use crate::{
@@ -152,14 +152,13 @@ pub(crate) fn load_with_lock(entry: &Path, lock: &Path) -> Result<PackagesConfig
 /// user decides its version. Entries for packages no longer declared that way
 /// are dropped.
 pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
+    // The root pass of a system-wide apply and the user's own runs wait for
+    // each other, and for an edit of the program.
+    let _held = entry::lock(entry)?;
     let config = declared(entry)?;
     let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
 
     let path = lock_path(entry);
-    // Held on the entry itself, so the root pass of a system-wide apply and
-    // the user's own runs wait for each other.
-    let held = fs::File::open(entry)?;
-    held.lock()?;
     let mut lock = read_lock(&path)?;
     for (name, locked) in records {
         if let Some(spec) = lockable(name) {
@@ -251,7 +250,11 @@ fn digest(spec: &PackageSpec) -> String {
 }
 
 fn declared(entry: &Path) -> Result<PackagesConfig> {
-    let evaluated = entry::evaluate(entry)?;
+    from_evaluated(&entry::evaluate(entry)?)
+}
+
+/// The packages that the evaluated program `evaluated` declares.
+pub(crate) fn from_evaluated(evaluated: &Evaluated) -> Result<PackagesConfig> {
     let declared: Declared = evaluated.get(&AttrPath::root()).map_err(stav_error)?;
 
     let mut packages: HashMap<String, PackageSpec> = declared

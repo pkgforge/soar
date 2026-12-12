@@ -2,6 +2,7 @@ pub mod annotations;
 pub mod config;
 pub mod config_stav;
 pub mod display;
+pub mod edit;
 pub mod entry;
 pub mod error;
 pub mod migrate;

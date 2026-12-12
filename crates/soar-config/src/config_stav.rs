@@ -8,7 +8,7 @@ use std::{
 
 use serde::Deserialize;
 use soar_utils::system::platform;
-use stav::AttrPath;
+use stav::{AttrPath, Evaluated};
 
 use crate::{
     config::{Config, resolve_soar_root},
@@ -79,7 +79,11 @@ struct RepositoryBlock {
 /// Reads the settings of the program whose entry file is `entry`, for the
 /// given mode. The result still has to be resolved.
 pub fn load(entry: &Path, system_mode: bool) -> Result<Config> {
-    let evaluated = entry::evaluate(entry)?;
+    from_evaluated(&entry::evaluate(entry)?, system_mode)
+}
+
+/// Reads the settings of an evaluated program, for the given mode.
+pub(crate) fn from_evaluated(evaluated: &Evaluated, system_mode: bool) -> Result<Config> {
     let declared: Declared = evaluated.get(&AttrPath::root()).map_err(stav_error)?;
     declared.into_config(system_mode)
 }
