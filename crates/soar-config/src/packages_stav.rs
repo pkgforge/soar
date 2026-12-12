@@ -22,11 +22,13 @@ use stav::{
     AttrPath, Diagnostics, Evaluated, Host, HostModule, HostValues, ImportRoot, Limits, RootSpec,
     Source, SymbolType, Value,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     error::{ConfigError, Result},
-    packages::{Locked, PackageDefaults, PackageOptions, PackageSpec, PackagesConfig},
+    packages::{
+        Locked, PackageDefaults, PackageOptions, PackageSpec, PackagesConfig, ResolvedPackage,
+    },
     utils::write_atomic,
 };
 
@@ -39,6 +41,8 @@ const LOCK_PRELUDE: &str = "\
 struct Entry {
   version:  Str
   repo:     Option<Str>
+  pkg_id:   Option<Str>
+  family:   Option<Str>
   url:      Option<Str>
   bsum:     Option<Str>
   layout:   Option<Str>
@@ -75,6 +79,8 @@ struct Declared {
 struct Entry {
     version: String,
     repo: Option<String>,
+    pkg_id: Option<String>,
+    family: Option<String>,
     url: Option<String>,
     bsum: Option<String>,
     layout: Option<String>,
@@ -86,6 +92,8 @@ impl Entry {
         Self {
             version: locked.version,
             repo: locked.repo,
+            pkg_id: locked.pkg_id,
+            family: locked.family,
             url: locked.url,
             bsum: locked.bsum,
             layout: locked.layout,
@@ -97,6 +105,8 @@ impl Entry {
         Locked {
             version: self.version,
             repo: self.repo,
+            pkg_id: self.pkg_id,
+            family: self.family,
             url: self.url,
             bsum: self.bsum,
             layout: self.layout,
@@ -143,7 +153,12 @@ pub fn load(entry: &Path) -> Result<PackagesConfig> {
 /// A package whose declaration names its own version is left out, since the
 /// user decides its version. Entries for packages no longer declared that way
 /// are dropped.
-pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
+///
+/// `read` holds the declarations as soar read them before it installed
+/// anything. A record is left out when its declaration changed since then, or
+/// when another run changed its lock entry, so a slow run cannot undo a newer
+/// one or tie a download to a declaration that did not ask for it.
+pub fn record(entry: &Path, records: &[(String, Locked)], read: &[ResolvedPackage]) -> Result<()> {
     let config = declared(entry)?;
     let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
 
@@ -154,11 +169,27 @@ pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
     held.lock()?;
     let mut lock = read_lock(&path)?;
     for (name, locked) in records {
-        if let Some(spec) = lockable(name) {
-            lock.entry(name.clone())
-                .or_default()
-                .insert(ARCH.to_owned(), Entry::new(locked.clone(), digest(spec)));
+        let Some(spec) = lockable(name) else {
+            continue;
+        };
+        let declared = digest(spec);
+        let current = lock
+            .get(name)
+            .and_then(|by_arch| by_arch.get(ARCH))
+            .filter(|entry| entry.declared == declared)
+            .map(|entry| entry.clone().locked());
+        let unchanged = read.iter().any(|pkg| {
+            pkg.name == *name
+                && pkg.declared.as_deref() == Some(declared.as_str())
+                && pkg.locked == current
+        });
+        if !unchanged {
+            warn!("{name} changed while soar ran, so the lock file keeps what it records for it");
+            continue;
         }
+        lock.entry(name.clone())
+            .or_default()
+            .insert(ARCH.to_owned(), Entry::new(locked.clone(), declared));
     }
     for (name, by_arch) in &mut lock {
         if lockable(name).is_none() {
@@ -173,10 +204,14 @@ pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
     }
     let rendered = render_lock(&lock);
     if exists && fs::read_to_string(&path)? == rendered {
-        return Ok(());
+        return keep_owner(entry, &path);
     }
-    write_atomic(&path, &rendered)?;
-    keep_owner(entry, &path)?;
+    // The file may be in place even when a later step of the write failed.
+    let written = write_atomic(&path, &rendered);
+    if path.exists() {
+        keep_owner(entry, &path)?;
+    }
+    written?;
     info!("Updated {}", path.display());
     Ok(())
 }
@@ -207,7 +242,7 @@ fn names_no_version(spec: &PackageSpec) -> bool {
 /// A digest of where a declaration says to get its package, so a lock entry
 /// is only used while that stays as it was.
 #[allow(deprecated)]
-fn digest(spec: &PackageSpec) -> String {
+pub(crate) fn digest(spec: &PackageSpec) -> String {
     let PackageSpec::Detailed(opts) = spec else {
         return hash_string("")[..16].to_owned();
     };
@@ -226,6 +261,12 @@ fn digest(spec: &PackageSpec) -> String {
             opts.include_prerelease.map(|b| b.to_string()),
         ),
         ("version_command", opts.version_command.clone()),
+        (
+            "bsum",
+            opts.bsum
+                .as_ref()
+                .map(|sum| sum.trim().to_ascii_lowercase()),
+        ),
         ("repo", opts.repo.clone()),
         ("family", opts.family.clone()),
         ("pkg_id", opts.pkg_id.clone()),
@@ -386,6 +427,8 @@ fn render_lock(lock: &Recorded) -> String {
             let fields = [
                 ("version", Some(&entry.version)),
                 ("repo", entry.repo.as_ref()),
+                ("pkg_id", entry.pkg_id.as_ref()),
+                ("family", entry.family.as_ref()),
                 ("url", entry.url.as_ref()),
                 ("bsum", entry.bsum.as_ref()),
                 ("layout", entry.layout.as_ref()),

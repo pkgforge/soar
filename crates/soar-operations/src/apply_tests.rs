@@ -88,7 +88,7 @@ fn entry(version: &str, bsum: &str, provides: &str) -> String {
     )
 }
 
-/// Records `foo` as installed.
+/// Records `foo` as installed, without a checksum when `checksum` is empty.
 fn installed(fx: &Fixture, repo: &str, version: &str, checksum: &str, url: Option<&str>) {
     fx.ctx
         .diesel_core_db()
@@ -101,7 +101,7 @@ fn installed(fx: &Fixture, repo: &str, version: &str, checksum: &str, url: Optio
                     pkg_id: (repo != "local").then_some("foo"),
                     pkg_name: "foo",
                     version,
-                    checksum: Some(checksum),
+                    checksum: (!checksum.is_empty()).then_some(checksum),
                     download_url: url,
                     installed_path: "/packages/foo",
                     installed_date: "2026-12-12 00:00:00",
@@ -118,6 +118,8 @@ fn locked(version: &str) -> Locked {
     Locked {
         version: version.to_owned(),
         repo: Some(REPO.to_owned()),
+        pkg_id: None,
+        family: None,
         url: None,
         bsum: None,
         layout: None,
@@ -204,6 +206,31 @@ async fn a_dropped_version_installs_from_its_locked_url_while_the_layout_matches
 }
 
 #[tokio::test]
+async fn a_dropped_version_is_not_installed_as_another_package_of_its_name() {
+    let fx =
+        fixture(&[entry("2.0", "bb", "foo").replace(r#""pkg_id":"foo""#, r#""pkg_id":"other""#)]);
+    let newest = find_in_metadata(
+        fx.ctx.metadata_manager().await.unwrap(),
+        &declared(None),
+        None,
+        None,
+    )
+    .unwrap();
+    let lock = Locked {
+        pkg_id: Some("foo".to_owned()),
+        url: Some("https://example.com/foo-1.0.tar.xz".to_owned()),
+        bsum: Some("aa".to_owned()),
+        layout: Some(newest[0].layout_digest()),
+        ..locked("1.0")
+    };
+
+    let diff = diff_of(&fx, declared(Some(lock))).await;
+
+    assert!(diff.to_install.is_empty());
+    assert_eq!(diff.not_found.len(), 1);
+}
+
+#[tokio::test]
 async fn a_dropped_version_laid_out_differently_now_is_not_installed() {
     let fx = fixture(&[entry("2.0", "bb", "foo-renamed")]);
     let lock = Locked {
@@ -270,6 +297,8 @@ async fn another_build_of_the_locked_version_is_installed_again() {
 fn url_lock(url: &str) -> Locked {
     Locked {
         repo: None,
+        pkg_id: None,
+        family: None,
         url: Some(url.to_owned()),
         bsum: Some("aa".to_owned()),
         ..locked("1.0")
@@ -298,6 +327,17 @@ async fn a_locked_url_package_at_its_url_stays() {
 async fn a_locked_url_package_of_another_build_is_installed_again() {
     let fx = fixture(&[]);
     installed(&fx, "local", "1.0", "bb", Some("https://a.example/foo"));
+
+    let diff = diff_of(&fx, url_declared(url_lock("https://a.example/foo"))).await;
+
+    assert!(diff.in_sync.is_empty() && diff.to_lock.is_empty());
+    assert_eq!(target(&diff.to_update).bsum.as_deref(), Some("aa"));
+}
+
+#[tokio::test]
+async fn an_install_without_a_checksum_is_checked_against_the_lock() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1.0", "", Some("https://a.example/foo"));
 
     let diff = diff_of(&fx, url_declared(url_lock("https://a.example/foo"))).await;
 
@@ -376,7 +416,10 @@ async fn only_the_install_that_succeeded_is_recorded() {
 
     let records = installed_locks(
         fx.ctx.diesel_core_db().unwrap(),
-        &[package(REPO), package("other")],
+        &[
+            ("foo".to_owned(), package(REPO)),
+            ("foo".to_owned(), package("other")),
+        ],
         &[succeeded],
     );
 
@@ -452,4 +495,95 @@ async fn an_apply_records_what_it_installs_and_installs_it_again_from_the_lock()
     let again = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
     assert!(again.to_install.is_empty() && again.to_update.is_empty());
     assert_eq!(again.in_sync.len(), 1);
+}
+
+fn commanded(url: &str) -> ResolvedPackage {
+    ResolvedPackage {
+        url: Some(url.to_owned()),
+        version_command: Some("echo 1.0".to_owned()),
+        ..declared(None)
+    }
+}
+
+#[tokio::test]
+async fn a_version_command_at_the_installed_version_and_url_is_in_sync() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1.0", "aa", Some("https://a.example/foo-1.0"));
+
+    let diff = diff_of(&fx, commanded("https://a.example/foo-{version}")).await;
+
+    assert!(diff.to_update.is_empty() && diff.to_install.is_empty());
+    assert_eq!(diff.in_sync.len(), 1);
+}
+
+#[tokio::test]
+async fn a_version_command_at_the_installed_version_from_another_url_installs_it() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1.0", "aa", Some("https://a.example/foo-1.0"));
+
+    let diff = diff_of(&fx, commanded("https://b.example/foo-{version}")).await;
+
+    assert!(diff.in_sync.is_empty() && diff.to_lock.is_empty());
+    let changes: Vec<_> = diff
+        .to_install
+        .iter()
+        .chain(&diff.to_update)
+        .cloned()
+        .collect();
+    assert_eq!(target(&changes).download_url, "https://b.example/foo-1.0");
+}
+
+#[tokio::test]
+async fn a_version_command_at_the_installed_version_from_another_path_installs_it() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1.0", "aa", Some("https://a.example/foo-1.0"));
+
+    let diff = diff_of(&fx, commanded("https://a.example/mirror/foo-{version}")).await;
+
+    assert!(diff.in_sync.is_empty() && diff.to_lock.is_empty());
+    let changes: Vec<_> = diff
+        .to_install
+        .iter()
+        .chain(&diff.to_update)
+        .cloned()
+        .collect();
+    assert_eq!(
+        target(&changes).download_url,
+        "https://a.example/mirror/foo-1.0"
+    );
+}
+
+#[tokio::test]
+async fn an_unchanged_ghcr_install_is_in_sync() {
+    let fx = fixture(&[]);
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    pkg_family: Some("owner.foo"),
+                    version: "1.0",
+                    download_url: Some(""),
+                    installed_path: "/packages/foo",
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let pkg = ResolvedPackage {
+        url: Some("ghcr.io/owner/foo:1.0".to_owned()),
+        ..declared(None)
+    };
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(diff.to_update.is_empty() && diff.to_install.is_empty());
+    assert_eq!(diff.in_sync.len(), 1);
 }

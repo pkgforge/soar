@@ -23,6 +23,8 @@ fn an_update_moves_only_the_lock_of_the_declared_source() {
         locked: Some(Locked {
             version: "1.0".to_owned(),
             repo: Some("main".to_owned()),
+            pkg_id: None,
+            family: None,
             url: None,
             bsum: None,
             layout: None,
@@ -31,6 +33,28 @@ fn an_update_moves_only_the_lock_of_the_declared_source() {
     };
     assert!(declares(&locked_to_main, &package("main")));
     assert!(!declares(&locked_to_main, &package("other")));
+
+    let locked_to_alpha = ResolvedPackage {
+        locked: Some(Locked {
+            version: "1.0".to_owned(),
+            repo: Some("main".to_owned()),
+            pkg_id: Some("alpha.foo".to_owned()),
+            family: Some("alpha".to_owned()),
+            url: None,
+            bsum: None,
+            layout: None,
+        }),
+        ..declared()
+    };
+    let of = |family: &str| {
+        Package {
+            pkg_id: Some(format!("{family}.foo")),
+            pkg_family: Some(family.to_owned()),
+            ..package("main")
+        }
+    };
+    assert!(declares(&locked_to_alpha, &of("alpha")));
+    assert!(!declares(&locked_to_alpha, &of("beta")));
 
     let from_url = ResolvedPackage {
         url: Some("https://example.com/foo".to_owned()),

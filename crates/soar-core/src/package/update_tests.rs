@@ -83,3 +83,57 @@ fn a_resolver_failure_aborts_instead_of_guessing() {
     let root = std::path::PathBuf::from("/tmp/root");
     assert!(partition_old_versions(&rows, &roots(&root, &root)).is_err());
 }
+
+#[test]
+fn an_old_record_naming_the_new_install_another_way_keeps_its_directory() {
+    use soar_db::{models::core::NewPackage, repository::core::CoreRepository};
+
+    use crate::database::{connection::DieselDatabase, models::Package};
+
+    let root = tempdir().unwrap();
+    let store = root.path().join("store");
+    let dir = store.join("foo-1.0-abc");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("foo"), "new").unwrap();
+    std::os::unix::fs::symlink(&store, root.path().join("alias")).unwrap();
+    let alias_dir = root.path().join("alias/foo-1.0-abc");
+
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    for path in [&dir, &alias_dir] {
+        db.with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    version: "1.0",
+                    installed_path: &path.to_string_lossy(),
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    }
+    let mut config = soar_config::config::Config::default_config::<&str>(&[]);
+    let profile = config.profile.get_mut("default").unwrap();
+    profile.packages_path = Some(store.display().to_string());
+    let package = Package {
+        pkg_name: "foo".to_owned(),
+        repo_name: "local".to_owned(),
+        version: "1.0".to_owned(),
+        ..Default::default()
+    };
+
+    super::remove_old_versions(&package, &db, false, &config).unwrap();
+
+    assert_eq!(fs::read_to_string(dir.join("foo")).unwrap(), "new");
+    let left = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap();
+    assert_eq!(left.len(), 1);
+}

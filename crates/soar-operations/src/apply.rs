@@ -66,7 +66,10 @@ pub async fn compute_diff(
     let metadata_mgr = ctx.metadata_manager().await?;
     let diesel_db = ctx.diesel_core_db()?.clone();
 
-    let mut diff = ApplyDiff::default();
+    let mut diff = ApplyDiff {
+        read: resolved.to_vec(),
+        ..Default::default()
+    };
     let mut declared_keys: DeclaredKeys = HashSet::new();
 
     for pkg in resolved {
@@ -78,8 +81,17 @@ pub async fn compute_diff(
             continue;
         }
 
-        // A declaration that names no version takes what the lock records.
+        // A declaration that names no version takes what the lock records,
+        // and is looked up as the package the lock records.
         let locked = pkg.locked.as_ref().filter(|_| pkg.version.is_none());
+        let identified;
+        let pkg = match locked {
+            Some(l) => {
+                identified = with_identity(pkg, l);
+                &identified
+            }
+            None => pkg,
+        };
         let version = pkg
             .version
             .as_deref()
@@ -150,8 +162,8 @@ pub async fn compute_diff(
             && !sum.eq_ignore_ascii_case(locked_sum)
         {
             diff.not_found.push(format!(
-                "{} ({} in {} is not the build the lock file records; `soar update {}` \
-                 accepts it)",
+                "{} ({} in {} is not the build the lock file records; remove the \
+                 entry of {} from the lock file to accept it)",
                 pkg.name, metadata_pkg.version, metadata_pkg.repo_name, pkg.name
             ));
             continue;
@@ -301,12 +313,16 @@ pub async fn execute_apply(
             }
         }
 
+        let lockable: Vec<(String, Package)> = diff
+            .to_install
+            .iter()
+            .map(|(pkg, target)| (pkg.name.clone(), target.package.clone()))
+            .collect();
         let targets: Vec<InstallTarget> = diff
             .to_install
             .into_iter()
             .map(|(_, target)| target)
             .collect();
-        let lockable: Vec<Package> = targets.iter().map(|t| t.package.clone()).collect();
 
         let options = InstallOptions {
             no_verify,
@@ -355,12 +371,16 @@ pub async fn execute_apply(
             }
         }
 
+        let lockable: Vec<(String, Package)> = diff
+            .to_update
+            .iter()
+            .map(|(pkg, target)| (pkg.name.clone(), target.package.clone()))
+            .collect();
         let targets: Vec<InstallTarget> = diff
             .to_update
             .into_iter()
             .map(|(_, target)| target)
             .collect();
-        let lockable: Vec<Package> = targets.iter().map(|t| t.package.clone()).collect();
 
         let options = InstallOptions {
             no_verify,
@@ -434,7 +454,7 @@ pub async fn execute_apply(
         }
     }
 
-    record_lock(&to_lock, packages_path);
+    record_lock(&to_lock, &diff.read, packages_path);
 
     ctx.events().emit(SoarEvent::ApplyComplete {
         installed: installed_count,
@@ -454,8 +474,8 @@ pub async fn execute_apply(
 /// Records in the lock file beside `packages_path` what is installed for
 /// declared packages. A lock that cannot be written is reported, not fatal:
 /// the packages are installed either way.
-pub fn record_lock(records: &[(String, Locked)], packages_path: &str) {
-    if let Err(e) = PackagesConfig::record_locked(records, Some(packages_path)) {
+pub fn record_lock(records: &[(String, Locked)], read: &[ResolvedPackage], packages_path: &str) {
+    if let Err(e) = PackagesConfig::record_locked(records, read, Some(packages_path)) {
         warn!("Failed to update the lock file: {e}");
     }
 }
@@ -476,10 +496,20 @@ fn installed_lock(installed: &InstalledPackage, package: Option<&Package>) -> Lo
     Locked {
         version: installed.version.clone(),
         repo: (!local).then(|| installed.repo_name.clone()),
-        url: url.filter(|url| url.starts_with("https://") || url.starts_with("http://")),
+        pkg_id: package.filter(|_| !local).and_then(|p| p.pkg_id.clone()),
+        family: package
+            .filter(|_| !local)
+            .and_then(|p| p.pkg_family.clone()),
+        url: url.filter(|url| is_web_url(url)),
         bsum: installed.checksum.clone(),
         layout: package.filter(|_| !local).map(Package::layout_digest),
     }
+}
+
+/// Whether `url` is an HTTP(S) URL, with its scheme in any letter case.
+fn is_web_url(url: &str) -> bool {
+    let scheme = url.split_once("://").map(|(scheme, _)| scheme);
+    scheme.is_some_and(|s| s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http"))
 }
 
 /// The install of `pkg` at the version its lock records, from the locked
@@ -513,12 +543,14 @@ fn installed_at_lock(
     }))
 }
 
-/// Whether `installed` is not known to differ from the build `locked`
-/// records: their checksums agree, or one of them is not known.
+/// Whether `installed` is the build `locked` records: their checksums agree,
+/// or the lock records none. An install without a checksum is not known to
+/// be the locked build, so it is installed again and checked.
 fn has_locked_sum(installed: &InstalledPackage, locked: &Locked) -> bool {
     match (&locked.bsum, &installed.checksum) {
         (Some(want), Some(have)) => want.eq_ignore_ascii_case(have),
-        _ => true,
+        (Some(_), None) => false,
+        (None, _) => true,
     }
 }
 
@@ -574,12 +606,12 @@ fn expect_locked_sum(package: &mut Package, locked: Option<&Locked>) {
 /// the name it is declared under.
 pub(crate) fn installed_locks(
     diesel_db: &DieselDatabase,
-    packages: &[Package],
+    packages: &[(String, Package)],
     installed: &[InstalledInfo],
 ) -> Vec<(String, Locked)> {
     packages
         .iter()
-        .filter(|p| {
+        .filter(|(_, p)| {
             installed.iter().any(|i| {
                 i.pkg_name == p.pkg_name
                     && i.pkg_family == p.pkg_family
@@ -587,7 +619,7 @@ pub(crate) fn installed_locks(
                     && i.version == p.version
             })
         })
-        .filter_map(|p| {
+        .filter_map(|(declared, p)| {
             let row = diesel_db.with_conn(|conn| {
                 CoreRepository::find_exact(
                     conn,
@@ -599,7 +631,7 @@ pub(crate) fn installed_locks(
                 )
             });
             match row {
-                Ok(Some(row)) => Some((p.pkg_name.clone(), installed_lock(&row.into(), Some(p)))),
+                Ok(Some(row)) => Some((declared.clone(), installed_lock(&row.into(), Some(p)))),
                 Ok(None) => None,
                 Err(e) => {
                     warn!(
@@ -628,8 +660,19 @@ type DeclaredKeys = HashSet<(String, Option<String>, Option<String>, Option<Stri
 /// Reading it is the whole point of keeping the field, so the deprecation is
 /// answered once here rather than at every use.
 #[allow(deprecated)]
-fn declared_pkg_id(pkg: &ResolvedPackage) -> Option<&str> {
+pub(crate) fn declared_pkg_id(pkg: &ResolvedPackage) -> Option<&str> {
     pkg.pkg_id.as_deref()
+}
+
+/// `pkg` with the package id and family that `locked` records, where it
+/// names none itself.
+#[allow(deprecated)]
+fn with_identity(pkg: &ResolvedPackage, locked: &Locked) -> ResolvedPackage {
+    ResolvedPackage {
+        pkg_id: pkg.pkg_id.clone().or_else(|| locked.pkg_id.clone()),
+        family: pkg.family.clone().or_else(|| locked.family.clone()),
+        ..pkg.clone()
+    }
 }
 
 fn declared_key(pkg: &ResolvedPackage) -> (String, Option<String>, Option<String>, Option<String>) {
@@ -727,8 +770,17 @@ fn handle_local_package(
             .unwrap_or(&result.version)
             .to_string();
 
+        let download_url = result.download_url.or_else(|| {
+            pkg.url
+                .as_ref()
+                .map(|url| substitute_placeholders(url, Some(&version), pkg.arch_map.as_ref()))
+        });
+
         if let Some(ref existing) = installed
             && existing.version == version
+            && download_url
+                .as_deref()
+                .is_none_or(|url| !is_other_download(existing, url))
         {
             let declared = pkg
                 .version
@@ -742,22 +794,12 @@ fn handle_local_package(
             return Ok(());
         }
 
-        let download_url = match result.download_url {
-            Some(url) => url,
-            None => {
-                match &pkg.url {
-                    Some(url) => {
-                        substitute_placeholders(url, Some(&version), pkg.arch_map.as_ref())
-                    }
-                    None => {
-                        diff.not_found.push(format!(
-                            "{} (version_command returned no URL and no url field configured)",
-                            pkg.name
-                        ));
-                        return Ok(());
-                    }
-                }
-            }
+        let Some(download_url) = download_url else {
+            diff.not_found.push(format!(
+                "{} (version_command returned no URL and no url field configured)",
+                pkg.name
+            ));
+            return Ok(());
         };
 
         let mut url_pkg = UrlPackage::from_remote(
@@ -794,7 +836,9 @@ fn handle_local_package(
         };
 
         // A floating declaration keeps what is installed from this source, so
-        // only `soar update` asks the forge for a newer release.
+        // only `soar update` asks the forge for a newer release. A download
+        // does not tell whether it was a prerelease, so it is only locked when
+        // the declaration accepts one.
         if pkg.floats_on_forge()
             && let Some(ref existing) = installed
             && existing
@@ -802,7 +846,11 @@ fn handle_local_package(
                 .as_deref()
                 .is_some_and(|url| source.accepts_download_url(url))
         {
-            local_in_sync(diff, pkg, existing);
+            if pkg.include_prerelease == Some(true) {
+                local_in_sync(diff, pkg, existing);
+            } else {
+                diff.in_sync.push(format!("{} (local)", pkg.name));
+            }
             return Ok(());
         }
 
@@ -858,6 +906,16 @@ fn handle_local_package(
     Ok(())
 }
 
+/// Whether `installed` is known to come from another download than `url`.
+/// An install that recorded no URL, such as one pulled from GHCR, is not
+/// known to.
+fn is_other_download(installed: &InstalledPackage, url: &str) -> bool {
+    installed
+        .download_url
+        .as_deref()
+        .is_some_and(|from| !from.is_empty() && from != url)
+}
+
 /// Adds a URL package to the diff by how it compares with what is installed.
 fn push_url_status(
     url_pkg: &UrlPackage,
@@ -904,7 +962,7 @@ fn check_url_package_status(
         .cloned();
 
     if let Some(existing) = installed {
-        if url_pkg.version != existing.version {
+        if url_pkg.version != existing.version || is_other_download(&existing, &url_pkg.url) {
             let target = create_url_install_target(url_pkg, pkg, Some(existing));
             Ok(UrlPackageStatus::ToUpdate(target))
         } else {

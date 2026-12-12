@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use soar_config::config::Config;
 use soar_db::repository::core::CoreRepository;
-use soar_utils::fs::remove_contained_dir;
+use soar_utils::{fs::remove_contained_dir, path::is_same_path};
 use tracing::warn;
 
 use super::remove::path_inside_packages;
@@ -67,7 +67,7 @@ pub fn remove_old_versions(
         ..
     } = package;
 
-    let old_packages = db.with_conn(|conn| {
+    let (latest, old_packages) = db.with_conn(|conn| {
         CoreRepository::get_old_package_paths(
             conn,
             pkg_id.as_deref(),
@@ -92,7 +92,12 @@ pub fn remove_old_versions(
     // A filesystem failure aborts before any record is deleted.
     let mut cleared = Vec::new();
     for (id, installed_path, profile) in &clear {
-        if installed_path.exists() {
+        // The newest install may name the same directory another way, through
+        // a symlink, and that directory is its own.
+        let is_latest = latest
+            .as_deref()
+            .is_some_and(|latest| is_same_path(Path::new(latest), installed_path));
+        if installed_path.exists() && !is_latest {
             // The deletion stays bound to open descriptors, so a link
             // swapped in along the path fails it instead of redirecting it.
             let root = packages_root(profile)?;

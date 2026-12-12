@@ -330,7 +330,8 @@ file with your configuration, so that other machines install the same
 versions.
 
 For each package, the lock records the version, the download URL, the BLAKE3
-checksum of the download, and the repository of a repository package. `soar apply` installs exactly
+checksum of the download, and for a repository package, the repository and
+the id and family of the package. `soar apply` installs exactly
 that. It does not look for newer versions, and it does not run a
 `version_command` again. If the download does not match the recorded
 checksum, soar does not install it. `soar update` installs newer versions and
@@ -338,7 +339,7 @@ records them in the lock.
 
 The lock applies only to packages whose declarations name no version. A
 version you write always wins. If you change where a declaration gets its
-package, such as its `url`, `github`, `asset_pattern` or `repo`, soar ignores
+package, such as its `url`, `github`, `asset_pattern`, `bsum` or `repo`, soar ignores
 the old record and resolves the package again on the next apply. When you
 remove a declaration, the next apply removes its record.
 
@@ -347,11 +348,17 @@ version stays as it is. On a machine without it, soar downloads the locked URL
 and checks it against the locked checksum. It does this only while the newest
 entry of the package installs it the same way, with the same binaries, files
 and side files, which the `layout` digest in the lock records. If that is not
-the case, if the download is not available,
-or the repository has a different build of the locked version, `soar apply`
-reports the package and does not install it. Run `soar update <name>` to
-install the newest version from the same repository and record it in the
-lock.
+the case, or if the download is not available, `soar apply` reports the
+package and does not install it. Run `soar update <name>` to install the
+newest version from the same repository and record it in the lock. If the
+repository has a different build of the locked version, `soar apply` also
+reports the package. To accept that build, remove the entry of the package
+from the lock file.
+
+While a repository still lists the locked version, its entry decides how soar
+installs it, and the lock only checks that the download is the locked build.
+A repository that fixes the binaries or files of an entry changes the install
+without a change of version.
 
 Each architecture has its own record, so machines of different architectures
 can share one lock file. A `packages.toml` has no lock file. Soar writes

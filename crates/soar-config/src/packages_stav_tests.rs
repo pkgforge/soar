@@ -183,6 +183,8 @@ fn locked(version: &str) -> Locked {
     Locked {
         version: version.to_owned(),
         repo: None,
+        pkg_id: None,
+        family: None,
         url: None,
         bsum: None,
         layout: None,
@@ -194,6 +196,12 @@ fn records(items: &[(&str, Locked)]) -> Vec<(String, Locked)> {
         .iter()
         .map(|(name, locked)| (name.to_string(), locked.clone()))
         .collect()
+}
+
+/// Records `records` against the declarations as they are now, as a run
+/// that read them just before does.
+fn record_read(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
+    record(entry, records, &load(entry)?.resolved_packages())
 }
 
 #[test]
@@ -211,7 +219,7 @@ fn a_recorded_package_is_locked_without_changing_its_declaration() {
         ..locked("1.2.0")
     };
 
-    record(
+    record_read(
         &entry,
         &records(&[("bat", bat.clone()), ("tool", tool.clone())]),
     )
@@ -238,7 +246,7 @@ fn a_changed_declaration_outdates_what_was_recorded() {
         "soar.stav",
         "package tool { url = \"https://old.example.com/tool\" }\n",
     );
-    record(&entry, &records(&[("tool", locked("1.0"))])).unwrap();
+    record_read(&entry, &records(&[("tool", locked("1.0"))])).unwrap();
 
     write(
         &dir,
@@ -246,6 +254,22 @@ fn a_changed_declaration_outdates_what_was_recorded() {
         "package tool { url = \"https://new.example.com/tool\" }\n",
     );
 
+    assert!(load(&entry).unwrap().locked.is_empty());
+}
+
+#[test]
+fn a_changed_checksum_outdates_what_was_recorded() {
+    let dir = TempDir::new().unwrap();
+    let declare = |bsum: &str| {
+        format!("package tool {{\n  url  = \"https://example.com/tool\"\n  bsum = \"{bsum}\"\n}}\n")
+    };
+    let entry = write(&dir, "soar.stav", &declare("aa"));
+    record_read(&entry, &records(&[("tool", locked("1.0"))])).unwrap();
+
+    write(&dir, "soar.stav", &declare("AA"));
+    assert!(!load(&entry).unwrap().locked.is_empty());
+
+    write(&dir, "soar.stav", &declare("bb"));
     assert!(load(&entry).unwrap().locked.is_empty());
 }
 
@@ -258,7 +282,7 @@ fn a_version_the_user_wrote_is_never_recorded() {
         "packages = [bat@0.23.0]\n\npackage tool {\n  url = \"https://example.com/tool\"\n  version = \"1.0\"\n}\n",
     );
 
-    record(
+    record_read(
         &entry,
         &records(&[("tool", locked("2.0")), ("bat", locked("0.24.0"))]),
     )
@@ -272,14 +296,14 @@ fn a_version_the_user_wrote_is_never_recorded() {
 fn packages_no_longer_declared_leave_the_lock() {
     let dir = TempDir::new().unwrap();
     let entry = write(&dir, "soar.stav", "packages = [bat, fd]\n");
-    record(
+    record_read(
         &entry,
         &records(&[("bat", locked("0.24.0")), ("fd", locked("10.2.0"))]),
     )
     .unwrap();
 
     write(&dir, "soar.stav", "packages = [fd]\n");
-    record(&entry, &[]).unwrap();
+    record_read(&entry, &[]).unwrap();
 
     let recorded = read_lock(&lock_path(&entry)).unwrap();
     assert_eq!(recorded.keys().collect::<Vec<_>>(), ["fd"]);
@@ -337,7 +361,7 @@ fn each_architecture_keeps_its_own_record() {
 
     assert!(load(&entry).unwrap().locked.is_empty());
 
-    record(&entry, &records(&[("tool", locked("1.0"))])).unwrap();
+    record_read(&entry, &records(&[("tool", locked("1.0"))])).unwrap();
 
     let recorded = &read_lock(&lock_path(&entry)).unwrap()["tool"];
     assert_eq!(recorded[other].version, "0.9");
@@ -358,10 +382,43 @@ fn concurrent_records_keep_each_other() {
     std::thread::scope(|scope| {
         for name in &names {
             let entry = &entry;
-            scope.spawn(move || record(entry, &records(&[(name, locked("1.0"))])).unwrap());
+            scope.spawn(move || record_read(entry, &records(&[(name, locked("1.0"))])).unwrap());
         }
     });
 
     let recorded = read_lock(&lock_path(&entry)).unwrap();
     assert_eq!(recorded.len(), names.len());
+}
+
+#[test]
+fn a_declaration_changed_since_it_was_read_is_not_recorded() {
+    let dir = TempDir::new().unwrap();
+    let entry = write(
+        &dir,
+        "soar.stav",
+        "package tool { url = \"https://old.example.com/tool\" }\n",
+    );
+    let read = load(&entry).unwrap().resolved_packages();
+
+    write(
+        &dir,
+        "soar.stav",
+        "package tool { url = \"https://new.example.com/tool\" }\n",
+    );
+    record(&entry, &records(&[("tool", locked("1.0"))]), &read).unwrap();
+
+    assert!(load(&entry).unwrap().locked.is_empty());
+}
+
+#[test]
+fn a_record_does_not_undo_a_newer_entry() {
+    let dir = TempDir::new().unwrap();
+    let entry = write(&dir, "soar.stav", "packages = [tool]\n");
+    record_read(&entry, &records(&[("tool", locked("1.0"))])).unwrap();
+    let read = load(&entry).unwrap().resolved_packages();
+
+    record_read(&entry, &records(&[("tool", locked("2.0"))])).unwrap();
+    record(&entry, &records(&[("tool", locked("1.0"))]), &read).unwrap();
+
+    assert_eq!(load(&entry).unwrap().locked["tool"], locked("2.0"));
 }

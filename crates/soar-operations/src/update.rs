@@ -30,8 +30,8 @@ use soar_events::{SoarEvent, UpdateCheckStatus, UpdateCleanupStage};
 use tracing::{debug, warn};
 
 use crate::{
-    InstallOptions, SoarContext, UpdateInfo, UpdateReport, UrlUpdateInfo,
-    apply::{compute_diff, installed_locks, tracks_own_version},
+    InstallOptions, SoarContext, UpdateInfo, UpdatePlan, UpdateReport, UrlUpdateInfo,
+    apply::{compute_diff, declared_pkg_id, installed_locks, tracks_own_version},
     install::perform_installation,
     progress::next_op_id,
     utils::installed_from_source,
@@ -44,7 +44,7 @@ use crate::{
 pub async fn check_updates(
     ctx: &SoarContext,
     packages: Option<&[String]>,
-) -> SoarResult<Vec<UpdateInfo>> {
+) -> SoarResult<UpdatePlan> {
     debug!("checking for updates");
     let metadata_mgr = ctx.metadata_manager().await?;
     let diesel_db = ctx.diesel_core_db()?.clone();
@@ -148,7 +148,10 @@ pub async fn check_updates(
         }
     }
 
-    Ok(updates)
+    Ok(UpdatePlan {
+        updates,
+        read: resolved_packages,
+    })
 }
 
 /// Installs the newest version of a declared package that is not installed,
@@ -346,13 +349,33 @@ fn check_local_update(
 
     // A declaration that names a family only speaks for that family, so a
     // package of the same name from another one is not updated by it.
-    let resolved = resolved_packages.iter().find(|r| {
+    let declares = |r: &&ResolvedPackage| {
         r.name == pkg.pkg_name
             && r.family
                 .as_deref()
                 .is_none_or(|f| Some(f) == pkg.pkg_family.as_deref())
-            && has_update_source(r)
-    });
+    };
+    let resolved = resolved_packages
+        .iter()
+        .filter(declares)
+        .find(|r| has_update_source(r));
+
+    // A declaration that names its download keeps it, so a newer one found
+    // elsewhere would only be put back by the next apply.
+    if resolved.is_none()
+        && resolved_packages
+            .iter()
+            .filter(declares)
+            .any(|r| r.url.is_some())
+    {
+        ctx.events().emit(SoarEvent::UpdateCheck {
+            pkg_name: pkg.pkg_name.clone(),
+            status: UpdateCheckStatus::Skipped {
+                reason: "its declaration names the download".into(),
+            },
+        });
+        return Ok(None);
+    }
 
     let Some(resolved) = resolved else {
         // Nothing declares this package, but an install from a URL records
@@ -755,19 +778,25 @@ fn check_update_feed(pkg: &InstalledPackage, ctx: &SoarContext) -> SoarResult<Fe
 }
 
 /// Whether `package` is the one the declaration `resolved` names: from the
-/// same kind of source, the same repository and family, and in this tree.
+/// same kind of source, the same repository, family and id, and in this
+/// tree. What the declaration leaves open, its lock decides. A URL install
+/// takes its name in lower case.
 fn declares(resolved: &ResolvedPackage, package: &Package) -> bool {
+    let locked = resolved.locked.as_ref();
     let repo = resolved
         .repo
         .as_ref()
-        .or(resolved.locked.as_ref().and_then(|l| l.repo.as_ref()));
-    resolved.name == package.pkg_name
+        .or(locked.and_then(|l| l.repo.as_ref()));
+    let family = resolved
+        .family
+        .as_deref()
+        .or(locked.and_then(|l| l.family.as_deref()));
+    let pkg_id = declared_pkg_id(resolved).or(locked.and_then(|l| l.pkg_id.as_deref()));
+    resolved.name.eq_ignore_ascii_case(&package.pkg_name)
         && tracks_own_version(resolved) == (package.repo_name == "local")
         && repo.is_none_or(|repo| *repo == package.repo_name)
-        && resolved
-            .family
-            .as_deref()
-            .is_none_or(|f| Some(f) == package.pkg_family.as_deref())
+        && family.is_none_or(|f| Some(f) == package.pkg_family.as_deref())
+        && pkg_id.is_none_or(|id| Some(id) == package.pkg_id.as_deref())
         && (!resolved.system || is_system_mode())
 }
 
@@ -799,26 +828,40 @@ fn get_existing(
 /// cleanup of old versions (unless `keep_old` is true).
 pub async fn perform_update(
     ctx: &SoarContext,
-    updates: Vec<UpdateInfo>,
+    plan: UpdatePlan,
     keep_old: bool,
     no_verify: bool,
 ) -> SoarResult<UpdateReport> {
+    let UpdatePlan {
+        updates,
+        read: resolved_packages,
+    } = plan;
     debug!(
         count = updates.len(),
         keep_old = keep_old,
         "performing updates"
     );
 
-    let resolved_packages = declared_here();
-
-    // Collect URL update tracking info before we consume the updates
+    // The file is written as it is now, so only a declaration that has not
+    // changed since it was read has its version recorded.
+    let current = declared_here();
+    let unchanged = |r: &ResolvedPackage| {
+        current
+            .iter()
+            .any(|c| c.name == r.name && c.declared == r.declared && c.version == r.version)
+    };
     let url_tracking: Vec<(String, String, Option<String>)> = updates
         .iter()
         .filter(|u| u.repo_name == "local")
         .filter_map(|u| {
             resolved_packages
                 .iter()
-                .find(|r| r.name == u.pkg_name && has_update_source(r) && !r.floats_on_forge())
+                .find(|r| {
+                    r.name == u.pkg_name
+                        && has_update_source(r)
+                        && !r.floats_on_forge()
+                        && unchanged(r)
+                })
                 .map(|_| {
                     (
                         u.pkg_name.clone(),
@@ -841,17 +884,19 @@ pub async fn perform_update(
 
     // Only an update of what a declaration names moves its lock entry: a
     // package of the same name from another source is not the declared one.
-    let declared: Vec<Package> = targets
+    let declared: Vec<(String, Package)> = targets
         .iter()
         .zip(&declared_source)
         .filter(|(_, declared_source)| **declared_source)
-        .map(|(t, _)| t.package.clone())
-        .filter(|p| resolved_packages.iter().any(|r| declares(r, p)))
+        .filter_map(|(t, _)| {
+            let declaration = resolved_packages.iter().find(|r| declares(r, &t.package))?;
+            Some((declaration.name.clone(), t.package.clone()))
+        })
         .collect();
     if !declared.is_empty() {
         let diesel_db = ctx.diesel_core_db()?;
         let records = installed_locks(diesel_db, &declared, &install_report.installed);
-        if let Err(e) = PackagesConfig::record_locked(&records, None) {
+        if let Err(e) = PackagesConfig::record_locked(&records, &resolved_packages, None) {
             warn!("Failed to update the lock file: {e}");
         }
     }

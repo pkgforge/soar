@@ -51,13 +51,19 @@ pub struct Locked {
     pub version: String,
     /// The repository it was installed from, for a repository package.
     pub repo: Option<String>,
+    /// The id of the repository package, so another package of the same
+    /// name is not taken for it.
+    pub pkg_id: Option<String>,
+    /// The family of the repository package, for the same reason.
+    pub family: Option<String>,
     /// Where it was downloaded from, for a `url` or forge package.
     pub url: Option<String>,
     /// The BLAKE3 checksum of what was downloaded.
     pub bsum: Option<String>,
     /// For a repository package, a digest of how its entry lays the install
     /// out. A version the repository has dropped is only installed from its
-    /// URL while the newest entry still has the same layout.
+    /// URL while the newest entry still has the same layout. A version the
+    /// repository still lists takes its layout from that entry.
     pub layout: Option<String>,
 }
 
@@ -407,6 +413,9 @@ pub struct ResolvedPackage {
     /// What the lock file records for this package, when its declaration
     /// names no version.
     pub locked: Option<Locked>,
+    /// A digest of the declaration as soar read it. A lock entry is only
+    /// written while the declaration still has this digest.
+    pub declared: Option<String>,
 }
 
 impl PackageSpec {
@@ -454,6 +463,7 @@ impl PackageSpec {
                     system: defaults.and_then(|d| d.system).unwrap_or(false),
                     arch_map: None,
                     locked: None,
+                    declared: None,
                 }
             }
             PackageSpec::Detailed(opts) => {
@@ -514,6 +524,7 @@ impl PackageSpec {
                         .unwrap_or(false),
                     arch_map: opts.arch_map.clone(),
                     locked: None,
+                    declared: None,
                 }
             }
         }
@@ -591,6 +602,7 @@ impl PackagesConfig {
             .map(|(name, spec): (&String, &PackageSpec)| {
                 let mut resolved = spec.resolve(name, self.defaults.as_ref());
                 resolved.locked = self.locked.get(name).cloned();
+                resolved.declared = Some(packages_stav::digest(spec));
                 resolved
             })
             .collect()
@@ -599,13 +611,21 @@ impl PackagesConfig {
     /// Records in the lock file what is installed for declared packages, and
     /// drops entries for packages that are no longer declared.
     ///
+    /// `read` holds the declarations the records come from, as soar read
+    /// them. A record is left out when its declaration or lock entry changed
+    /// since then.
+    ///
     /// A TOML packages file has no lock, so nothing is recorded for it.
-    pub fn record_locked(records: &[(String, Locked)], config_path: Option<&str>) -> Result<()> {
+    pub fn record_locked(
+        records: &[(String, Locked)],
+        read: &[ResolvedPackage],
+        config_path: Option<&str>,
+    ) -> Result<()> {
         let path = Self::resolve_path(config_path)?;
         if !is_stav(&path) || !path.try_exists()? {
             return Ok(());
         }
-        packages_stav::record(&path, records)
+        packages_stav::record(&path, records, read)
     }
 
     /// Update package fields in packages.toml.

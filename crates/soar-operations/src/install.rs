@@ -13,6 +13,7 @@ use minisign_verify::{PublicKey, Signature};
 use soar_config::{config::Config, utils::default_install_patterns};
 use soar_core::{
     SoarResult,
+    constants::INSTALL_MARKER_FILE,
     database::{
         connection::{DieselDatabase, MetadataManager},
         models::{InstalledPackage, Package},
@@ -40,7 +41,7 @@ use soar_package::integrate_package;
 use soar_utils::{
     hash::{calculate_checksum, hash_string},
     lock::FileLock,
-    path::is_safe_component,
+    path::{is_safe_component, is_same_path},
     pattern::apply_sig_variants,
     version::compare_versions,
 };
@@ -1165,10 +1166,16 @@ async fn install_single_package(
         false
     };
 
-    if should_cleanup && install_dir.exists() {
+    let replaced = target.existing_install.as_ref().filter(|e| e.is_installed);
+    let mut kept_links =
+        replaced.map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
+    let mut set_aside = None;
+    if replaced.is_some() {
+        set_aside = SetAside::new(&install_dir, core_db.clone())?;
+    } else if should_cleanup && install_dir.exists() {
         debug!(path = %install_dir.display(), "cleaning up existing installation directory");
-        // An archive may ship its directories read-only, and removing an entry
-        // needs write permission on the directory holding it.
+        // An archive may ship its directories read-only, and removing an
+        // entry needs write permission on the directory holding it.
         make_tree_writable(&install_dir);
         fs::remove_dir_all(&install_dir).map_err(|err| {
             SoarError::Custom(format!(
@@ -1383,7 +1390,7 @@ async fn install_single_package(
 
     installer.keep_downloaded_checksum(downloaded_checksum);
 
-    let record_id = installer
+    let recorded = installer
         .record(
             unlinked,
             eff_portable,
@@ -1392,7 +1399,19 @@ async fn install_single_package(
             eff_portable_share,
             eff_portable_cache,
         )
-        .await?;
+        .await;
+    // A record that fails after it marked the new install installed still
+    // describes the new files, so they stay.
+    let replaced_id = replaced.map(|e| e.id);
+    if recorded.is_ok() || is_recorded(&core_db, pkg, &install_dir, replaced_id) {
+        if let Some(set_aside) = set_aside.take() {
+            set_aside.discard();
+        }
+        if let Some(kept_links) = kept_links.as_mut() {
+            kept_links.done = true;
+        }
+    }
+    let record_id = recorded?;
 
     installer.run_post_install_hook()?;
 
@@ -1415,6 +1434,189 @@ async fn install_single_package(
         "installation complete"
     );
     Ok((install_dir, symlinks, shared))
+}
+
+/// A working install moved aside while its own directory is installed again,
+/// so a download or step that fails before the new install is recorded leaves
+/// it as it was. Dropped before [`SetAside::discard`], it puts the install
+/// back and forgets the pending record of the failed one.
+struct SetAside {
+    dir: PathBuf,
+    aside: PathBuf,
+    db: DieselDatabase,
+    done: bool,
+}
+
+/// The command links of an install that another one replaces. Dropped before
+/// the replacement is recorded, it removes the links into the replacement
+/// and puts these back where nothing else has taken their place since.
+struct KeptLinks {
+    bin: PathBuf,
+    links: Vec<(PathBuf, PathBuf)>,
+    replacement: PathBuf,
+    done: bool,
+}
+
+impl KeptLinks {
+    fn new(bin: &Path, installed: &Path, replacement: &Path) -> Self {
+        Self {
+            bin: bin.to_path_buf(),
+            links: links_into(bin, installed),
+            replacement: replacement.to_path_buf(),
+            done: false,
+        }
+    }
+}
+
+impl Drop for KeptLinks {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        for (link, _) in links_into(&self.bin, &self.replacement) {
+            let _ = fs::remove_file(link);
+        }
+        for (link, target) in &self.links {
+            if link.is_symlink() || link.exists() {
+                continue;
+            }
+            if let Err(err) = std::os::unix::fs::symlink(target, link) {
+                warn!("could not put back the link {}: {err}", link.display());
+            }
+        }
+    }
+}
+
+impl SetAside {
+    /// Moves the install in `dir` aside, if there is one to keep.
+    ///
+    /// An install left aside by a run that was interrupted is still the one to
+    /// keep, unless `dir` holds a complete replacement. Otherwise `dir` holds
+    /// what the interrupted run wrote, which is deleted.
+    fn new(dir: &Path, db: DieselDatabase) -> SoarResult<Option<Self>> {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        let aside = dir.with_file_name(format!(".{name}.replaced"));
+        if aside.exists() {
+            if is_complete_install(dir) {
+                remove_tree(&aside)?;
+            } else if dir.exists() {
+                remove_tree(dir)?;
+            }
+        }
+        if dir.exists() {
+            fs::rename(dir, &aside).with_context(|| format!("moving {} aside", dir.display()))?;
+        }
+        if !aside.exists() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            dir: dir.to_path_buf(),
+            aside,
+            db,
+            done: false,
+        }))
+    }
+
+    /// Deletes the install that was set aside, once its replacement is
+    /// complete.
+    fn discard(mut self) {
+        self.done = true;
+        make_tree_writable(&self.aside);
+        if let Err(err) = fs::remove_dir_all(&self.aside) {
+            warn!("could not remove {}: {err}", self.aside.display());
+        }
+    }
+}
+
+/// Whether `dir` holds an install that was completed: one that soar wrote
+/// files into and then recorded, which removes its install marker.
+fn is_complete_install(dir: &Path) -> bool {
+    !dir.join(INSTALL_MARKER_FILE).exists()
+        && fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+fn remove_tree(path: &Path) -> SoarResult<()> {
+    make_tree_writable(path);
+    fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))?;
+    Ok(())
+}
+
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if self.dir.exists() {
+            make_tree_writable(&self.dir);
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+        if let Err(err) = fs::rename(&self.aside, &self.dir) {
+            warn!(
+                "could not put {} back from {}: {err}",
+                self.dir.display(),
+                self.aside.display()
+            );
+        }
+        let forgotten = self.db.with_conn(|conn| {
+            for pending in CoreRepository::list_broken(conn)? {
+                if is_same_path(Path::new(&pending.installed_path), &self.dir) {
+                    CoreRepository::delete(conn, pending.id)?;
+                }
+            }
+            Ok(())
+        });
+        if let Err(err) = forgotten {
+            warn!(
+                "could not forget the failed install at {}: {err}",
+                self.dir.display()
+            );
+        }
+    }
+}
+
+/// Whether the database records `pkg` as installed in `dir`, by another
+/// record than `replaced`.
+fn is_recorded(db: &DieselDatabase, pkg: &Package, dir: &Path, replaced: Option<u64>) -> bool {
+    db.with_conn(|conn| {
+        CoreRepository::list_filtered(
+            conn,
+            Some(&pkg.repo_name),
+            Some(&pkg.pkg_name),
+            pkg.pkg_id.as_deref(),
+            None,
+            Some(true),
+            None,
+            None,
+            None,
+        )
+    })
+    .is_ok_and(|rows| {
+        rows.iter().any(|row| {
+            Some(row.id as u64) != replaced && is_same_path(Path::new(&row.installed_path), dir)
+        })
+    })
+}
+
+/// The links in `bin` that lead into `dir`, with what each points at. A link
+/// may name `dir` through another path to its parent, and what it points at
+/// need not exist.
+fn links_into(bin: &Path, dir: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let Ok(entries) = fs::read_dir(bin) else {
+        return Vec::new();
+    };
+    let is_dir = |path: &Path| {
+        path == dir
+            || path.file_name() == dir.file_name()
+                && matches!((path.parent(), dir.parent()), (Some(a), Some(b)) if is_same_path(a, b))
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let link = entry.path();
+            let target = fs::read_link(&link).ok()?;
+            target.ancestors().any(is_dir).then_some((link, target))
+        })
+        .collect()
 }
 
 fn verify_signatures(pubkey_str: &str, install_dir: &Path) -> SoarResult<usize> {

@@ -31,6 +31,16 @@ pub fn is_safe_component(name: &str) -> bool {
     matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
+/// Whether `a` and `b` name the same file or directory, also when one of
+/// them reaches it through a symlink.
+pub fn is_same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
 /// Resolves a path string that may contain environment variables
 ///
 /// This method expands environment variables in the format `$VAR` or `${VAR}`, resolves tilde

@@ -111,7 +111,7 @@ pub async fn apply_packages(
 
     if resolved.is_empty() && !answers_with_diff {
         if !dry_run {
-            apply::record_lock(&[], &packages_path.to_string_lossy());
+            apply::record_lock(&[], &[], &packages_path.to_string_lossy());
         }
         if deferred_system.is_empty() {
             info!("No packages declared in configuration");
@@ -164,9 +164,11 @@ pub async fn apply_packages(
 
     if !diff.has_changes() && !diff.has_toml_updates() {
         if !dry_run {
-            apply::record_lock(&diff.to_lock, &packages_path.to_string_lossy());
+            apply::record_lock(&diff.to_lock, &diff.read, &packages_path.to_string_lossy());
         }
-        info!("\nAll packages are in sync!");
+        if diff.not_found.is_empty() {
+            info!("\nAll packages are in sync!");
+        }
         if !deferred_system.is_empty() {
             return apply_system(deferred_system.len());
         }

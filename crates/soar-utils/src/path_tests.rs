@@ -297,3 +297,20 @@ fn test_icons_dir() {
     let icons = icons_dir(true);
     assert_eq!(icons, PathBuf::from("/usr/local/share/icons/hicolor"));
 }
+
+#[test]
+fn a_path_through_a_symlink_is_the_same_path() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let other = root.path().join("other");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&store, root.path().join("alias")).unwrap();
+
+    assert!(super::is_same_path(&store, &root.path().join("alias")));
+    assert!(!super::is_same_path(&store, &other));
+    assert!(super::is_same_path(
+        std::path::Path::new("/missing/a"),
+        std::path::Path::new("/missing/a")
+    ));
+}

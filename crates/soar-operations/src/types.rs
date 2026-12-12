@@ -99,6 +99,16 @@ pub struct RemovedInfo {
     pub version: String,
 }
 
+/// The updates that a check found, with the declarations it read.
+pub struct UpdatePlan {
+    pub updates: Vec<UpdateInfo>,
+    /// The declarations as the check read them. The lock file is only
+    /// updated for those that have not changed when the updates finish, so a
+    /// declaration changed while the user confirms is not given the download
+    /// planned for the old one.
+    pub read: Vec<soar_config::packages::ResolvedPackage>,
+}
+
 pub struct UpdateInfo {
     pub pkg_name: String,
     pub repo_name: String,
@@ -201,6 +211,9 @@ pub struct ApplyDiff {
     pub pending_version_updates: Vec<(String, String)>,
     /// What the lock file records for declared packages already in sync.
     pub to_lock: Vec<(String, soar_config::packages::Locked)>,
+    /// The declarations the diff was computed from. The lock file is only
+    /// updated for those that have not changed since.
+    pub read: Vec<soar_config::packages::ResolvedPackage>,
 }
 
 impl ApplyDiff {
