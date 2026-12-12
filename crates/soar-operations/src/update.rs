@@ -49,11 +49,7 @@ pub async fn check_updates(
     let metadata_mgr = ctx.metadata_manager().await?;
     let diesel_db = ctx.diesel_core_db()?.clone();
 
-    let packages_config = PackagesConfig::load(None).ok();
-    let resolved_packages = packages_config
-        .as_ref()
-        .map(|c| c.resolved_packages())
-        .unwrap_or_default();
+    let resolved_packages = declared_here();
 
     let mut updates = Vec::new();
 
@@ -91,11 +87,9 @@ pub async fn check_updates(
                 .collect();
 
             if installed_pkgs.is_empty()
-                && let Some(declared) = resolved_packages
-                    .iter()
-                    .find(|r| Some(&r.name) == query.name.as_ref())
+                && let Some(declared) = resolved_packages.iter().find_map(|r| narrowed(r, &query))
             {
-                updates.extend(newest_declared(ctx, declared).await?);
+                updates.extend(newest_declared(ctx, &declared).await?);
                 continue;
             }
 
@@ -163,6 +157,46 @@ pub async fn check_updates(
 /// This is how a lock entry that can no longer be installed, because its
 /// repository dropped the version or its build changed, is moved forward. The
 /// package stays in the repository its lock names.
+/// Returns `declared` narrowed to what `query` selects, or `None` when the
+/// query selects something the declaration does not: another name,
+/// repository, family, package id or version.
+// The deprecated package id still selects, as long as queries carry one.
+#[allow(deprecated)]
+fn narrowed(declared: &ResolvedPackage, query: &PackageQuery) -> Option<ResolvedPackage> {
+    fn agree(declared: &mut Option<String>, queried: &Option<String>) -> bool {
+        match (declared.as_ref(), queried) {
+            (Some(d), Some(q)) => d == q,
+            (None, Some(q)) => {
+                *declared = Some(q.clone());
+                true
+            }
+            (_, None) => true,
+        }
+    }
+    if Some(&declared.name) != query.name.as_ref() {
+        return None;
+    }
+    let mut declared = declared.clone();
+    (agree(&mut declared.repo, &query.repo_name)
+        && agree(&mut declared.family, &query.family)
+        && agree(&mut declared.pkg_id, &query.pkg_id)
+        && query
+            .version
+            .as_ref()
+            .is_none_or(|v| declared.version.as_ref() == Some(v)))
+    .then_some(declared)
+}
+
+/// The declared packages that belong to the tree soar runs on. A package
+/// marked `system` is the system-wide pass's, as it is for `soar apply`.
+fn declared_here() -> Vec<ResolvedPackage> {
+    let mut declared = PackagesConfig::load(None)
+        .map(|c| c.resolved_packages())
+        .unwrap_or_default();
+    declared.retain(|pkg| is_system_mode() || !pkg.system);
+    declared
+}
+
 async fn newest_declared(
     ctx: &SoarContext,
     declared: &ResolvedPackage,
@@ -198,6 +232,7 @@ async fn newest_declared(
                 new_version: target.package.version.clone(),
                 target,
                 update_toml_url: None,
+                declared: true,
             }
         })
         .collect())
@@ -296,6 +331,7 @@ fn check_repo_update(
             ..Default::default()
         },
         update_toml_url: None,
+        declared: true,
     }))
 }
 
@@ -492,6 +528,7 @@ fn check_local_update(
         new_version: version,
         target,
         update_toml_url,
+        declared: true,
     }))
 }
 
@@ -616,6 +653,7 @@ fn check_release(
             ..Default::default()
         },
         update_toml_url: None,
+        declared: false,
     }))
 }
 
@@ -712,6 +750,7 @@ fn check_update_feed(pkg: &InstalledPackage, ctx: &SoarContext) -> SoarResult<Fe
             ..Default::default()
         },
         update_toml_url: None,
+        declared: false,
     })))
 }
 
@@ -770,11 +809,7 @@ pub async fn perform_update(
         "performing updates"
     );
 
-    let packages_config = PackagesConfig::load(None).ok();
-    let resolved_packages = packages_config
-        .as_ref()
-        .map(|c| c.resolved_packages())
-        .unwrap_or_default();
+    let resolved_packages = declared_here();
 
     // Collect URL update tracking info before we consume the updates
     let url_tracking: Vec<(String, String, Option<String>)> = updates
@@ -794,7 +829,8 @@ pub async fn perform_update(
         })
         .collect();
 
-    let targets: Vec<InstallTarget> = updates.into_iter().map(|u| u.target).collect();
+    let (targets, declared_source): (Vec<InstallTarget>, Vec<bool>) =
+        updates.into_iter().map(|u| (u.target, u.declared)).unzip();
 
     let options = InstallOptions {
         no_verify,
@@ -807,7 +843,9 @@ pub async fn perform_update(
     // package of the same name from another source is not the declared one.
     let declared: Vec<Package> = targets
         .iter()
-        .map(|t| t.package.clone())
+        .zip(&declared_source)
+        .filter(|(_, declared_source)| **declared_source)
+        .map(|(t, _)| t.package.clone())
         .filter(|p| resolved_packages.iter().any(|r| declares(r, p)))
         .collect();
     if !declared.is_empty() {

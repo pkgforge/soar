@@ -183,11 +183,15 @@ pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
 
 /// Gives the lock file the owner of the entry file when root wrote it, so the
 /// root pass of a system-wide apply does not take a user's lock file away.
+///
+/// A symlinked lock file was written at its target, so the target is the file
+/// that gets its owner back.
 fn keep_owner(entry: &Path, lock: &Path) -> Result<()> {
     let owner = fs::metadata(entry)?;
-    let written = fs::symlink_metadata(lock)?;
+    let file = fs::canonicalize(lock)?;
+    let written = fs::symlink_metadata(&file)?;
     if written.uid() == 0 && (owner.uid(), owner.gid()) != (written.uid(), written.gid()) {
-        lchown(lock, Some(owner.uid()), Some(owner.gid()))?;
+        lchown(&file, Some(owner.uid()), Some(owner.gid()))?;
     }
     Ok(())
 }

@@ -182,15 +182,18 @@ pub async fn compute_diff(
 
         if let Some(ref existing) = existing_install {
             let version_matches = version.is_none_or(|v| existing.version == v);
+            // Another build of the locked version is installed again, so the
+            // lock keeps the build it records.
+            let other_build = locked.is_some_and(|l| !has_locked_sum(existing, l));
 
-            if version_matches && existing.version == metadata_pkg.version {
+            if version_matches && existing.version == metadata_pkg.version && !other_build {
                 diff.in_sync
                     .push(format!("{}@{}", existing.pkg_name, existing.version));
                 diff.to_lock.push((
                     pkg.name.clone(),
                     installed_lock(existing, Some(&metadata_pkg)),
                 ));
-            } else if !existing.pinned || version.is_some() {
+            } else if !existing.pinned || version.is_some() || other_build {
                 let mut resolved_pkg = metadata_pkg.resolve(version);
                 expect_locked_sum(&mut resolved_pkg, locked);
                 let target = create_install_target(pkg, resolved_pkg, Some(existing.clone()));
@@ -506,11 +509,17 @@ fn installed_at_lock(
         pkg.family
             .as_deref()
             .is_none_or(|f| ip.pkg_family.as_deref() == Some(f))
-            && match (&locked.bsum, &ip.checksum) {
-                (Some(want), Some(have)) => want.eq_ignore_ascii_case(have),
-                _ => true,
-            }
+            && has_locked_sum(ip, locked)
     }))
+}
+
+/// Whether `installed` is not known to differ from the build `locked`
+/// records: their checksums agree, or one of them is not known.
+fn has_locked_sum(installed: &InstalledPackage, locked: &Locked) -> bool {
+    match (&locked.bsum, &installed.checksum) {
+        (Some(want), Some(have)) => want.eq_ignore_ascii_case(have),
+        _ => true,
+    }
 }
 
 /// The entries the repositories list for `pkg`, at `version` when given.
@@ -669,6 +678,7 @@ fn handle_local_package(
         if let Some(ref existing) = installed
             && existing.version == locked.version
             && existing.download_url.as_deref() == Some(url.as_str())
+            && has_locked_sum(existing, locked)
         {
             local_in_sync(diff, pkg, existing);
             return Ok(());
