@@ -11,11 +11,15 @@ This page covers the file structure, every package field, advanced features such
 
 ## Configuration File
 
-Create `packages.toml` at `~/.config/soar/packages.toml`:
+Generate `~/.config/soar/packages.stav`:
 
 ```sh
 soar defpackages
 ```
+
+See [Writing Packages in Stav](#writing-packages-in-stav) for its syntax. The
+`packages.toml` format that the rest of this page describes still works, but
+it will be removed in a future release.
 
 ## File Structure
 
@@ -252,6 +256,83 @@ provided for the current architecture, the bare name (`x86_64`/`aarch64`) is
 used as-is. The `{os}` placeholder resolves to the operating system (e.g.
 `linux`), and `{version}` resolves to the package version with any leading
 `v` stripped.
+
+## Writing Packages in Stav
+
+Packages can also be declared in [stav](https://docs.rs/stav), a typed
+configuration language, as `~/.config/soar/packages.stav`. Generate a starter
+file with:
+
+```sh
+soar defpackages
+```
+
+Soar reads `packages.stav` when it sits where `packages.toml` would. If both
+files exist, soar stops and asks you to keep one. `--packages` and
+`SOAR_PACKAGES_CONFIG` accept a `.stav` path too.
+
+### Listing Packages
+
+A package without options needs no block. List it in `packages`, as `name` or
+`name@version`. A name that starts with a digit is written as a string:
+
+```stav
+packages = [bat, fd, jq, yt-dlp, ripgrep@14.1.0, "7z"]
+```
+
+### Packages With Options
+
+A `package` block takes the options of a table in `packages.toml`, with three
+exceptions. There is no `arch_map`, because `self.arch` builds the URL
+directly. Gitea and Forgejo repositories are always written as `gitea`. The
+deprecated `pkg_id` and `install_patterns` are gone. The block label is the
+package name:
+
+```stav
+defaults {
+  profile = "default"
+}
+
+package obsidian {
+  portable { path = "~/.obsidian" }
+}
+
+package gh {
+  github        = "cli/cli"
+  asset_pattern = "gh_*_linux_#{goarch(self.arch)}.tar.gz"
+}
+```
+
+`self.arch` is the architecture soar runs on (`x86_64`, `aarch64` or
+`riscv64`), and `goarch` gives the name Go tools use for it (`amd64`, `arm64`).
+A package may be listed in `packages` and have a block too. If both name a
+version, they must agree.
+
+### Splitting Into Files
+
+Lay the files out however you like. `include` adds what another file
+declares, and `packages` lists from every file are merged:
+
+```stav
+packages = [bat]
+
+include "./dev/tools.stav"
+include "./desktop.stav"
+```
+
+Included files must sit in the directory of `packages.stav` or below it.
+
+### The Lock File
+
+Soar never rewrites the files you write. Where it would write a version back
+into `packages.toml`, it records it in `packages.lock.stav` beside the entry
+file instead. Commit the lock file with your configuration so that other
+machines install the same versions.
+
+Each architecture has its own record, so machines of different architectures
+can share one lock file. A recorded version is used only for a package whose
+declaration names no version, and only while its `url` is unchanged. Changing the declaration makes
+the recorded version obsolete, and soar records a new one on the next apply.
 
 ## Forge Integration
 
@@ -698,13 +779,14 @@ soar apply --packages /path/to/custom-packages.toml
 
 ## Defpackages Command
 
-Generate a template `packages.toml` with examples:
+Generate a starter `packages.stav`:
 
 ```sh
 soar defpackages
 ```
 
-This creates `~/.config/soar/packages.toml` with commented examples showing all available options.
+This creates `~/.config/soar/packages.stav`. It refuses to run when a
+`packages.stav` or `packages.toml` already exists there.
 
 ## Environment Override
 
