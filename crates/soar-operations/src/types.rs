@@ -195,6 +195,8 @@ pub struct ApplyDiff {
     pub not_found: Vec<String>,
     /// Pending version updates for packages.toml (package_name, version).
     pub pending_version_updates: Vec<(String, String)>,
+    /// What the lock file records for declared packages already in sync.
+    pub to_lock: Vec<(String, soar_config::packages::Locked)>,
 }
 
 impl ApplyDiff {

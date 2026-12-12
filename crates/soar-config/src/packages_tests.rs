@@ -230,7 +230,7 @@ firefox = { portable = { home = "~/.firefox-home", config = "~/.firefox-config" 
 #[test]
 fn the_stav_template_is_a_valid_declaration() {
     let dir = tempfile::TempDir::new().unwrap();
-    let entry = dir.path().join("packages.stav");
+    let entry = dir.path().join("soar.stav");
     fs::write(&entry, STAV_TEMPLATE).unwrap();
 
     let config = crate::packages_stav::load(&entry).unwrap();
