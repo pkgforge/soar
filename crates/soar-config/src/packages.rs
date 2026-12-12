@@ -55,6 +55,10 @@ pub struct Locked {
     pub url: Option<String>,
     /// The BLAKE3 checksum of what was downloaded.
     pub bsum: Option<String>,
+    /// For a repository package, a digest of how its entry lays the install
+    /// out. A version the repository has dropped is only installed from its
+    /// URL while the newest entry still has the same layout.
+    pub layout: Option<String>,
 }
 
 /// Default settings for all packages.

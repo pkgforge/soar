@@ -185,6 +185,7 @@ fn locked(version: &str) -> Locked {
         repo: None,
         url: None,
         bsum: None,
+        layout: None,
     }
 }
 
@@ -291,6 +292,7 @@ fn the_lock_reads_back_what_it_wrote() {
             Locked {
                 url: url.map(str::to_owned),
                 bsum: Some("0590037ce2ba".to_owned()),
+                layout: Some("5be1d2a07c3e9f10".to_owned()),
                 ..locked(version)
             },
             "3f9a0c1d".to_owned(),

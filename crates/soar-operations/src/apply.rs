@@ -101,7 +101,8 @@ pub async fn compute_diff(
 
         let mut found_packages = find_in_metadata(metadata_mgr, pkg, repo, version)?;
         // Repositories drop old versions, but the locked download may still
-        // be there. The newest entry of the package describes the rest.
+        // be there. The newest entry of the package describes the rest, which
+        // is only trusted while it lays the install out as the locked one did.
         if found_packages.is_empty()
             && let Some(l) = locked
             && let Some(url) = &l.url
@@ -109,6 +110,7 @@ pub async fn compute_diff(
                 newest_per_identity(find_in_metadata(metadata_mgr, pkg, repo, None)?)
                     .into_iter()
                     .next()
+            && l.layout.as_deref() == Some(package.layout_digest().as_str())
         {
             package.version = l.version.clone();
             package.download_url = url.clone();
@@ -473,6 +475,7 @@ fn installed_lock(installed: &InstalledPackage, package: Option<&Package>) -> Lo
         repo: (!local).then(|| installed.repo_name.clone()),
         url: url.filter(|url| url.starts_with("https://") || url.starts_with("http://")),
         bsum: installed.checksum.clone(),
+        layout: package.filter(|_| !local).map(Package::layout_digest),
     }
 }
 

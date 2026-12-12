@@ -41,6 +41,7 @@ struct Entry {
   repo:     Option<Str>
   url:      Option<Str>
   bsum:     Option<Str>
+  layout:   Option<Str>
   declared: Str
 }
 
@@ -76,6 +77,7 @@ struct Entry {
     repo: Option<String>,
     url: Option<String>,
     bsum: Option<String>,
+    layout: Option<String>,
     declared: String,
 }
 
@@ -86,6 +88,7 @@ impl Entry {
             repo: locked.repo,
             url: locked.url,
             bsum: locked.bsum,
+            layout: locked.layout,
             declared,
         }
     }
@@ -96,6 +99,7 @@ impl Entry {
             repo: self.repo,
             url: self.url,
             bsum: self.bsum,
+            layout: self.layout,
         }
     }
 }
@@ -380,6 +384,7 @@ fn render_lock(lock: &Recorded) -> String {
                 ("repo", entry.repo.as_ref()),
                 ("url", entry.url.as_ref()),
                 ("bsum", entry.bsum.as_ref()),
+                ("layout", entry.layout.as_ref()),
                 ("declared", Some(&entry.declared)),
             ];
             for (key, value) in fields {
