@@ -1397,13 +1397,15 @@ impl PackageInstaller {
                 dl.execute()?
             };
 
-            self.run_post_download_hook()?;
-
+            // Taken before the hook, which may change the file: the checksum
+            // describes what was downloaded.
             let checksum = if PathBuf::from(&file_path).exists() {
                 Some(calculate_checksum(&file_path)?)
             } else {
                 None
             };
+
+            self.run_post_download_hook()?;
 
             let extract_path = PathBuf::from(&extract_dir);
             let extracted = extract_path.exists();
