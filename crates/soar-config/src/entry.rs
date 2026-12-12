@@ -14,7 +14,10 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-use soar_utils::{path::xdg_config_home, stav::label};
+use soar_utils::{
+    path::xdg_config_home,
+    stav::{label, string},
+};
 use stav::{
     AttrPath, Checked, Diagnostics, Evaluated, Host, HostModule, HostValues, ImportRoot, Limits,
     LoadError, Loader, Priority, RelPath, RootSpec, Source, SymbolType, TokenKind, Value,
@@ -36,7 +39,7 @@ pub const FILE_NAME: &str = "soar.stav";
 const HOST_MODULE: &str = "soar/host";
 
 const SETTINGS: &[&str] = &["settings", "profile", "repository"];
-const PACKAGES: &[&str] = &["defaults", "packages", "package"];
+const PACKAGES: &[&str] = &["defaults", "packages", "package", "recipe"];
 
 /// Where soar reads its settings from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +123,19 @@ packages = []
 # package gh {
 #   github        = "cli/cli"
 #   asset_pattern = "gh_*_linux_#{goarch(self.arch)}.tar.gz"
+# }
+
+# A package that no repository has, from its releases. Put
+# `import "soar/host" as host` at the top of the file for `host.arch`.
+#
+# recipe zellij {
+#   update = github(repo = "zellij-org/zellij")
+#
+#   artifact main {
+#     arch    = host.arch
+#     asset   = "zellij-#{self.arch}-unknown-linux-musl.tar.gz"
+#     install = { "zellij" = "bin/zellij" }
+#   }
 # }
 "#;
 
@@ -384,6 +400,27 @@ pub(crate) fn evaluate_with(
     entry: &Path,
     edited: HashMap<PathBuf, String>,
 ) -> std::result::Result<(Checked, Evaluated), Diagnostics> {
+    run(entry, &host(edited))
+}
+
+/// Evaluates the program whose entry file is `entry` with the recipe `name`
+/// at `version`, unless the recipe names its own.
+pub(crate) fn evaluate_recipe_at(entry: &Path, name: &str, version: &str) -> Result<Evaluated> {
+    let mut host = host(HashMap::new());
+    host.implicit_parts.push(Source::new(
+        "soar/version.stav",
+        format!(
+            "recipe.{}.version = default({})\n",
+            label(name),
+            string(version)
+        ),
+    ));
+    run(entry, &host)
+        .map(|(_, evaluated)| evaluated)
+        .map_err(stav_error)
+}
+
+fn run(entry: &Path, host: &Host) -> std::result::Result<(Checked, Evaluated), Diagnostics> {
     let dir = entry.parent().unwrap_or(Path::new("."));
     let mut root = RootSpec::new(
         "Soar",
@@ -397,7 +434,7 @@ pub(crate) fn evaluate_with(
         fields: None,
     };
     let values = HostValues::new().with(HOST_MODULE, "arch", arch);
-    let checked = stav::check(&host(edited), &root)?;
+    let checked = stav::check(host, &root)?;
     let evaluated = checked.eval_with(&Limits::default(), &values)?;
     Ok((checked, evaluated))
 }
@@ -434,6 +471,8 @@ pub(crate) fn host(edited: HashMap<PathBuf, String>) -> Host {
         disk: DiskLoader::default(),
         edited,
     });
+    host.prelude
+        .push(Source::new("soar/types.stav", soar_recipe::TYPES));
     host.prelude.push(Source::new("soar/soar.stav", PRELUDE));
     host.implicit_parts.push(Source::new(
         "soar/host.stav",

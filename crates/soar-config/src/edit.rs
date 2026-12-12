@@ -29,7 +29,7 @@ use crate::{
 
 /// The fields whose entries are written as labelled blocks, such as
 /// `repository name { ... }`.
-const LABELLED: [&str; 3] = ["profile", "repository", "package"];
+const LABELLED: [&str; 4] = ["profile", "repository", "package", "recipe"];
 
 /// A change to the program.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,7 +188,7 @@ impl Edit {
         files.format();
         let program = files.evaluate()?;
         config_stav::from_evaluated(&program.evaluated, is_system_mode())?.resolve()?;
-        packages_stav::from_evaluated(&program.evaluated)?;
+        packages_stav::from_evaluated(&program.evaluated, &files.entry)?;
         files.write()
     }
 

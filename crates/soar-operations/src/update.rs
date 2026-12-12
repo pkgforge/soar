@@ -3,6 +3,7 @@ use std::{collections::HashSet, path::Path};
 use soar_config::{
     config::is_system_mode,
     packages::{PackagesConfig, ResolvedPackage},
+    recipe::Recipe,
 };
 use soar_core::{
     SoarResult,
@@ -377,6 +378,10 @@ fn check_local_update(
             },
         });
         return Ok(None);
+    }
+
+    if let Some(recipe) = &resolved.recipe {
+        return Ok(check_recipe_update(pkg, resolved, recipe, ctx));
     }
 
     let has_forge_source = resolved.has_forge_source();
@@ -762,7 +767,8 @@ fn declares(resolved: &ResolvedPackage, package: &Package) -> bool {
         .as_ref()
         .or(resolved.locked.as_ref().and_then(|l| l.repo.as_ref()));
     resolved.name == package.pkg_name
-        && tracks_own_version(resolved) == (package.repo_name == "local")
+        && (tracks_own_version(resolved) || resolved.recipe.is_some())
+            == (package.repo_name == "local")
         && repo.is_none_or(|repo| *repo == package.repo_name)
         && resolved
             .family
@@ -772,7 +778,50 @@ fn declares(resolved: &ResolvedPackage, package: &Package) -> bool {
 }
 
 fn has_update_source(resolved: &ResolvedPackage) -> bool {
-    resolved.version_command.is_some() || resolved.has_forge_source()
+    resolved.version_command.is_some() || resolved.has_forge_source() || resolved.recipe.is_some()
+}
+
+/// Checks the newest release of the recipe that declares `pkg`.
+fn check_recipe_update(
+    pkg: &InstalledPackage,
+    resolved: &ResolvedPackage,
+    recipe: &Recipe,
+    ctx: &SoarContext,
+) -> Option<UpdateInfo> {
+    let (package, at) = match crate::recipe::plan(resolved, recipe, true) {
+        Ok(planned) => planned,
+        Err(e) => {
+            warn!("Failed to check for updates for {}: {e}", pkg.pkg_name);
+            return None;
+        }
+    };
+    if package.version == pkg.version
+        && pkg.download_url.as_deref() == Some(package.download_url.as_str())
+    {
+        ctx.events().emit(SoarEvent::UpdateCheck {
+            pkg_name: pkg.pkg_name.clone(),
+            status: UpdateCheckStatus::UpToDate {
+                version: pkg.version.clone(),
+            },
+        });
+        return None;
+    }
+    ctx.events().emit(SoarEvent::UpdateCheck {
+        pkg_name: pkg.pkg_name.clone(),
+        status: UpdateCheckStatus::Available {
+            current_version: pkg.version.clone(),
+            new_version: package.version.clone(),
+        },
+    });
+    Some(UpdateInfo {
+        pkg_name: pkg.pkg_name.clone(),
+        repo_name: package.repo_name.clone(),
+        current_version: pkg.version.clone(),
+        new_version: package.version.clone(),
+        target: crate::recipe::target(resolved, package, &at, Some(pkg.clone())),
+        update_toml_url: None,
+        declared: true,
+    })
 }
 
 fn get_existing(

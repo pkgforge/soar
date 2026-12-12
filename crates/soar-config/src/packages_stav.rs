@@ -26,6 +26,7 @@ use crate::{
     entry::{self, stav_error},
     error::{ConfigError, Result},
     packages::{Locked, PackageDefaults, PackageOptions, PackageSpec, PackagesConfig},
+    recipe::Recipe,
     utils::write_atomic,
 };
 
@@ -52,8 +53,8 @@ struct Lock {
 
 const LOCK_HEADER: &str = "\
 # Written by soar. For each architecture, it records what was installed for
-# each package whose declaration names no version, and `soar apply` installs
-# exactly that. `soar update` moves an entry forward. `declared` is a digest of
+# each recipe and each package whose declaration names no version, and
+# `soar apply` installs exactly that. `soar update` moves an entry forward. `declared` is a digest of
 # where the declaration says to get the package, and changing that makes soar
 # resolve the package again.
 ";
@@ -63,6 +64,7 @@ struct Declared {
     defaults: Option<PackageDefaults>,
     packages: Vec<String>,
     package: BTreeMap<String, PackageOptions>,
+    recipe: BTreeMap<String, Recipe>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -137,7 +139,7 @@ pub(crate) fn load_with_lock(entry: &Path, lock: &Path) -> Result<PackagesConfig
             continue;
         };
         if let Some(spec) = config.packages.get(&name)
-            && names_no_version(spec)
+            && is_locked(spec)
             && recorded.declared == digest(spec)
         {
             config.locked.insert(name, recorded.locked());
@@ -150,14 +152,14 @@ pub(crate) fn load_with_lock(entry: &Path, lock: &Path) -> Result<PackagesConfig
 /// `records`, on this architecture.
 ///
 /// A package whose declaration names its own version is left out, since the
-/// user decides its version. Entries for packages no longer declared that way
-/// are dropped.
+/// user decides its version, unless a recipe declares it. Entries for packages
+/// no longer declared that way are dropped.
 pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
     // The root pass of a system-wide apply and the user's own runs wait for
     // each other, and for an edit of the program.
     let _held = entry::lock(entry)?;
     let config = declared(entry)?;
-    let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
+    let lockable = |name: &str| config.packages.get(name).filter(|s| is_locked(s));
 
     let path = lock_path(entry);
     let mut lock = read_lock(&path)?;
@@ -204,11 +206,14 @@ fn keep_owner(entry: &Path, lock: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether a declaration leaves the version to soar.
-fn names_no_version(spec: &PackageSpec) -> bool {
+/// Whether soar records what it installs for a declaration: one that leaves
+/// the version to soar, or any recipe, whose lock also holds the download and
+/// checksum of a version it names.
+fn is_locked(spec: &PackageSpec) -> bool {
     match spec {
         PackageSpec::Simple(version) => version == "*",
         PackageSpec::Detailed(opts) => opts.version.as_deref().is_none_or(|v| v == "*"),
+        PackageSpec::Recipe(_) => true,
     }
 }
 
@@ -216,8 +221,10 @@ fn names_no_version(spec: &PackageSpec) -> bool {
 /// is only used while that stays as it was.
 #[allow(deprecated)]
 fn digest(spec: &PackageSpec) -> String {
-    let PackageSpec::Detailed(opts) = spec else {
-        return hash_string("")[..16].to_owned();
+    let opts = match spec {
+        PackageSpec::Simple(_) => return hash_string("")[..16].to_owned(),
+        PackageSpec::Recipe(recipe) => return recipe.digest(),
+        PackageSpec::Detailed(opts) => opts,
     };
     let mut arch_map: Vec<_> = opts.arch_map.iter().flatten().collect();
     arch_map.sort();
@@ -251,11 +258,12 @@ fn digest(spec: &PackageSpec) -> String {
 }
 
 fn declared(entry: &Path) -> Result<PackagesConfig> {
-    from_evaluated(&entry::evaluate(entry)?)
+    from_evaluated(&entry::evaluate(entry)?, entry)
 }
 
-/// The packages that the evaluated program `evaluated` declares.
-pub(crate) fn from_evaluated(evaluated: &Evaluated) -> Result<PackagesConfig> {
+/// The packages that the evaluated program `evaluated`, whose entry file is
+/// `entry`, declares.
+pub(crate) fn from_evaluated(evaluated: &Evaluated, entry: &Path) -> Result<PackagesConfig> {
     let declared: Declared = evaluated.get(&AttrPath::root()).map_err(stav_error)?;
 
     let mut packages: HashMap<String, PackageSpec> = declared
@@ -292,6 +300,16 @@ pub(crate) fn from_evaluated(evaluated: &Evaluated) -> Result<PackagesConfig> {
                 packages.insert(name, PackageSpec::Simple(version));
             }
         }
+    }
+
+    for (name, recipe) in declared.recipe {
+        if packages.contains_key(&name) {
+            return Err(ConfigError::Custom(format!(
+                "'{name}' is declared both as a package and as a recipe"
+            )));
+        }
+        let recipe = recipe.declared(entry, &name);
+        packages.insert(name, PackageSpec::Recipe(Box::new(recipe)));
     }
 
     Ok(PackagesConfig {

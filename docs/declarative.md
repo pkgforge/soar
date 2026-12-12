@@ -313,6 +313,66 @@ field that used `{arch}`.
 A package may be listed in `packages` and have a block too. If both name a
 version, they must agree.
 
+### Recipes
+
+A `recipe` block declares a package that no repository has. It uses the same
+fields as a recipe in a soar repository, but only `update` and the artifacts
+are necessary. Soar finds the newest release with `update`, installs the
+artifact for the architecture it runs on, and records the version, the
+download URL and the BLAKE3 checksum in the lock. The block label is the
+package name:
+
+```stav
+import "soar/host" as host
+
+recipe zellij {
+  update = github(repo = "zellij-org/zellij")
+
+  artifact main {
+    arch    = host.arch
+    asset   = "zellij-#{self.arch}-unknown-linux-musl.tar.gz"
+    install = { "zellij" = "bin/zellij" }
+  }
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `update` | Where releases come from. `github(repo = "owner/name")` reads the releases of a GitHub repository. Its `tag` is a regular expression whose first capture group is the version, and the default removes a leading `v`. `prerelease = true` includes pre-releases. `html(url = "...", pattern = "...")` reads the version from the first capture group of `pattern` on a web page. |
+| `version` | The version to install. Leave it out to install the newest release. `soar update` does not change a version that you write. |
+| `artifact <label>` | One download for one architecture. |
+| `extra "<path>"` | A side file to install at `<path>` in the package, from its `url`. |
+| `description`, `homepage` | What the package is, and its web pages. |
+| `profile`, `portable`, `hooks`, `sandbox`, `system` | The same as in a `package` block. |
+
+An artifact takes these fields:
+
+| Field | Description |
+|-------|-------------|
+| `arch` | The architecture the download runs on. |
+| `url` | The download. Write `#{self.version}` where the version goes. |
+| `asset` | A glob, ignoring case, that selects exactly one asset of the GitHub release. Use it in place of `url`. |
+| `root` | The directory in the archive that the paths of `install` start from. |
+| `install` | Paths in the archive and the paths in the package they install to. Soar links each file below `bin/` into its bin directory. |
+| `install_as` | The path in the package for a download that is a single file, such as `bin/jq`. |
+| `links` | Symbolic links to create, from the link to its target. |
+| `blake3` | The checksum of the download. If you write it, soar does not install a download that does not match. |
+
+`host.arch` is the architecture soar runs on, after `import "soar/host" as
+host`. Inside an artifact, `self.arch` is the `arch` of that artifact, so a
+single artifact with `arch = host.arch` serves every architecture. To give each
+architecture a different download, write one artifact for each, with
+`arch = x86_64`, `arch = aarch64` and so on. A map key cannot use `self`, so
+put a directory name that contains the version in `root`, not in the keys of
+`install`.
+
+Soar locks every recipe, also one that names its version, so that the lock
+holds the checksum of each download. A recipe install is in sync only while it
+is the download that the lock records. If you change what a recipe installs,
+such as its URL, its install paths or its version, the next apply installs it
+again. `soar update` finds the newest release of each recipe that names no
+version, and records it in the lock.
+
 ### Splitting Into Files
 
 Lay the files out however you like. `include` adds what another file
@@ -341,10 +401,12 @@ that. It does not look for newer versions, and it does not run a
 checksum, soar does not install it. `soar update` installs newer versions and
 records them in the lock.
 
-The lock applies only to packages whose declarations name no version. A
-version you write always wins. If you change where a declaration gets its
-package, such as its `url`, `github`, `asset_pattern` or `repo`, soar ignores
-the old record and resolves the package again on the next apply. When you
+The lock applies only to recipes and to packages whose declarations name no
+version. A version you write always wins. If you change where a declaration gets its
+package, such as its `url`, `github`, `asset_pattern` or `repo`, or the
+version, `update`, profile, artifacts and side files of a recipe, soar ignores
+the old record
+and resolves the package again on the next apply. When you
 remove a declaration, the next apply removes its record.
 
 Repositories sometimes drop old versions. An installed package at its locked

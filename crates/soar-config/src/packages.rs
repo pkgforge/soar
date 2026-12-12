@@ -15,6 +15,7 @@ use crate::{
     entry,
     error::{ConfigError, Result},
     packages_stav,
+    recipe::Recipe,
     utils::write_atomic,
 };
 
@@ -88,6 +89,9 @@ pub enum PackageSpec {
     Simple(String),
     /// Detailed form: full options table
     Detailed(Box<PackageOptions>),
+    /// A `recipe` block, which only a stav packages file declares.
+    #[serde(skip)]
+    Recipe(Box<Recipe>),
 }
 
 impl Default for PackageSpec {
@@ -407,6 +411,8 @@ pub struct ResolvedPackage {
     /// What the lock file records for this package, when its declaration
     /// names no version.
     pub locked: Option<Locked>,
+    /// The recipe that declares the package, when one does.
+    pub recipe: Option<Box<Recipe>>,
 }
 
 impl PackageSpec {
@@ -454,6 +460,7 @@ impl PackageSpec {
                     system: defaults.and_then(|d| d.system).unwrap_or(false),
                     arch_map: None,
                     locked: None,
+                    recipe: None,
                 }
             }
             PackageSpec::Detailed(opts) => {
@@ -514,6 +521,30 @@ impl PackageSpec {
                         .unwrap_or(false),
                     arch_map: opts.arch_map.clone(),
                     locked: None,
+                    recipe: None,
+                }
+            }
+            PackageSpec::Recipe(recipe) => {
+                ResolvedPackage {
+                    name: name.to_string(),
+                    version: recipe.version.clone(),
+                    sandbox: SandboxConfig::merge(
+                        defaults.and_then(|d| d.sandbox.as_ref()),
+                        recipe.sandbox.as_ref(),
+                    ),
+                    repo: Some("local".to_owned()),
+                    profile: recipe
+                        .profile
+                        .clone()
+                        .or_else(|| defaults.and_then(|d| d.profile.clone())),
+                    portable: recipe.portable.clone(),
+                    hooks: recipe.hooks.clone(),
+                    system: recipe
+                        .system
+                        .or_else(|| defaults.and_then(|d| d.system))
+                        .unwrap_or(false),
+                    recipe: Some(recipe.clone()),
+                    ..Default::default()
                 }
             }
         }
