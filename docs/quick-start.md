@@ -121,14 +121,13 @@ Profiles let you maintain separate package environments.
 
 ### Create a Profile
 
-Edit `~/.config/soar/config.toml`:
+Add a `profile` block to `~/.config/soar/soar.stav`. Run `soar config -e` to
+open it. The `default` profile always exists.
 
-```toml
-[profile.default]
-root_path = "~/.local/share/soar"
-
-[profile.dev]
-root_path = "~/dev-tools"
+```stav
+profile dev {
+  root = "~/dev-tools"
+}
 ```
 
 ### Use Profiles
@@ -141,8 +140,12 @@ soar --profile dev update
 
 ### Set Default Profile
 
-```toml
-default_profile = "dev"
+With the `dev` profile declared above, make it the one commands use:
+
+```stav
+settings {
+  profile = "dev"
+}
 ```
 
 ## Troubleshooting

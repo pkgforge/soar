@@ -1,161 +1,236 @@
 ---
 title: Configuration
-description: Reference for soar's config.toml options, repositories, environment variables, and common fixes.
+description: Reference for soar's settings in soar.stav, its repositories and profiles, environment variables, and common fixes.
 ---
 
 # Configuration
 
-Soar stores configuration at `~/.config/soar/config.toml`. If the file doesn't exist, sensible defaults are used.
+Soar reads its settings from `~/.config/soar/soar.stav`, the same file that
+declares the packages it keeps installed (see
+[Declarative Package Management](./declarative.md)). The file is written in
+[stav](https://docs.rs/stav), a typed configuration language. Every block is
+optional. Without the file, or without any settings in it, soar uses its
+defaults.
 
 ::: tip Quick Start
-Run `soar defconfig` to create a default configuration file.
+Run `soar defconfig` to write a `soar.stav` that documents every setting.
 :::
 
-## Configuration Reference
+::: warning
+`config.toml` still works, but it is deprecated and a future release stops
+reading it. Run `soar config --migrate` to move it into `soar.stav`. See
+[Moving From config.toml](#moving-from-config-toml).
+:::
 
-The options below are grouped by category. Every value reflects soar's defaults.
+## Where Soar Looks
+
+| Mode | File |
+|------|------|
+| User | `~/.config/soar/soar.stav`, or the file `SOAR_CONFIG` or `-c` names |
+| System (`--system`) | `/etc/soar/soar.stav`, or the file `SOAR_SYSTEM_CONFIG` names |
+
+A path that does not end in `.stav` is read as a deprecated TOML file.
+
+## An Example
+
+```stav
+settings {
+  parallel      = 2
+  sync_interval = "6h"
+
+  paths {
+    bin = "~/.local/bin"
+  }
+
+  display {
+    progress = minimal
+  }
+}
+
+profile work {
+  root = "~/work/soar"
+}
+
+repository example {
+  url    = "https://example.com/metadata.sdb.zstd"
+  pubkey = "RWQ..."
+}
+```
+
+## Settings
+
+The `settings` block holds how soar works. Each field shows its default.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `profile` | String | `"default"` | The profile commands use when `--profile` names none |
+| `parallel` | Integer, 1 to 64 | `4` | How many packages install at the same time |
+| `connections` | Integer, 1 to 64 | `8` | How many connections each download opens. More than one splits a file into parts when the server supports ranges and supplies a strong ETag |
+| `ghcr_connections` | Integer, 1 to 64 | `8` | How many parts of a GHCR package download at the same time |
+| `search_limit` | Integer, 1 or more | `20` | How many results a search shows |
+| `sync_interval` | String | `"3h"` | How long repository metadata stays fresh. A repository can set its own |
+| `verify_signatures` | Boolean | not set | Whether repository metadata must be signed. A repository can set its own |
+| `desktop_integration` | Boolean | not set | Whether packages get desktop entries and icons. A repository can set its own |
+| `completions` | List of `bash`, `zsh`, `fish` | auto | The shells to link package completions for. Defaults to those whose completion directory exists |
+| `paths` | Block | | Where soar keeps its files, below |
+| `display` | Block | | How soar shows its output, below |
+| `forge_tokens` | Map | `{}` | The token variable for each Gitea or Forgejo host. See [Forge Rate Limits](#forge-rate-limits) |
+
+`sync_interval` takes a duration such as `"30m"`, `"6h"` or `"1d"`. It also
+takes `"always"` to sync on every command, `"never"`, and `"auto"`, which is
+three hours.
+
+When `verify_signatures` is not set anywhere, soar checks the metadata of each
+repository that has a `pubkey`. `true` makes a repository without a `pubkey` an
+error, and `false` turns the check off.
 
 ### Paths
 
-Control where soar stores its data.
+A path that is not set lies under the root of the default profile, which is
+`~/.local/share/soar`, or `/opt/soar` in system mode. Paths may start with `~`
+and may name environment variables, as `$HOME` or `${HOME}`.
 
-| Configuration Option | Type | Default | Description |
-|---------------------|------|---------|-------------|
-| `cache_path` | String | `~/.local/share/soar/cache` | Directory for cached package files |
-| `db_path` | String | `~/.local/share/soar/db` | Path to package database |
-| `bin_path` | String | `~/.local/share/soar/bin` | Directory for binary symlinks |
-| `repositories_path` | String | `~/.local/share/soar/repos` | Local repository clones |
-| `portable_dirs` | String | `~/.local/share/soar/portable-dirs` | Base path for portable app data (AppImage/FlatImage/RunImage/Wrappe only) |
+| Field | Default | Description |
+|-------|---------|-------------|
+| `bin` | `<root>/bin` | The directory of the links to installed executables |
+| `cache` | `<root>/cache` | The download cache |
+| `db` | `<root>/db` | The directory of the database of installed packages |
+| `desktop` | the one desktops read | The directory of desktop entries |
+| `repositories` | `<root>/repos` | The directory of repository metadata |
+| `portable` | `<root>/portable-dirs` | The directory that portable packages keep their data in. Only AppImage, FlatImage, RunImage and Wrappe packages use it |
 
-### Performance
-
-| Configuration Option | Type | Default | Description |
-|---------------------|------|---------|-------------|
-| `parallel` | Boolean | `true` | Enable parallel downloads |
-| `parallel_limit` | Integer | `4` | Max parallel downloads; must be positive |
-| `ghcr_concurrency` | Integer | `8` | Max parallel GHCR layer downloads; must be positive |
-| `download_concurrency` | Integer | `8` | Connections per HTTP or OCI blob download; must be positive. More than one fetches parallel segments when the server supports ranges and supplies a strong ETag. OCI manifest layers use separate single-stream downloads |
-| `search_limit` | Integer | `20` | Max search results; must be positive |
-| `cross_repo_updates` | Boolean | `false` | Allow cross-repo updates (not implemented) |
-
-### Package Installation
-
-| Configuration Option | Type | Default | Description |
-|---------------------|------|---------|-------------|
-| `install_patterns` | Array | `["!*.log", "!SBUILD", "!*.json", "!*.version"]` | **Deprecated.** Files to exclude during installation. Only the OCI download path applies these |
-| `completions` | Array | auto | Shells whose completions are linked on install (`bash`, `zsh`, `fish`). Defaults to those whose completion directory already exists |
-
-### Security
-
-| Configuration Option | Type | Default | Description |
-|---------------------|------|---------|-------------|
-| `signature_verification` | Boolean | `null` (auto) | Enable package signature verification |
-
-### Desktop Integration
-
-| Configuration Option | Type | Default | Description |
-|---------------------|------|---------|-------------|
-| `desktop_integration` | Boolean | `null` (repo-specific) | Enable desktop menu entries |
-
-### Repository Sync
-
-| Configuration Option | Type | Default | Description |
-|---------------------|------|---------|-------------|
-| `sync_interval` | String | `"3h"` | How often to sync repositories |
-
-Special `sync_interval` values: `"always"`, `"never"`, `"auto"` (3h), or a duration like `"30m"`, `"6h"`, `"1d"`.
-
-### Display
-
-| Configuration Option | Type | Default | Description |
-|---------------------|------|---------|-------------|
-| `display.progress_style` | String | `"modern"` | Progress bar style: `classic`, `modern`, `minimal` |
-| `display.icons` | Boolean | `true` | Show Unicode icons |
-| `display.spinners` | Boolean | `true` | Show animated spinners |
-
-## Key Options
-
-### Path Settings
-
-Control where soar stores data. Add `bin_path` to your PATH:
+Add the `bin` directory to your `PATH`:
 
 ```sh
 export PATH="$HOME/.local/share/soar/bin:$PATH"
 ```
 
-### Performance
+### Display
 
-- **`parallel` / `parallel_limit`**: Increase for faster downloads on stable connections, decrease for slow or unstable connections.
-- **`ghcr_concurrency`**: Adjust if experiencing GHCR rate limiting.
+| Field | Default | Description |
+|-------|---------|-------------|
+| `progress` | `modern` | The progress bar: `modern`, `classic` or `minimal` |
+| `icons` | `true` | Show Unicode icons |
+| `spinners` | `true` | Show animated spinners |
 
-### Install Patterns
+`progress` is a word, not a string:
 
-Glob patterns for files to exclude during installation. Patterns starting with `!` are exclusions:
-
-```toml
-install_patterns = [
-    "!*.log",      # Exclude log files
-    "!SBUILD",     # Exclude build scripts
-    "!*.debug",    # Exclude debug symbols
-]
+```stav
+settings {
+  display {
+    progress = classic
+    icons    = false
+  }
+}
 ```
 
-### Security
+## Profiles
 
-**`signature_verification`**: Set to `true` for maximum security or `false` for trusted local repos. This setting can be overridden per-repository.
+A `profile` block declares a separate tree of installed packages. The block
+label is the name of the profile. The `default` profile always exists, so a
+block for it only changes it.
 
-### Desktop Integration
+| Field | Default | Description |
+|-------|---------|-------------|
+| `root` | `~/.local/share/soar`, or `/opt/soar` in system mode | The directory the profile installs into |
+| `packages` | `<root>/packages` | Where the profile keeps packages |
 
-**`desktop_integration`**: Enable this for GUI applications to appear in application menus. The setting can be configured globally or per-repository.
+```stav
+settings {
+  profile = "work"
+}
 
-### Display Settings
-
-```toml
-[display]
-progress_style = "modern"  # classic, modern, minimal
-icons = true
-spinners = true
+profile work {
+  root = "~/work/soar"
+}
 ```
+
+See [Profiles](./profiles.md) for how to use them.
 
 ## Repositories
 
 ::: tip
-You can manage repositories from the command line with `soar repo add/update/remove/list`. See [Repository Management](./repo.md).
+`soar repo add/update/remove` do not yet change `soar.stav`. Edit its
+`repository` blocks instead. See [Repository Management](./repo.md).
 :::
 
-Repositories are defined as arrays of tables in your configuration:
+A `repository` block declares a source of package metadata. The block label is
+the name of the repository. It must not be `local`, and it must be usable as a
+directory name.
 
-```toml
-[[repositories]]
-name = "soarpkgs"
-url = "https://github.com/pkgforge/soarpkgs/releases/latest/download/metadata-x86_64-linux.sdb.zstd"
-pubkey = "RWQ109gKujRqohsA7RERlXFfeJi23EcHN3Dz8TxyPAywa5mLw/fbcbU4"
-desktop_integration = true
-enabled = true
-signature_verification = true
-sync_interval = "3h"
+| Field | Default | Description |
+|-------|---------|-------------|
+| `url` | none | The URL of the metadata. A built-in repository needs none |
+| `pubkey` | none | The minisign key that signs the metadata |
+| `enabled` | `true` | `false` turns the repository off |
+| `priority` | `0` | When several repositories have a package, soar takes it from the one with the highest priority. Repositories with the same priority go by name |
+| `verify_signatures` | from `settings` | Whether the metadata must be signed |
+| `desktop_integration` | from `settings`, else `true` | Whether packages get desktop entries and icons |
+| `sync_interval` | from `settings` | How long the metadata stays fresh |
+
+A value that a repository sets wins over the one in `settings`, so `settings`
+gives the default for every repository:
+
+```stav
+settings {
+  sync_interval = "1d"
+}
+
+repository example {
+  url           = "https://example.com/metadata.sdb.zstd"
+  sync_interval = "1h"
+}
 ```
 
-### Repository Fields
+### The Built-In Repository
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `name` | String | (required) | Unique repository name. **Note:** `"local"` is reserved |
-| `url` | String | (required) | URL to repository metadata |
-| `pubkey` | String | `null` | Repository's public key (inline string) |
-| `enabled` | Boolean | `true` | Enable/disable this repository |
-| `desktop_integration` | Boolean | `true` | Enable desktop integration for packages |
-| `signature_verification` | Boolean | auto | Enable signature verification (auto-enabled if `pubkey` exists) |
-| `sync_interval` | String | `"3h"` | Sync interval: `"always"`, `"never"`, `"auto"`, or duration |
+`soarpkgs`, the unified package repository, is always declared on the
+platforms it publishes for: aarch64, riscv64 and x86_64 Linux. It needs no
+`url` or `pubkey`, its signatures are checked, and its packages get desktop
+entries. A repository that you declare is added beside it. To turn it off:
 
-### Default Repositories
+```stav
+repository soarpkgs {
+  enabled = false
+}
+```
 
-Soar includes one default repository for Linux platforms (aarch64, x86_64):
+## Splitting Into Files
 
-- **soarpkgs**: The unified package repository
-  - URL: `https://github.com/pkgforge/soarpkgs/releases/latest/download/metadata-{platform}.sdb.zstd`
-  - Signature verification enabled
-  - Desktop integration enabled
+Settings can live in any file of the program, like packages do. `include` adds
+what another file below the directory of `soar.stav` declares:
+
+```stav
+include "./settings.stav"
+include "./repositories.stav"
+```
+
+## Settings by Architecture
+
+A setting can depend on the architecture soar runs on. In a value, `match` on
+`self.arch`:
+
+```stav
+settings {
+  parallel = match self.arch {
+    aarch64 => 2
+    _       => 4
+  }
+}
+```
+
+An `if` condition cannot use `self`. Import the `soar/host` module and test its
+`arch` instead:
+
+```stav
+import "soar/host" as host
+
+if host.arch == aarch64 {
+  settings {
+    connections = 4
+  }
+}
+```
 
 ## Managing Configuration
 
@@ -170,16 +245,101 @@ soar config -e
 ```
 
 ```sh [Custom path]
-soar -c /path/to/config.toml [subcommand]
+soar -c /path/to/soar.stav [subcommand]
+```
+
+```sh [Write a default file]
+soar defconfig
 ```
 
 :::
+
+`soar config` prints the file soar reads its settings from. `soar config -e`
+opens it in `$EDITOR`, or in the editor you name, as in `soar config -e nano`.
+It opens the file even when the file does not load, so a mistake can always be
+fixed.
+
+`soar defconfig` writes `soar.stav` with every setting written out in comments.
+`soar defconfig -r soarpkgs` names the built-in repositories to keep, and
+turns the others off. It refuses to run when `soar.stav` already exists, or
+when a `config.toml` or `packages.toml` beside it would conflict with it.
+
+## Moving From config.toml
+
+`config.toml` and `packages.toml` still work. Soar warns each time it reads
+one, and a future release stops reading them.
+
+```sh
+soar config --migrate
+```
+
+This moves `config.toml` and `packages.toml` into `soar.stav`. Settings that
+have their default values are left out. When `soar.stav` already declares
+packages, the settings are added at its end. Before anything moves, soar reads
+the new `soar.stav` back and checks that it gives the same settings and
+packages as the TOML files. If it does not, soar stops and changes nothing.
+soar also stops when a TOML file changes during the migration, and when a
+`config.toml` or `packages.toml` that it does not move would still be read
+after it.
+Each TOML file is kept beside `soar.stav` with `.bak` added to its name. In
+system mode, `soar --system config --migrate` moves the files in `/etc/soar`.
+
+While both files exist, soar reads settings from `config.toml` until
+`soar.stav` declares any. A `soar.stav` with `settings`, `profile` or
+`repository` blocks beside a `config.toml` is an error, so keep only one of
+them. The same goes for packages in `soar.stav` beside a `packages.toml`.
+
+| `config.toml` | `soar.stav` |
+|---------------|-------------|
+| `default_profile` | `settings { profile }` |
+| `parallel_limit` | `settings { parallel }` |
+| `download_concurrency` | `settings { connections }` |
+| `ghcr_concurrency` | `settings { ghcr_connections }` |
+| `search_limit` | `settings { search_limit }` |
+| `sync_interval` | `settings { sync_interval }` |
+| `signature_verification` | `settings { verify_signatures }` |
+| `desktop_integration` | `settings { desktop_integration }` |
+| `completions` | `settings { completions }` |
+| `bin_path`, `cache_path`, `db_path`, `desktop_path` | `settings { paths { bin, cache, db, desktop } }` |
+| `repositories_path`, `portable_dirs` | `settings { paths { repositories, portable } }` |
+| `[display] progress_style` | `settings { display { progress } }` |
+| `[display] icons`, `spinners` | `settings { display { icons, spinners } }` |
+| `[forge_tokens]` | `settings { forge_tokens }` |
+| `[profile.X] root_path` | `profile X { root }` |
+| `[profile.X] packages_path` | `profile X { packages }` |
+| `[[repositories]]` with `name = "X"` | `repository X { ... }` |
+| `signature_verification` of a repository | `verify_signatures` of a `repository` block |
+
+Two settings have no equivalent and are left out. `parallel = false` never
+had an effect. Set `parallel = 1` to install one package at a time.
+`cross_repo_updates` was never implemented.
+
+`install_patterns` and the `pkg_id` of a package are deprecated, and
+`soar.stav` does not have them. soar still applies them, so the migration
+stops when it finds one. Remove it from the TOML file, or replace `pkg_id`
+with `family`, and run the migration again. In `packages.toml`, soar writes the
+version of a `version_command` or forge package back into the file. When that
+version is the one installed, the migration moves it into `soar.lock.stav`, so
+the next `soar apply` installs nothing new. Otherwise the version stays in
+`soar.stav`, and soar does not change it from then on. A version that pins the
+package always stays.
+
+In `config.toml`, `sync_interval`, `desktop_integration` and a `false`
+`signature_verification` overrode the value of every repository. In
+`soar.stav`, a repository's own value wins. The migration keeps what your file
+did, so it leaves out the repository values that the TOML file overrode.
+
+In `config.toml`, the order of `[[repositories]]` decided which repository a
+package came from. In `soar.stav`, `priority` decides it. If the order of your
+repositories is not the order of their names, the migration gives each one a
+`priority` that keeps the order.
 
 ## Environment Variables
 
 | Variable | Description |
 |----------|-------------|
-| `SOAR_CONFIG` | Custom config file path |
+| `SOAR_CONFIG` | The file soar reads its settings from |
+| `SOAR_PACKAGES_CONFIG` | The file soar reads its packages from |
 | `SOAR_ROOT` | Root directory override (affects all profiles) |
 | `SOAR_CACHE` | Cache directory override |
 | `SOAR_BIN` | Binary directory override |
@@ -190,7 +350,8 @@ soar -c /path/to/config.toml [subcommand]
 | `RUST_LOG` | Debug logging level (`debug`, `info`, `trace`) |
 
 ::: info
-Environment variables take precedence over configuration file settings and profile paths.
+Environment variables take precedence over the settings and profile paths in
+`soar.stav`.
 :::
 
 ::: warning
@@ -201,13 +362,15 @@ unprefixed ones. See the [CLI reference](./cli-reference.md#system-mode).
 
 ## Common Issues
 
-### Invalid TOML Syntax
+### The File Does Not Load
 
-Check for unclosed brackets, missing quotes, or duplicate names. Use `soar config` to validate.
+Soar prints where the mistake is, and what it expected there. Most commands
+need the file to load, but `soar config -e` opens it anyway, so you can fix
+it.
 
 ### Command Not Found
 
-Add `bin_path` to your PATH in `~/.bashrc` or `~/.zshrc`.
+Add the `bin` directory to your PATH in `~/.bashrc` or `~/.zshrc`.
 
 ### Repository Not Syncing
 
@@ -234,10 +397,13 @@ to whoever runs it.
 **Gitea and Forgejo** have no fixed host, so each instance names the variable
 holding its token, and a host that is not listed is never sent one:
 
-```toml
-[forge_tokens]
-"git.example.com" = "GITEA_TOKEN"
-"git.other.org:3000" = "OTHER_FORGE_TOKEN"
+```stav
+settings {
+  forge_tokens = {
+    "git.example.com"    = "GITEA_TOKEN"
+    "git.other.org:3000" = "OTHER_FORGE_TOKEN"
+  }
+}
 ```
 
 The key is the host the instance URL spells, including a port where it uses
@@ -256,10 +422,13 @@ Verify the `pubkey` value is correct. Run `soar sync` to update repository data.
 
 ### Garbled Output
 
-Switch to classic display mode:
+Switch to the classic display:
 
-```toml
-[display]
-progress_style = "classic"
-icons = false
+```stav
+settings {
+  display {
+    progress = classic
+    icons    = false
+  }
+}
 ```
