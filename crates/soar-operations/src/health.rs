@@ -86,7 +86,7 @@ pub async fn remove_broken_packages(ctx: &SoarContext) -> SoarResult<RemoveRepor
             stage: RemoveStage::RemovingDirectory,
         });
 
-        let (hooks, sandbox) = get_package_hooks(&pkg_name);
+        let (hooks, sandbox) = get_package_hooks(&pkg_name)?;
         let installed_pkg = package.into();
         let remover = PackageRemover::new(installed_pkg, diesel_db.clone(), ctx.config().clone())
             .await

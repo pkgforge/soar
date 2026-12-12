@@ -7,6 +7,7 @@ use std::{
 
 use soar_config::{
     config::Config,
+    error::ConfigError,
     packages::{BinaryMapping, PackageHooks, PackagesConfig, SandboxConfig},
 };
 use soar_core::{
@@ -37,19 +38,26 @@ pub fn has_desktop_integration(package: &Package, config: &Config) -> bool {
     }
 }
 
-/// Look up hooks and sandbox configuration for a package from packages.toml.
-pub fn get_package_hooks(pkg_name: &str) -> (Option<PackageHooks>, Option<SandboxConfig>) {
+/// Look up hooks and sandbox configuration for a package from the packages
+/// file.
+///
+/// A missing file declares none. A file that cannot be read is an error, so a
+/// `pre_remove` hook meant to stop a removal is never skipped.
+pub fn get_package_hooks(
+    pkg_name: &str,
+) -> SoarResult<(Option<PackageHooks>, Option<SandboxConfig>)> {
     let config = match PackagesConfig::load(None) {
         Ok(c) => c,
-        Err(_) => return (None, None),
+        Err(ConfigError::PackagesConfigNotFound(_)) => return Ok((None, None)),
+        Err(e) => return Err(e.into()),
     };
 
-    config
+    Ok(config
         .resolved_packages()
         .into_iter()
         .find(|p| p.name == pkg_name)
         .map(|p| (p.hooks, p.sandbox))
-        .unwrap_or((None, None))
+        .unwrap_or((None, None)))
 }
 
 /// Whether soar may replace whatever stands at `link` in a bin directory.

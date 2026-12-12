@@ -145,7 +145,7 @@ pub async fn perform_removal(
             "removing package"
         );
 
-        let (hooks, sandbox) = get_package_hooks(&pkg.pkg_name);
+        let (hooks, sandbox) = get_package_hooks(&pkg.pkg_name)?;
         let remover = PackageRemover::new(pkg.clone(), diesel_db.clone(), ctx.config().clone())
             .await
             .with_hooks(hooks)
