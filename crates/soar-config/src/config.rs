@@ -740,7 +740,7 @@ impl Config {
             SettingsFile::Toml(path) => path,
             file => {
                 return Err(ConfigError::Custom(format!(
-                    "soar cannot change {} yet; edit its `repository` blocks instead",
+                    "{} is edited in place with `soar config set`, never rewritten whole",
                     file.path().display()
                 )));
             }

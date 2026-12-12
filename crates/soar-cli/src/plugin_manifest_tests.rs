@@ -4,15 +4,41 @@ use super::*;
 fn the_manifest_is_valid_toml() {
     let parsed: toml::Value =
         toml::from_str(&manifest(&["default".into()])).expect("manifest must parse");
-    assert_eq!(parsed["schema_version"].as_integer(), Some(1));
+    assert_eq!(parsed["schema_version"].as_integer(), Some(2));
     assert_eq!(parsed["id"].as_str(), Some("soar"));
     let connections = parsed["config"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["key"].as_str() == Some("download_concurrency"))
-        .expect("download concurrency setting");
+        .find(|entry| entry["key"].as_str() == Some("settings.connections"))
+        .expect("connections setting");
     assert_eq!(connections["default"].as_integer(), Some(8));
+}
+
+#[test]
+fn every_setting_is_one_soar_reads_with_its_default() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let entry = dir.path().join("soar.stav");
+    let parsed: toml::Value = toml::from_str(&manifest(&["default".into()])).unwrap();
+
+    for setting in parsed["config"].as_array().unwrap() {
+        let key = setting["key"].as_str().unwrap();
+        let path = soar_config::edit::parse_path(key).unwrap();
+        let value = soar_config::edit::get(&entry, &path)
+            .unwrap_or_else(|err| panic!("{key} is not a setting: {err}"));
+        match setting.get("default") {
+            Some(default) => {
+                let default = serde_json::to_value(default).unwrap();
+                assert_eq!(value, default, "{key} says its default is {default}");
+            }
+            None => {
+                assert!(
+                    value.is_null(),
+                    "{key} has the default {value}, which the manifest does not say"
+                );
+            }
+        }
+    }
 }
 
 #[test]

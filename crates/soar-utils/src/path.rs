@@ -28,7 +28,9 @@ use crate::{
 /// ```
 pub fn is_safe_component(name: &str) -> bool {
     let mut components = Path::new(name).components();
-    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+    !name.contains(['/', '\0'])
+        && matches!(components.next(), Some(Component::Normal(_)))
+        && components.next().is_none()
 }
 
 /// Resolves a path string that may contain environment variables
