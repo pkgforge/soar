@@ -83,10 +83,16 @@ impl Recipe {
     }
 
     /// Returns the recipe as it reads at `version`, which its strings name
-    /// as `#{self.version}`. A recipe that names its own version is returned
-    /// as it is.
+    /// as `#{self.version}`. A recipe that names its own version only reads
+    /// at that one, since the program no longer says what it was at another.
     pub fn at(&self, version: &str) -> Result<Recipe> {
-        if self.version.is_some() {
+        if let Some(named) = &self.version {
+            if named != version {
+                return Err(ConfigError::Custom(format!(
+                    "recipe `{}` names version {named}, so it does not say how {version} reads",
+                    self.origin.name
+                )));
+            }
             return Ok(self.clone());
         }
         let Origin {

@@ -539,10 +539,9 @@ impl PackageSpec {
                 ResolvedPackage {
                     name: name.to_string(),
                     version: recipe.version.clone(),
-                    sandbox: SandboxConfig::merge(
-                        defaults.and_then(|d| d.sandbox.as_ref()),
-                        recipe.sandbox.as_ref(),
-                    ),
+                    // The recipe's own sandbox may name its version, so it is
+                    // merged in once the version is known.
+                    sandbox: defaults.and_then(|d| d.sandbox.clone()),
                     repo: Some("local".to_owned()),
                     profile: recipe
                         .profile

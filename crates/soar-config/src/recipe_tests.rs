@@ -90,8 +90,11 @@ fn a_version_the_recipe_names_wins() {
     let zellij = recipe(&config, "zellij");
     assert_eq!(zellij.version.as_deref(), Some("0.40.0"));
     assert!(!config.resolved_packages()[0].pinned);
-    let at = zellij.at("0.43.1").unwrap();
-    assert_eq!(at.version.as_deref(), Some("0.40.0"));
+    assert_eq!(
+        zellij.at("0.40.0").unwrap().version.as_deref(),
+        Some("0.40.0")
+    );
+    assert!(zellij.at("0.43.1").is_err());
 }
 
 #[test]

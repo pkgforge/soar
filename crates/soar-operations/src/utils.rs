@@ -8,7 +8,7 @@ use std::{
 use soar_config::{
     config::Config,
     error::ConfigError,
-    packages::{BinaryMapping, PackageHooks, PackagesConfig, SandboxConfig},
+    packages::{BinaryMapping, PackageHooks, PackagesConfig, ResolvedPackage, SandboxConfig},
 };
 use soar_core::{
     SoarResult,
@@ -39,7 +39,46 @@ pub fn has_desktop_integration(package: &Package, config: &Config) -> bool {
 }
 
 /// The hooks and sandbox configuration of each declared package, by name.
-pub type DeclaredHooks = HashMap<String, (Option<PackageHooks>, Option<SandboxConfig>)>;
+#[derive(Default)]
+pub struct DeclaredHooks(HashMap<String, ResolvedPackage>);
+
+impl DeclaredHooks {
+    /// The hooks and sandbox configuration for the install of `name` at
+    /// `version` from `repo`. A recipe gives the hooks of that version. When
+    /// it cannot say what they were and it declares no `pre_remove` hook, the
+    /// install has none to run. A recipe says nothing about an install from a
+    /// repository.
+    pub fn of(
+        &self,
+        name: &str,
+        repo: &str,
+        version: &str,
+    ) -> SoarResult<(Option<PackageHooks>, Option<SandboxConfig>)> {
+        let Some(declared) = self.0.get(name) else {
+            return Ok((None, None));
+        };
+        let hooks = match &declared.recipe {
+            Some(_) if repo != "local" => return Ok((None, None)),
+            Some(recipe) => {
+                match recipe.at(version) {
+                    Ok(at) => {
+                        let sandbox =
+                            SandboxConfig::merge(declared.sandbox.as_ref(), at.sandbox.as_ref());
+                        return Ok((at.hooks, sandbox));
+                    }
+                    Err(_) if recipe.hooks.as_ref().is_none_or(|h| h.pre_remove.is_none()) => None,
+                    Err(e) => {
+                        return Err(SoarError::Custom(format!(
+                            "reading the hooks of {name} {version}: {e}"
+                        )));
+                    }
+                }
+            }
+            _ => declared.hooks.clone(),
+        };
+        Ok((hooks, declared.sandbox.clone()))
+    }
+}
 
 /// Reads the hooks and sandbox configuration that the packages file at
 /// `packages_path`, or the default one, declares.
@@ -50,21 +89,36 @@ pub type DeclaredHooks = HashMap<String, (Option<PackageHooks>, Option<SandboxCo
 pub fn declared_hooks(packages_path: Option<&str>) -> SoarResult<DeclaredHooks> {
     let config = match PackagesConfig::load(packages_path) {
         Ok(c) => c,
-        Err(ConfigError::PackagesConfigNotFound(_)) => return Ok(HashMap::new()),
+        Err(ConfigError::PackagesConfigNotFound(_)) => return Ok(DeclaredHooks::default()),
         Err(e) => return Err(e.into()),
     };
 
-    Ok(config
-        .resolved_packages()
-        .into_iter()
-        .map(|p| (p.name, (p.hooks, p.sandbox)))
-        .collect())
+    Ok(DeclaredHooks(
+        config
+            .resolved_packages()
+            .into_iter()
+            .map(|p| (p.name.clone(), p))
+            .collect(),
+    ))
+}
+
+/// `packages_root` and the packages trees of every configured profile, which
+/// share one bin directory.
+fn packages_roots(packages_root: &Path) -> Vec<PathBuf> {
+    let config = soar_config::config::get_config();
+    let profiles = config
+        .profile
+        .keys()
+        .filter_map(|name| config.get_packages_path(Some(name.clone())).ok());
+    std::iter::once(packages_root.to_path_buf())
+        .chain(profiles)
+        .collect()
 }
 
 /// Whether soar may replace whatever stands at `link` in a bin directory.
 ///
-/// Only a link soar owns, resolving into its own packages tree, or a
-/// genuinely dangling link. Anything else belongs to someone else and is
+/// Only a link soar owns, resolving into `packages_root` or the packages tree
+/// of another profile, or a genuinely dangling link. Anything else belongs to someone else and is
 /// left alone.
 ///
 /// Targets are resolved before comparing: a raw target can smuggle `..`
@@ -81,11 +135,13 @@ fn replaceable_link(link: &Path, packages_root: &Path) -> bool {
                     } else {
                         link.parent().unwrap_or_else(|| Path::new(".")).join(target)
                     };
-                    fs::canonicalize(&absolute)
-                        .and_then(|resolved| {
-                            fs::canonicalize(packages_root).map(|root| resolved.starts_with(root))
-                        })
-                        .unwrap_or(false)
+                    let Ok(resolved) = fs::canonicalize(&absolute) else {
+                        return false;
+                    };
+                    packages_roots(packages_root)
+                        .iter()
+                        .filter_map(|root| fs::canonicalize(root).ok())
+                        .any(|root| resolved.starts_with(root))
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     debug!(path = %link.display(), target = %target.display(), "claiming a dangling link");
@@ -241,9 +297,9 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Removes the links in `bin_dir` that point into `install_dir` at nothing.
-/// Installing the same version again in another layout leaves them.
-fn remove_stale_links(bin_dir: &Path, install_dir: &Path) {
+/// Removes the links in `bin_dir` that point into `install_dir` at nothing,
+/// which an install in another layout, or one that replaced it, leaves.
+pub(crate) fn remove_stale_links(bin_dir: &Path, install_dir: &Path) {
     for entry in fs::read_dir(bin_dir).into_iter().flatten().flatten() {
         let link = entry.path();
         let into_package = fs::read_link(&link).is_ok_and(|to| to.starts_with(install_dir));

@@ -357,6 +357,7 @@ An artifact takes these fields:
 | `install_as` | The path in the package for a download that is a single file, such as `bin/jq`. |
 | `links` | Symbolic links to create, from the link to its target. |
 | `blake3` | The checksum of the download. If you write it, soar does not install a download that does not match. |
+| `sha256` | Soar does not check it. An artifact or extra with a `sha256` and no `blake3` is refused, so it is never installed unchecked. |
 
 `host.arch` is the architecture soar runs on, after `import "soar/host" as
 host`. Inside an artifact, `self.arch` is the `arch` of that artifact, so a
@@ -367,11 +368,19 @@ put a directory name that contains the version in `root`, not in the keys of
 `install`.
 
 Soar locks every recipe, also one that names its version, so that the lock
-holds the checksum of each download. A recipe install is in sync only while it
-is the download that the lock records. If you change what a recipe installs,
-such as its URL, its install paths or its version, the next apply installs it
-again. `soar update` finds the newest release of each recipe that names no
-version, and records it in the lock.
+holds the checksum of each download. A recipe install is in sync while it is
+the build and the layout that the recipe and its lock describe. A download
+that moves to another URL with the same `blake3` is not installed again. If
+you change what a recipe installs, such as its install paths or its version,
+the next apply installs it again. The old install stays in use until the new
+one is complete. `soar update` finds the newest release of each recipe that
+names no version, and records it in the lock.
+
+Hooks read `#{self.version}` as the version of the install they run for. A
+recipe that names its version only tells soar about that version. If it has a
+`pre_remove` hook and you change the version, run `soar apply` before you
+remove the package. Until then, soar does not remove the package, because it
+cannot know the hook of the installed version.
 
 ### Splitting Into Files
 

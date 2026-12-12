@@ -90,14 +90,19 @@ pub async fn remove_broken_packages(ctx: &SoarContext) -> SoarResult<RemoveRepor
             stage: RemoveStage::RemovingDirectory,
         });
 
-        let (hooks, sandbox) = hooks.get(&pkg_name).cloned().unwrap_or_default();
-        let installed_pkg = package.into();
-        let remover = PackageRemover::new(installed_pkg, diesel_db.clone(), ctx.config().clone())
-            .await
-            .with_hooks(hooks)
-            .with_sandbox(sandbox);
+        let removal = match hooks.of(&pkg_name, &repo_name, &version) {
+            Ok((hooks, sandbox)) => {
+                PackageRemover::new(package.into(), diesel_db.clone(), ctx.config().clone())
+                    .await
+                    .with_hooks(hooks)
+                    .with_sandbox(sandbox)
+                    .remove()
+                    .await
+            }
+            Err(err) => Err(err),
+        };
 
-        match remover.remove().await {
+        match removal {
             Ok(()) => {
                 ctx.events().emit(SoarEvent::Removing {
                     op_id,

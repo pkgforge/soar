@@ -1,6 +1,9 @@
 //! Installs packages that a `recipe` block in `soar.stav` declares.
 
-use soar_config::{packages::ResolvedPackage, recipe::Recipe};
+use soar_config::{
+    packages::{ResolvedPackage, SandboxConfig},
+    recipe::Recipe,
+};
 use soar_core::{
     database::models::{InstalledPackage, Package},
     package::install::InstallTarget,
@@ -16,7 +19,12 @@ pub(crate) fn plan(
     recipe: &Recipe,
     newest: bool,
 ) -> Result<(Package, Recipe), String> {
-    let locked = pkg.locked.as_ref().filter(|_| !newest);
+    // A recipe that names its version has no newer one to find, so its lock
+    // still says what that version downloads.
+    let locked = pkg
+        .locked
+        .as_ref()
+        .filter(|l| !newest || recipe.version.as_deref() == Some(l.version.as_str()));
     let mut release = None;
     let version = match (&recipe.version, locked) {
         (Some(version), _) => version.clone(),
@@ -57,12 +65,20 @@ pub(crate) fn plan(
             "artifact `{label}` downloads `{url}`, which is not a web URL"
         ));
     }
+    only_blake3(
+        &format!("artifact `{label}`"),
+        &artifact.blake3,
+        &artifact.sha256,
+    )?;
+    // The lock's checksum holds for the download it records, also when an
+    // update finds that same release again.
     let bsum = artifact
         .blake3
         .clone()
         .or_else(|| {
-            locked
-                .filter(|_| locked_url.as_deref() == Some(url.as_str()))
+            pkg.locked
+                .as_ref()
+                .filter(|l| l.version == version && l.url.as_deref() == Some(url.as_str()))
                 .and_then(|l| l.bsum.clone())
         })
         .map(|sum| sum.trim().to_ascii_lowercase());
@@ -83,6 +99,7 @@ pub(crate) fn plan(
         .iter()
         .chain(&artifact.extras)
         .map(|(to, e)| {
+            only_blake3(&format!("extra `{to}`"), &e.blake3, &e.sha256)?;
             let url = e.url.clone().ok_or_else(|| {
                 format!("extra `{to}` needs a `url`, since soar does not pin `repo` and `path`")
             })?;
@@ -122,18 +139,38 @@ pub(crate) fn plan(
     Ok((package, at))
 }
 
-/// Returns the install of `package`, with the hooks and portable directories
-/// of the recipe `at` the version it installs.
+/// Refuses a `sha256` without a `blake3` for `what`, since soar only checks
+/// BLAKE3 checksums and would otherwise install it unchecked.
+fn only_blake3(what: &str, blake3: &Option<String>, sha256: &Option<String>) -> Result<(), String> {
+    if blake3.is_none() && sha256.is_some() {
+        return Err(format!(
+            "{what} gives only a `sha256`, which soar does not check; give its `blake3`"
+        ));
+    }
+    Ok(())
+}
+
+/// Returns `pkg` with what the recipe `at` the version it installs says about
+/// its hooks, portable directories, profile and sandbox.
+pub(crate) fn at_version(pkg: &ResolvedPackage, at: &Recipe) -> ResolvedPackage {
+    ResolvedPackage {
+        hooks: at.hooks.clone(),
+        portable: at.portable.clone(),
+        profile: at.profile.clone().or_else(|| pkg.profile.clone()),
+        sandbox: SandboxConfig::merge(pkg.sandbox.as_ref(), at.sandbox.as_ref()),
+        ..pkg.clone()
+    }
+}
+
+/// Returns the install of `package`, as the recipe `at` the version it
+/// installs describes it.
 pub(crate) fn target(
     pkg: &ResolvedPackage,
     package: Package,
     at: &Recipe,
     existing: Option<InstalledPackage>,
 ) -> InstallTarget {
-    let mut pkg = pkg.clone();
-    pkg.hooks = at.hooks.clone();
-    pkg.portable = at.portable.clone();
-    crate::apply::create_install_target(&pkg, package, existing)
+    crate::apply::create_install_target(&at_version(pkg, at), package, existing)
 }
 
 #[cfg(test)]

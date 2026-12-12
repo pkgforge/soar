@@ -32,8 +32,8 @@ use tracing::{debug, warn};
 
 use crate::{
     InstallOptions, SoarContext, UpdateInfo, UpdatePlan, UpdateReport, UrlUpdateInfo,
-    apply::{compute_diff, declared_pkg_id, installed_locks, tracks_own_version},
-    install::perform_installation,
+    apply::{compute_diff, declared_pkg_id, installed_locks, is_same_build, tracks_own_version},
+    install::{installs_into, perform_installation},
     progress::next_op_id,
     utils::installed_from_source,
 };
@@ -211,17 +211,31 @@ async fn newest_declared(
             .repo
             .or_else(|| declared.locked.as_ref().and_then(|l| l.repo.clone()));
     }
-    declared.locked = None;
-
-    let diff = compute_diff(ctx, std::slice::from_ref(&declared), false).await?;
-    for missing in &diff.not_found {
-        warn!("Cannot update {missing}");
-    }
-    Ok(diff
-        .to_install
+    // A recipe finds its newest release itself, and keeps the lock for the
+    // checksum of a release it finds again.
+    let targets = if let Some(recipe) = declared.recipe.as_deref() {
+        match crate::recipe::plan(&declared, recipe, true) {
+            Ok((package, at)) => vec![crate::recipe::target(&declared, package, &at, None)],
+            Err(e) => {
+                warn!("Cannot update {} ({e})", declared.name);
+                Vec::new()
+            }
+        }
+    } else {
+        declared.locked = None;
+        let diff = compute_diff(ctx, std::slice::from_ref(&declared), false).await?;
+        for missing in &diff.not_found {
+            warn!("Cannot update {missing}");
+        }
+        diff.to_install
+            .into_iter()
+            .chain(diff.to_update)
+            .map(|(_, target)| target)
+            .collect()
+    };
+    Ok(targets
         .into_iter()
-        .chain(diff.to_update)
-        .map(|(_, target)| {
+        .map(|target| {
             ctx.events().emit(SoarEvent::UpdateCheck {
                 pkg_name: target.package.pkg_name.clone(),
                 status: UpdateCheckStatus::Available {
@@ -811,7 +825,7 @@ fn has_update_source(resolved: &ResolvedPackage) -> bool {
 }
 
 /// Checks the newest release of the recipe that declares `pkg`.
-fn check_recipe_update(
+pub(crate) fn check_recipe_update(
     pkg: &InstalledPackage,
     resolved: &ResolvedPackage,
     recipe: &Recipe,
@@ -824,9 +838,17 @@ fn check_recipe_update(
             return None;
         }
     };
-    if package.version == pkg.version
-        && pkg.download_url.as_deref() == Some(package.download_url.as_str())
-    {
+    let in_place = ctx
+        .config()
+        .get_packages_path(crate::recipe::at_version(resolved, &at).profile)
+        .is_ok_and(|packages| installs_into(&pkg.installed_path, &package, &packages));
+    // A known checksum decides; the URL only stands in for a missing one.
+    let same_build = package.version == pkg.version
+        && match package.bsum {
+            Some(_) => is_same_build(pkg, &package),
+            None => pkg.download_url.as_deref() == Some(package.download_url.as_str()),
+        };
+    if in_place && same_build {
         ctx.events().emit(SoarEvent::UpdateCheck {
             pkg_name: pkg.pkg_name.clone(),
             status: UpdateCheckStatus::UpToDate {
