@@ -1598,6 +1598,15 @@ impl PackageInstaller {
         }
     }
 
+    /// Takes `checksum`, of what was downloaded, as the package's checksum
+    /// when it names none of its own, as a URL install does. It is then
+    /// recorded with the install.
+    pub fn keep_downloaded_checksum(&mut self, checksum: Option<String>) {
+        if self.package.bsum.is_none() {
+            self.package.bsum = checksum;
+        }
+    }
+
     /// Marks the install as finished and returns the id of its row.
     pub async fn record(
         &self,
