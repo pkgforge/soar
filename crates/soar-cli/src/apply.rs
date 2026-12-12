@@ -7,7 +7,10 @@ use std::{
 };
 
 use nu_ansi_term::Color::{Blue, Cyan, Green, Magenta, Red, Yellow};
-use soar_config::{config::is_system_mode, packages::PackagesConfig};
+use soar_config::{
+    config::is_system_mode,
+    packages::{PackagesConfig, is_stav},
+};
 use soar_core::{SoarResult, error::SoarError};
 use soar_operations::{ApplyDiff, ApplyReport, SoarContext, apply};
 use tabled::{
@@ -107,6 +110,9 @@ pub async fn apply_packages(
     };
 
     if resolved.is_empty() && !answers_with_diff {
+        if !dry_run {
+            apply::record_lock(&[], &packages_path.to_string_lossy());
+        }
         if deferred_system.is_empty() {
             info!("No packages declared in configuration");
             return Ok(());
@@ -124,6 +130,10 @@ pub async fn apply_packages(
     let resolution = apply::compute_diff(ctx, &resolved, prune).await;
     spinner.finish_and_clear();
     let mut diff = resolution?;
+    // A stav file is never rewritten: what is installed goes to its lock.
+    if is_stav(&packages_path) {
+        diff.pending_version_updates.clear();
+    }
 
     // A user's file is not the whole truth about the system tree. Removing what
     // the machine's own file declares is not that user's call.
@@ -153,6 +163,9 @@ pub async fn apply_packages(
     display_diff(&diff, prune);
 
     if !diff.has_changes() && !diff.has_toml_updates() {
+        if !dry_run {
+            apply::record_lock(&diff.to_lock, &packages_path.to_string_lossy());
+        }
         info!("\nAll packages are in sync!");
         if !deferred_system.is_empty() {
             return apply_system(deferred_system.len());

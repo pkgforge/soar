@@ -73,3 +73,34 @@ fn test_has_version_snapshot() {
     assert!(pkg.has_version("v0.8.0")); // in snapshots
     assert!(!pkg.has_version("v0.6.0")); // not available
 }
+
+#[test]
+fn the_layout_digest_follows_only_how_an_install_is_laid_out() {
+    let provides = |name: &str| {
+        Some(vec![soar_db::models::types::PackageProvide {
+            name: name.to_owned(),
+            symlink_to_bin: true,
+            ..Default::default()
+        }])
+    };
+    let old = Package {
+        version: "0.10.0".to_owned(),
+        download_url: "https://example.com/0.10.0.tar.xz".to_owned(),
+        bsum: Some("aa".to_owned()),
+        provides: provides("shellcheck"),
+        ..Default::default()
+    };
+    let newer = Package {
+        version: "0.12.0".to_owned(),
+        download_url: "https://example.com/0.12.0.tar.xz".to_owned(),
+        bsum: Some("bb".to_owned()),
+        ..old.clone()
+    };
+    let renamed = Package {
+        provides: provides("sc"),
+        ..newer.clone()
+    };
+
+    assert_eq!(old.layout_digest(), newer.layout_digest());
+    assert_ne!(old.layout_digest(), renamed.layout_digest());
+}

@@ -37,6 +37,28 @@ pub struct PackagesConfig {
     /// Supports both simple string form (version) and detailed table form.
     #[serde(default)]
     pub packages: HashMap<String, PackageSpec>,
+
+    /// What the lock file records for packages whose declarations name no
+    /// version, on this architecture. Only a stav packages file has a lock.
+    #[serde(skip)]
+    pub locked: HashMap<String, Locked>,
+}
+
+/// What a lock file records about a declared package on one architecture.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Locked {
+    /// The version installed.
+    pub version: String,
+    /// The repository it was installed from, for a repository package.
+    pub repo: Option<String>,
+    /// Where it was downloaded from, for a `url` or forge package.
+    pub url: Option<String>,
+    /// The BLAKE3 checksum of what was downloaded.
+    pub bsum: Option<String>,
+    /// For a repository package, a digest of how its entry lays the install
+    /// out. A version the repository has dropped is only installed from its
+    /// URL while the newest entry still has the same layout.
+    pub layout: Option<String>,
 }
 
 /// Default settings for all packages.
@@ -382,6 +404,9 @@ pub struct ResolvedPackage {
     pub binary_only: bool,
     pub system: bool,
     pub arch_map: Option<HashMap<String, String>>,
+    /// What the lock file records for this package, when its declaration
+    /// names no version.
+    pub locked: Option<Locked>,
 }
 
 impl PackageSpec {
@@ -428,6 +453,7 @@ impl PackageSpec {
                     binary_only: defaults.and_then(|d| d.binary_only).unwrap_or(false),
                     system: defaults.and_then(|d| d.system).unwrap_or(false),
                     arch_map: None,
+                    locked: None,
                 }
             }
             PackageSpec::Detailed(opts) => {
@@ -487,6 +513,7 @@ impl PackageSpec {
                         .or_else(|| defaults.and_then(|d| d.system))
                         .unwrap_or(false),
                     arch_map: opts.arch_map.clone(),
+                    locked: None,
                 }
             }
         }
@@ -515,8 +542,8 @@ impl PackagesConfig {
     /// The packages file a given `--packages` argument names.
     ///
     /// Without one, the configured path, which follows system mode. Unless an
-    /// environment variable names that file, a `packages.stav` beside the
-    /// default `packages.toml` is read instead, and having both is an error.
+    /// environment variable names that file, a `soar.stav` beside the default
+    /// `packages.toml` is read instead, and having both is an error.
     pub fn resolve_path(path: Option<&str>) -> Result<PathBuf> {
         if let Some(p) = path {
             return Ok(PathBuf::from(p));
@@ -525,7 +552,7 @@ impl PackagesConfig {
         if path_env("PACKAGES_CONFIG", is_system_mode()).is_some() {
             return Ok(configured);
         }
-        let stav = configured.with_extension("stav");
+        let stav = configured.with_file_name(STAV_ENTRY);
         match (configured.try_exists()?, stav.try_exists()?) {
             (true, true) => {
                 Err(ConfigError::BothPackagesConfigs {
@@ -561,14 +588,31 @@ impl PackagesConfig {
     pub fn resolved_packages(&self) -> Vec<ResolvedPackage> {
         self.packages
             .iter()
-            .map(|(name, spec): (&String, &PackageSpec)| spec.resolve(name, self.defaults.as_ref()))
+            .map(|(name, spec): (&String, &PackageSpec)| {
+                let mut resolved = spec.resolve(name, self.defaults.as_ref());
+                resolved.locked = self.locked.get(name).cloned();
+                resolved
+            })
             .collect()
+    }
+
+    /// Records in the lock file what is installed for declared packages, and
+    /// drops entries for packages that are no longer declared.
+    ///
+    /// A TOML packages file has no lock, so nothing is recorded for it.
+    pub fn record_locked(records: &[(String, Locked)], config_path: Option<&str>) -> Result<()> {
+        let path = Self::resolve_path(config_path)?;
+        if !is_stav(&path) || !path.try_exists()? {
+            return Ok(());
+        }
+        packages_stav::record(&path, records)
     }
 
     /// Update package fields in packages.toml.
     ///
     /// This preserves comments and formatting in the file. A stav packages
-    /// file is never rewritten: the fields go to its lock file instead.
+    /// file is never rewritten: what is installed goes to its lock file, by
+    /// [`Self::record_locked`].
     /// - If `new_url` is provided, the `url` field is updated and `version` is updated only if it already exists.
     /// - If only `new_version` is provided, the `version` field is added/updated.
     /// - Simple string specs are skipped (user explicitly set a version).
@@ -594,7 +638,7 @@ impl PackagesConfig {
         }
 
         if is_stav(&config_path) {
-            return packages_stav::record(&config_path, package_name, new_url, new_version);
+            return Ok(());
         }
 
         let content = fs::read_to_string(&config_path)?;
@@ -658,9 +702,12 @@ impl PackagesConfig {
 }
 
 /// Whether `path` is a stav packages file rather than a TOML one.
-fn is_stav(path: &Path) -> bool {
+pub fn is_stav(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "stav")
 }
+
+/// The stav entry file soar reads beside where `packages.toml` would be.
+const STAV_ENTRY: &str = "soar.stav";
 
 /// The file `soar defpackages` writes.
 const STAV_TEMPLATE: &str = r#"# Soar declarative packages, written in stav.
@@ -668,8 +715,8 @@ const STAV_TEMPLATE: &str = r#"# Soar declarative packages, written in stav.
 # packages that are not declared here.
 #
 # Split this file however you like: `include "./dev.stav"` adds the packages
-# that file declares. Soar records versions it resolves in packages.lock.stav
-# and never rewrites the files you write.
+# that file declares. Soar records what it installs in soar.lock.stav and never
+# rewrites the files you write.
 
 defaults {
   profile = "default"
@@ -686,7 +733,7 @@ packages = []
 # }
 "#;
 
-/// Generate a default `packages.stav` beside where `packages.toml` would be,
+/// Generate a default `soar.stav` beside where `packages.toml` would be,
 /// or at the path the packages environment variable names.
 pub fn generate_default_packages_config() -> Result<()> {
     let configured = PACKAGES_CONFIG_PATH.read().unwrap().clone();
@@ -700,7 +747,7 @@ pub fn generate_default_packages_config() -> Result<()> {
         }
         configured.clone()
     } else {
-        configured.with_extension("stav")
+        configured.with_file_name(STAV_ENTRY)
     };
 
     if configured.try_exists()? || config_path.try_exists()? {

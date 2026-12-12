@@ -8,6 +8,7 @@ use soar_db::{
     repository::core::InstalledPackageWithPortable,
 };
 use soar_package::PackageExt;
+use soar_utils::hash::hash_string;
 
 /// Package maintainer information.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -104,6 +105,21 @@ fn resolve_version_placeholder_opt(s: Option<&str>, version: &str) -> Option<Str
 }
 
 impl Package {
+    /// A digest of the fields that decide how an install of this package is
+    /// laid out: what it links and keeps, what it downloads beside it, and
+    /// whether it integrates with the desktop. Two entries with the same
+    /// digest install the same download the same way.
+    pub fn layout_digest(&self) -> String {
+        let layout = serde_json::json!({
+            "pkg_type": self.pkg_type,
+            "provides": self.provides,
+            "files": self.files,
+            "extra": self.extra,
+            "desktop_integration": self.desktop_integration,
+        });
+        hash_string(&layout.to_string())[..16].to_owned()
+    }
+
     /// Check if a version is available for this package.
     ///
     /// Returns true if the version matches the package's current version

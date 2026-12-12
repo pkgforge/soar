@@ -1,6 +1,9 @@
 use std::{collections::HashSet, path::Path};
 
-use soar_config::packages::{PackagesConfig, ResolvedPackage};
+use soar_config::{
+    config::is_system_mode,
+    packages::{PackagesConfig, ResolvedPackage},
+};
 use soar_core::{
     SoarResult,
     database::{
@@ -28,7 +31,10 @@ use tracing::{debug, warn};
 
 use crate::{
     InstallOptions, SoarContext, UpdateInfo, UpdateReport, UrlUpdateInfo,
-    install::perform_installation, progress::next_op_id, utils::installed_from_source,
+    apply::{compute_diff, installed_locks, tracks_own_version},
+    install::perform_installation,
+    progress::next_op_id,
+    utils::installed_from_source,
 };
 
 /// Check for available updates.
@@ -43,11 +49,7 @@ pub async fn check_updates(
     let metadata_mgr = ctx.metadata_manager().await?;
     let diesel_db = ctx.diesel_core_db()?.clone();
 
-    let packages_config = PackagesConfig::load(None).ok();
-    let resolved_packages = packages_config
-        .as_ref()
-        .map(|c| c.resolved_packages())
-        .unwrap_or_default();
+    let resolved_packages = declared_here();
 
     let mut updates = Vec::new();
 
@@ -83,6 +85,13 @@ pub async fn check_updates(
                 .into_iter()
                 .map(Into::into)
                 .collect();
+
+            if installed_pkgs.is_empty()
+                && let Some(declared) = resolved_packages.iter().find_map(|r| narrowed(r, &query))
+            {
+                updates.extend(newest_declared(ctx, &declared).await?);
+                continue;
+            }
 
             for pkg in installed_pkgs {
                 if pkg.repo_name == "local" {
@@ -140,6 +149,93 @@ pub async fn check_updates(
     }
 
     Ok(updates)
+}
+
+/// Installs the newest version of a declared package that is not installed,
+/// in place of what its lock records.
+///
+/// This is how a lock entry that can no longer be installed, because its
+/// repository dropped the version or its build changed, is moved forward. The
+/// package stays in the repository its lock names.
+/// Returns `declared` narrowed to what `query` selects, or `None` when the
+/// query selects something the declaration does not: another name,
+/// repository, family, package id or version.
+// The deprecated package id still selects, as long as queries carry one.
+#[allow(deprecated)]
+fn narrowed(declared: &ResolvedPackage, query: &PackageQuery) -> Option<ResolvedPackage> {
+    fn agree(declared: &mut Option<String>, queried: &Option<String>) -> bool {
+        match (declared.as_ref(), queried) {
+            (Some(d), Some(q)) => d == q,
+            (None, Some(q)) => {
+                *declared = Some(q.clone());
+                true
+            }
+            (_, None) => true,
+        }
+    }
+    if Some(&declared.name) != query.name.as_ref() {
+        return None;
+    }
+    let mut declared = declared.clone();
+    (agree(&mut declared.repo, &query.repo_name)
+        && agree(&mut declared.family, &query.family)
+        && agree(&mut declared.pkg_id, &query.pkg_id)
+        && query
+            .version
+            .as_ref()
+            .is_none_or(|v| declared.version.as_ref() == Some(v)))
+    .then_some(declared)
+}
+
+/// The declared packages that belong to the tree soar runs on. A package
+/// marked `system` is the system-wide pass's, as it is for `soar apply`.
+fn declared_here() -> Vec<ResolvedPackage> {
+    let mut declared = PackagesConfig::load(None)
+        .map(|c| c.resolved_packages())
+        .unwrap_or_default();
+    declared.retain(|pkg| is_system_mode() || !pkg.system);
+    declared
+}
+
+async fn newest_declared(
+    ctx: &SoarContext,
+    declared: &ResolvedPackage,
+) -> SoarResult<Vec<UpdateInfo>> {
+    let mut declared = declared.clone();
+    if declared.version.is_none() {
+        declared.repo = declared
+            .repo
+            .or_else(|| declared.locked.as_ref().and_then(|l| l.repo.clone()));
+    }
+    declared.locked = None;
+
+    let diff = compute_diff(ctx, std::slice::from_ref(&declared), false).await?;
+    for missing in &diff.not_found {
+        warn!("Cannot update {missing}");
+    }
+    Ok(diff
+        .to_install
+        .into_iter()
+        .chain(diff.to_update)
+        .map(|(_, target)| {
+            ctx.events().emit(SoarEvent::UpdateCheck {
+                pkg_name: target.package.pkg_name.clone(),
+                status: UpdateCheckStatus::Available {
+                    current_version: "-".into(),
+                    new_version: target.package.version.clone(),
+                },
+            });
+            UpdateInfo {
+                pkg_name: target.package.pkg_name.clone(),
+                repo_name: target.package.repo_name.clone(),
+                current_version: "-".into(),
+                new_version: target.package.version.clone(),
+                target,
+                update_toml_url: None,
+                declared: true,
+            }
+        })
+        .collect())
 }
 
 /// Leaves a package alone once something other than soar has changed it.
@@ -235,6 +331,7 @@ fn check_repo_update(
             ..Default::default()
         },
         update_toml_url: None,
+        declared: true,
     }))
 }
 
@@ -431,6 +528,7 @@ fn check_local_update(
         new_version: version,
         target,
         update_toml_url,
+        declared: true,
     }))
 }
 
@@ -555,6 +653,7 @@ fn check_release(
             ..Default::default()
         },
         update_toml_url: None,
+        declared: false,
     }))
 }
 
@@ -651,7 +750,25 @@ fn check_update_feed(pkg: &InstalledPackage, ctx: &SoarContext) -> SoarResult<Fe
             ..Default::default()
         },
         update_toml_url: None,
+        declared: false,
     })))
+}
+
+/// Whether `package` is the one the declaration `resolved` names: from the
+/// same kind of source, the same repository and family, and in this tree.
+fn declares(resolved: &ResolvedPackage, package: &Package) -> bool {
+    let repo = resolved
+        .repo
+        .as_ref()
+        .or(resolved.locked.as_ref().and_then(|l| l.repo.as_ref()));
+    resolved.name == package.pkg_name
+        && tracks_own_version(resolved) == (package.repo_name == "local")
+        && repo.is_none_or(|repo| *repo == package.repo_name)
+        && resolved
+            .family
+            .as_deref()
+            .is_none_or(|f| Some(f) == package.pkg_family.as_deref())
+        && (!resolved.system || is_system_mode())
 }
 
 fn has_update_source(resolved: &ResolvedPackage) -> bool {
@@ -692,11 +809,7 @@ pub async fn perform_update(
         "performing updates"
     );
 
-    let packages_config = PackagesConfig::load(None).ok();
-    let resolved_packages = packages_config
-        .as_ref()
-        .map(|c| c.resolved_packages())
-        .unwrap_or_default();
+    let resolved_packages = declared_here();
 
     // Collect URL update tracking info before we consume the updates
     let url_tracking: Vec<(String, String, Option<String>)> = updates
@@ -716,7 +829,8 @@ pub async fn perform_update(
         })
         .collect();
 
-    let targets: Vec<InstallTarget> = updates.into_iter().map(|u| u.target).collect();
+    let (targets, declared_source): (Vec<InstallTarget>, Vec<bool>) =
+        updates.into_iter().map(|u| (u.target, u.declared)).unzip();
 
     let options = InstallOptions {
         no_verify,
@@ -724,6 +838,23 @@ pub async fn perform_update(
     };
 
     let install_report = perform_installation(ctx, targets.clone(), &options).await?;
+
+    // Only an update of what a declaration names moves its lock entry: a
+    // package of the same name from another source is not the declared one.
+    let declared: Vec<Package> = targets
+        .iter()
+        .zip(&declared_source)
+        .filter(|(_, declared_source)| **declared_source)
+        .map(|(t, _)| t.package.clone())
+        .filter(|p| resolved_packages.iter().any(|r| declares(r, p)))
+        .collect();
+    if !declared.is_empty() {
+        let diesel_db = ctx.diesel_core_db()?;
+        let records = installed_locks(diesel_db, &declared, &install_report.installed);
+        if let Err(e) = PackagesConfig::record_locked(&records, None) {
+            warn!("Failed to update the lock file: {e}");
+        }
+    }
 
     // Clean up old versions only for successfully updated packages
     if !keep_old {
@@ -832,3 +963,7 @@ pub async fn perform_update(
         url_updates,
     })
 }
+
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod tests;
