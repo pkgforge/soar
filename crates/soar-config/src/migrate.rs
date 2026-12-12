@@ -825,6 +825,11 @@ fn render_packages(packages: &PackagesConfig) -> Result<String> {
                 });
             }
             PackageSpec::Detailed(opts) => out.push(render_package(name, opts)?),
+            PackageSpec::Recipe(_) => {
+                return Err(ConfigError::Custom(format!(
+                    "`{name}` is a recipe, which a TOML packages file cannot declare"
+                )));
+            }
         }
     }
     if !simple.is_empty() {

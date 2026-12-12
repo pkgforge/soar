@@ -218,7 +218,7 @@ fn entry(
 }
 
 /// Returns what `artifact` installs and the links to each of its files.
-pub(crate) fn file_mappings(artifact: &Artifact) -> Result<Vec<FileMapping>, String> {
+pub fn file_mappings(artifact: &Artifact) -> Result<Vec<FileMapping>, String> {
     let mut files: Vec<FileMapping> = artifact
         .install_as
         .iter()

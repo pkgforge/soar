@@ -7,6 +7,7 @@ pub mod apply;
 pub mod health;
 pub mod install;
 pub mod list;
+mod recipe;
 pub mod remove;
 pub mod repo;
 pub mod run;

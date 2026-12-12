@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use soar_config::{
     config::Config,
     packages::{Locked, PackagesConfig, ResolvedPackage},
+    recipe::Recipe,
 };
 use soar_core::{
     SoarResult,
@@ -32,6 +33,7 @@ use crate::{
     ApplyDiff, ApplyReport, InstallOptions, InstalledInfo, SoarContext,
     install::{newest_per_identity, perform_installation},
     progress::next_op_id,
+    recipe,
     utils::declared_hooks,
 };
 
@@ -74,6 +76,11 @@ pub async fn compute_diff(
 
     for pkg in resolved {
         declared_keys.insert(declared_key(pkg));
+
+        if let Some(recipe) = &pkg.recipe {
+            handle_recipe(pkg, recipe, &diesel_db, &mut diff)?;
+            continue;
+        }
 
         let has_forge_source = pkg.has_forge_source();
         if has_forge_source || pkg.url.is_some() || pkg.version_command.is_some() {
@@ -681,6 +688,71 @@ fn declared_key(pkg: &ResolvedPackage) -> (String, Option<String>, Option<String
     )
 }
 
+/// Adds a package that a recipe declares to the diff. Only an install that
+/// its lock entry describes is in sync. Any other is installed again, since
+/// nothing else records what the recipe installed.
+fn handle_recipe(
+    pkg: &ResolvedPackage,
+    recipe: &Recipe,
+    diesel_db: &DieselDatabase,
+    diff: &mut ApplyDiff,
+) -> SoarResult<()> {
+    let installed = installed_local(diesel_db, &pkg.name)?;
+    if let (Some(existing), Some(locked)) = (&installed, &pkg.locked)
+        && is_locked_install(existing, locked)
+    {
+        diff.in_sync.push(format!("{} (local)", pkg.name));
+        diff.to_lock.push((pkg.name.clone(), locked.clone()));
+        return Ok(());
+    }
+
+    let (package, at) = match recipe::plan(pkg, recipe, false) {
+        Ok(planned) => planned,
+        Err(e) => {
+            diff.not_found.push(format!("{} ({e})", pkg.name));
+            return Ok(());
+        }
+    };
+    let target = recipe::target(pkg, package, &at, installed.clone());
+    match installed {
+        Some(_) => diff.to_update.push((pkg.clone(), target)),
+        None => diff.to_install.push((pkg.clone(), target)),
+    }
+    Ok(())
+}
+
+/// Whether `existing` is the download that `locked` records.
+fn is_locked_install(existing: &InstalledPackage, locked: &Locked) -> bool {
+    locked.url.is_some()
+        && existing.version == locked.version
+        && existing.download_url == locked.url
+        && has_locked_sum(existing, locked)
+}
+
+/// The install of `name` from outside the repositories, if there is one.
+pub(crate) fn installed_local(
+    diesel_db: &DieselDatabase,
+    name: &str,
+) -> SoarResult<Option<InstalledPackage>> {
+    Ok(diesel_db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(
+                conn,
+                Some("local"),
+                Some(name),
+                None,
+                None,
+                Some(true),
+                None,
+                Some(1),
+                None,
+            )
+        })?
+        .into_iter()
+        .next()
+        .map(Into::into))
+}
+
 fn handle_local_package(
     pkg: &ResolvedPackage,
     has_forge_source: bool,
@@ -957,7 +1029,7 @@ fn check_url_package_status(
     }
 }
 
-fn create_install_target(
+pub(crate) fn create_install_target(
     resolved: &ResolvedPackage,
     package: Package,
     existing: Option<InstalledPackage>,

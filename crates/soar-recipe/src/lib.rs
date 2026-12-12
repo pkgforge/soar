@@ -45,7 +45,11 @@ pub const MAINTAINERS_FILE: &str = "maintainers.stav";
 /// The suffix of a pin file, after the version it pins.
 pub const PIN_SUFFIX: &str = ".pin.stav";
 
-/// The schema and helpers that are in scope in every recipe.
+/// The types and helpers of a recipe that soar's own configuration shares:
+/// architectures, update sources, artifacts and extras.
+pub const TYPES: &str = include_str!("types.stav");
+
+/// The schema of a recipe in a repository, in scope after [`TYPES`].
 pub const PRELUDE: &str = include_str!("prelude.stav");
 
 /// The schema of `maintainers.stav`.
@@ -68,6 +72,7 @@ pub struct Known {
 /// refused when a recipe is checked.
 pub fn host(loader: impl Loader + 'static, known: Known) -> Host {
     let mut host = Host::new(loader);
+    host.prelude.push(Source::new("soar/types.stav", TYPES));
     host.prelude.push(Source::new("soar/prelude.stav", PRELUDE));
     host.implicit_parts.push(Source::new(
         "soar/release.stav",

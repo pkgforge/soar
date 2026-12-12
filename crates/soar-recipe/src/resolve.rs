@@ -195,6 +195,16 @@ fn fetch_all(package: &Package, release: &Release, scratch: &Path) -> Result<Fet
 
 /// Finds the current release that `update` describes.
 pub fn latest(update: &Update) -> Result<Release, String> {
+    find(update, None)
+}
+
+/// Finds the release of `update` that becomes `version`. A web page names
+/// only its current version, so an older one is not found there.
+pub fn release(update: &Update, version: &str) -> Result<Release, String> {
+    find(update, Some(version))
+}
+
+fn find(update: &Update, wanted: Option<&str>) -> Result<Release, String> {
     match update {
         Update::Github {
             repo,
@@ -215,6 +225,9 @@ pub fn latest(update: &Update) -> Result<Release, String> {
                 .filter(|r| *prerelease || !r.is_prerelease())
                 .find_map(|r| {
                     let version = pattern.captures(r.tag())?.get(1)?.as_str().to_owned();
+                    if wanted.is_some_and(|w| w != version) {
+                        return None;
+                    }
                     Some(Release {
                         version,
                         date: r.published_at().to_owned(),
@@ -225,7 +238,12 @@ pub fn latest(update: &Update) -> Result<Release, String> {
                             .collect(),
                     })
                 })
-                .ok_or_else(|| format!("no release of {repo} has a tag that matches `{tag}`"))
+                .ok_or_else(|| {
+                    match wanted {
+                        Some(version) => format!("{repo} has no release of version {version}"),
+                        None => format!("no release of {repo} has a tag that matches `{tag}`"),
+                    }
+                })
         }
         Update::Html {
             url,
@@ -238,6 +256,11 @@ pub fn latest(update: &Update) -> Result<Release, String> {
                 .and_then(|c| c.get(1))
                 .map(|m| m.as_str().to_owned())
                 .ok_or_else(|| format!("`{pattern}` matches nothing on {url}"))?;
+            if let Some(wanted) = wanted.filter(|w| *w != version) {
+                return Err(format!(
+                    "{url} names only its current version, {version}, and not {wanted}"
+                ));
+            }
             Ok(Release {
                 version,
                 date: now(),
@@ -273,10 +296,7 @@ pub(crate) fn is_sidecar(name: &str) -> bool {
 
 /// Returns the URL of the one asset whose name matches `glob`, ignoring
 /// case and sidecar files.
-pub(crate) fn pick_asset<'a>(
-    assets: &'a [(String, String)],
-    glob: &str,
-) -> Result<&'a str, String> {
+pub fn pick_asset<'a>(assets: &'a [(String, String)], glob: &str) -> Result<&'a str, String> {
     let glob = glob.to_ascii_lowercase();
     let found: Vec<&(String, String)> = assets
         .iter()
