@@ -9,14 +9,13 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
+    os::unix::fs::{MetadataExt, lchown},
     path::{Path, PathBuf},
 };
 
 use serde::Deserialize;
 use soar_utils::{
-    error::UtilsError,
     hash::hash_string,
-    lock::FileLock,
     stav::{label, string},
 };
 use stav::{
@@ -145,12 +144,10 @@ pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
     let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
 
     let path = lock_path(entry);
-    let canonical = entry.canonicalize()?.with_extension("lock.stav");
-    let key = format!(
-        "stav-lock-{}",
-        &hash_string(&canonical.to_string_lossy())[..16]
-    );
-    let _held = FileLock::acquire(&key).map_err(UtilsError::from)?;
+    // Held on the entry itself, so the root pass of a system-wide apply and
+    // the user's own runs wait for each other.
+    let held = fs::File::open(entry)?;
+    held.lock()?;
     let mut lock = read_lock(&path)?;
     for (name, locked) in records {
         if let Some(spec) = lockable(name) {
@@ -175,7 +172,19 @@ pub fn record(entry: &Path, records: &[(String, Locked)]) -> Result<()> {
         return Ok(());
     }
     write_atomic(&path, &rendered)?;
+    keep_owner(entry, &path)?;
     info!("Updated {}", path.display());
+    Ok(())
+}
+
+/// Gives the lock file the owner of the entry file when root wrote it, so the
+/// root pass of a system-wide apply does not take a user's lock file away.
+fn keep_owner(entry: &Path, lock: &Path) -> Result<()> {
+    let owner = fs::metadata(entry)?;
+    let written = fs::symlink_metadata(lock)?;
+    if written.uid() == 0 && (owner.uid(), owner.gid()) != (written.uid(), written.gid()) {
+        lchown(lock, Some(owner.uid()), Some(owner.gid()))?;
+    }
     Ok(())
 }
 
