@@ -6,6 +6,7 @@ pub mod hash;
 pub mod lock;
 pub mod path;
 pub mod pattern;
+pub mod stav;
 pub mod system;
 pub mod time;
 pub mod version;
