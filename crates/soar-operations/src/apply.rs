@@ -1,6 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use soar_config::packages::{Locked, PackagesConfig, ResolvedPackage};
+use soar_config::{
+    config::Config,
+    packages::{Locked, PackagesConfig, ResolvedPackage},
+};
 use soar_core::{
     SoarResult,
     database::{
@@ -480,6 +483,43 @@ fn installed_lock(installed: &InstalledPackage, package: Option<&Package>) -> Lo
         bsum: installed.checksum.clone(),
         layout: package.filter(|_| !local).map(Package::layout_digest),
     }
+}
+
+/// What the lock would record for each package in `names` that soar has
+/// installed from a URL or a forge in the tree of `config`.
+pub fn installed_local_locks(
+    config: &Config,
+    names: &[String],
+) -> SoarResult<HashMap<String, Locked>> {
+    let path = config.get_db_path()?.join("soar.db");
+    if !path.is_file() {
+        return Ok(HashMap::new());
+    }
+    let diesel_db = DieselDatabase::open_core_readonly(&path)?;
+    let mut locks = HashMap::new();
+    for name in names {
+        let installed: Option<InstalledPackage> = diesel_db
+            .with_conn(|conn| {
+                CoreRepository::list_filtered(
+                    conn,
+                    Some("local"),
+                    Some(name),
+                    None,
+                    None,
+                    Some(true),
+                    None,
+                    Some(1),
+                    None,
+                )
+            })?
+            .into_iter()
+            .next()
+            .map(Into::into);
+        if let Some(installed) = installed {
+            locks.insert(name.clone(), installed_lock(&installed, None));
+        }
+    }
+    Ok(locks)
 }
 
 /// The install of `pkg` at the version its lock records, from the locked

@@ -226,18 +226,3 @@ firefox = { portable = { home = "~/.firefox-home", config = "~/.firefox-config" 
     assert_eq!(portable.home, Some("~/.firefox-home".to_string()));
     assert_eq!(portable.config, Some("~/.firefox-config".to_string()));
 }
-
-#[test]
-fn the_stav_template_is_a_valid_declaration() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let entry = dir.path().join("soar.stav");
-    fs::write(&entry, STAV_TEMPLATE).unwrap();
-
-    let config = crate::packages_stav::load(&entry).unwrap();
-
-    assert!(config.packages.is_empty());
-    assert_eq!(
-        config.defaults.and_then(|d| d.profile).as_deref(),
-        Some("default")
-    );
-}

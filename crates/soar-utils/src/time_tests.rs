@@ -21,13 +21,21 @@ fn test_parse_duration() {
     assert_eq!(parse_duration("1d1h1m1s1"), None);
     assert_eq!(parse_duration("1d1h1m1s1a"), None);
     assert_eq!(parse_duration("fail"), None);
-    assert_eq!(parse_duration(""), Some(0));
+    assert_eq!(parse_duration(""), None);
 }
 
 #[test]
 fn test_integer_overflow() {
     assert_eq!(
         parse_duration("340282366920938463463374607431768211456"),
+        None
+    );
+    assert_eq!(
+        parse_duration("340282366920938463463374607431768211455h"),
+        None
+    );
+    assert_eq!(
+        parse_duration("1h340282366920938463463374607431768211455s"),
         None
     );
 }

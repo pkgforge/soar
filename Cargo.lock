@@ -2417,6 +2417,7 @@ dependencies = [
  "documented",
  "miette",
  "serde",
+ "serde_json",
  "soar-utils",
  "stav",
  "stav-caps",

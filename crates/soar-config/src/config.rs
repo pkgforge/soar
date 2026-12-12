@@ -17,7 +17,9 @@ use tracing::{debug, info, trace, warn};
 
 use crate::{
     annotations::{annotate_toml_array_of_tables, annotate_toml_table},
+    config_stav,
     display::DisplaySettings,
+    entry::{self, SettingsFile},
     error::{ConfigError, Result},
     profile::Profile,
     repository::{
@@ -148,7 +150,7 @@ pub static SYSTEM_MODE: LazyLock<RwLock<bool>> = LazyLock::new(|| RwLock::new(fa
 pub static CONFIG_PATH: LazyLock<RwLock<PathBuf>> = LazyLock::new(|| {
     RwLock::new(match std::env::var("SOAR_CONFIG") {
         Ok(path_str) => PathBuf::from(path_str),
-        Err(_) => xdg_config_home().join("soar").join("config.toml"),
+        Err(_) => xdg_config_home().join("soar").join(entry::FILE_NAME),
     })
 });
 
@@ -159,7 +161,7 @@ pub fn is_system_mode() -> bool {
 
 /// Enable system mode and set appropriate paths
 ///
-/// Both config files move to the system location, discarding whatever the
+/// The entry file moves to `/etc/soar/soar.stav`, discarding whatever the
 /// user's `SOAR_CONFIG` and `SOAR_PACKAGES_CONFIG` named. `SOAR_SYSTEM_CONFIG`
 /// and `SOAR_SYSTEM_PACKAGES_CONFIG` name the system files instead.
 pub fn enable_system_mode() {
@@ -170,13 +172,7 @@ pub fn enable_system_mode() {
     let mut config_path = CONFIG_PATH.write().unwrap();
     *config_path = path_env("CONFIG", true)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/soar/config.toml"));
-    drop(config_path);
-
-    let mut packages_config_path = crate::packages::PACKAGES_CONFIG_PATH.write().unwrap();
-    *packages_config_path = path_env("PACKAGES_CONFIG", true)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/soar/packages.toml"));
+        .unwrap_or_else(|| PathBuf::from("/etc/soar").join(entry::FILE_NAME));
 }
 
 /// Get the system root path
@@ -236,7 +232,7 @@ pub(crate) fn resolve_mode_path(path: &str, system_mode: bool) -> PathResult<Pat
 }
 
 /// Root directory of the tree the given mode owns.
-fn resolve_soar_root(system_mode: bool) -> String {
+pub(crate) fn resolve_soar_root(system_mode: bool) -> String {
     path_env("ROOT", system_mode).unwrap_or_else(|| {
         if system_mode {
             system_root().display().to_string()
@@ -488,19 +484,19 @@ impl Config {
             return Ok(Self::default_config::<&str>(&[]));
         }
 
-        let config_path = CONFIG_PATH.read().unwrap().to_path_buf();
-        debug!(path = %config_path.display(), "loading configuration");
+        let file = entry::settings_file()?;
+        debug!(path = %file.path().display(), "loading configuration");
 
-        let mut config = match fs::read_to_string(&config_path) {
-            Ok(content) => {
-                trace!("parsing configuration file");
-                toml::from_str(&content)?
+        let mut config = match file {
+            SettingsFile::Stav(path) => config_stav::load(&path, is_system_mode())?,
+            SettingsFile::Toml(path) => {
+                entry::warn_deprecated(&path);
+                toml::from_str(&fs::read_to_string(&path)?)?
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            SettingsFile::Default(_) => {
                 debug!("config file not found, using defaults");
                 Self::default_config::<&str>(&[])
             }
-            Err(err) => return Err(ConfigError::IoError(err)),
         };
 
         // Inherit system_mode from the global flag for backward compat
@@ -643,6 +639,7 @@ impl Config {
         debug!(path = %config_path.display(), system_mode, "loading configuration for mode");
 
         let mut config = match fs::read_to_string(config_path) {
+            Ok(_) if entry::is_stav(config_path) => config_stav::load(config_path, system_mode)?,
             Ok(content) => {
                 trace!("parsing configuration file");
                 toml::from_str(&content)?
@@ -736,8 +733,18 @@ impl Config {
         self.display.clone().unwrap_or_default()
     }
 
+    /// Writes this configuration over `config.toml`. Settings in stav are
+    /// never written whole.
     pub fn save(&self) -> Result<()> {
-        let config_path = CONFIG_PATH.read().unwrap().to_path_buf();
+        let config_path = match entry::settings_file()? {
+            SettingsFile::Toml(path) => path,
+            file => {
+                return Err(ConfigError::Custom(format!(
+                    "soar cannot change {} yet; edit its `repository` blocks instead",
+                    file.path().display()
+                )));
+            }
+        };
         let annotated_doc = self.to_annotated_document()?;
         if let Some(parent) = config_path.parent() {
             fs::create_dir_all(parent)?;
@@ -810,26 +817,27 @@ fn validate_forge_token(host: &str, var: &str) -> Result<()> {
     Ok(())
 }
 
+/// Writes a documented entry file where soar looks for one. With `repos`,
+/// the built-in repositories not among them are turned off.
 pub fn generate_default_config<T: AsRef<str>>(repos: &[T]) -> Result<()> {
-    let config_path = CONFIG_PATH.read().unwrap().to_path_buf();
-
-    if config_path.exists() {
-        return Err(ConfigError::ConfigAlreadyExists);
+    let off: Vec<&str> = if repos.is_empty() {
+        Vec::new()
+    } else {
+        get_platform_repositories()
+            .into_iter()
+            .map(|info| info.name)
+            .filter(|name| !repos.iter().any(|repo| repo.as_ref() == *name))
+            .collect()
+    };
+    let configured = CONFIG_PATH.read().unwrap().clone();
+    if !entry::is_stav(&configured) {
+        return Err(ConfigError::Custom(format!(
+            "soar reads its settings from {}, which is not a .stav file; name a .stav file with \
+             -c to write the template there",
+            configured.display()
+        )));
     }
-
-    let def_config = Config::default_config(repos);
-    let annotated_doc = def_config.to_annotated_document()?;
-
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    write_atomic(&config_path, &annotated_doc.to_string())?;
-    info!(
-        "Default configuration file generated with documentation at: {}",
-        config_path.display()
-    );
-    Ok(())
+    entry::generate(&entry::path(), &off)
 }
 
 #[cfg(test)]

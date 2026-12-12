@@ -83,11 +83,12 @@ Use a specific profile.
 soar --profile work install vscode
 ```
 
-Profiles are defined in `~/.config/soar/config.toml`:
+Profiles are declared in `~/.config/soar/soar.stav`:
 
-```toml
-[profile.work]
-root_path = "/opt/soar-work"
+```stav
+profile work {
+  root = "/opt/soar-work"
+}
 ```
 
 ### `--config` / `-c`
@@ -95,7 +96,7 @@ root_path = "/opt/soar-work"
 Specify a custom configuration file path.
 
 ```bash
-soar --config /path/to/config.toml install neovim
+soar --config /path/to/soar.stav install neovim
 ```
 
 ## Network Options
@@ -160,7 +161,7 @@ sudo soar --system install docker
 
 System paths:
 
-- Config: `/etc/soar/config.toml`
+- Config: `/etc/soar/soar.stav`
 - Root: `/opt/soar`
 - Binaries: `/opt/soar/bin`
 
@@ -194,8 +195,8 @@ sudo soar --system install docker
 | `HTTPS_PROXY` | Set HTTPS proxy | `export HTTPS_PROXY=http://proxy:8080` |
 | `HTTP_PROXY` | Set HTTP proxy | `export HTTP_PROXY=http://proxy:8080` |
 | `NO_PROXY` | Hosts that bypass the proxy | `export NO_PROXY=localhost,*.internal` |
-| `SOAR_CONFIG` | Custom config file path | `export SOAR_CONFIG=/path/to/config.toml` |
-| `SOAR_PACKAGES_CONFIG` | Custom packages.toml path | `export SOAR_PACKAGES_CONFIG=/path/to/packages.toml` |
+| `SOAR_CONFIG` | Custom config file path | `export SOAR_CONFIG=/path/to/soar.stav` |
+| `SOAR_PACKAGES_CONFIG` | Custom packages file path | `export SOAR_PACKAGES_CONFIG=/path/to/packages.stav` |
 | `NO_COLOR` | Disable colored output | `export NO_COLOR=1` |
 | `SOAR_ROOT` | Override root directory | `export SOAR_ROOT=/custom/soar` |
 | `SOAR_BIN` | Override bin path | `export SOAR_BIN=/custom/bin` |
@@ -217,8 +218,8 @@ redirects the system tree into your home:
 
 | User mode | System mode | Default in system mode |
 |-----------|-------------|------------------------|
-| `SOAR_CONFIG` | `SOAR_SYSTEM_CONFIG` | `/etc/soar/config.toml` |
-| `SOAR_PACKAGES_CONFIG` | `SOAR_SYSTEM_PACKAGES_CONFIG` | `/etc/soar/packages.toml` |
+| `SOAR_CONFIG` | `SOAR_SYSTEM_CONFIG` | `/etc/soar/soar.stav` |
+| `SOAR_PACKAGES_CONFIG` | `SOAR_SYSTEM_PACKAGES_CONFIG` | `/etc/soar/soar.stav` |
 | `SOAR_ROOT` | `SOAR_SYSTEM_ROOT` | `/opt/soar` |
 | `SOAR_BIN` | `SOAR_SYSTEM_BIN` | `/opt/soar/bin` |
 | `SOAR_DB` | `SOAR_SYSTEM_DB` | `/opt/soar/db` |
@@ -229,7 +230,8 @@ redirects the system tree into your home:
 | `SOAR_DESKTOP` | `SOAR_SYSTEM_DESKTOP` | `/usr/local/share/applications` |
 
 A `$SOAR_*` reference inside a system config file follows the same rule, so
-`db_path = "$SOAR_ROOT/db"` in `/etc/soar/config.toml` reads `SOAR_SYSTEM_ROOT`.
+`db = "$SOAR_ROOT/db"` in the `paths` of `/etc/soar/soar.stav` reads
+`SOAR_SYSTEM_ROOT`.
 
 The `SOAR_SYSTEM_*` values are forwarded across the `sudo` or `doas` escalation,
 so a read-only `--system` command and a privileged one always resolve to the
@@ -241,7 +243,7 @@ Do not whitelist `/usr/bin/env` to work around that. A sudoers rule permitting
 shell. Use one of these instead:
 
 - Leave the `SOAR_SYSTEM_*` variables unset in the calling shell and put the
-  system paths in `/etc/soar/config.toml`. The config file needs no forwarding,
+  system paths in `/etc/soar/soar.stav`. The config file needs no forwarding,
   and with nothing to forward Soar invokes the binary directly.
 - Become root first, with `sudo -i` or equivalent, and run `soar --system` from
   that shell. No escalation happens, so the root shell's own environment is

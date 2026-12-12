@@ -2,6 +2,7 @@ use std::fs;
 
 use soar_config::{
     config::{CONFIG, Config},
+    entry::{self, SettingsFile},
     repository::Repository,
 };
 use soar_core::{SoarResult, error::ErrorContext};
@@ -20,6 +21,14 @@ pub struct RepoUpdate {
 
 /// Loads a fresh config from disk, applies the mutation, validates, saves, and updates the global.
 fn modify_config(mutate: impl FnOnce(&mut Config) -> SoarResult<()>) -> SoarResult<()> {
+    let file = entry::settings_file()?;
+    if !matches!(file, SettingsFile::Toml(_)) {
+        return Err(soar_config::error::ConfigError::Custom(format!(
+            "soar cannot change {} yet; edit its `repository` blocks instead",
+            file.path().display()
+        ))
+        .into());
+    }
     let mut config = Config::new()?;
     mutate(&mut config)?;
     config.save()?;

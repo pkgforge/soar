@@ -119,14 +119,6 @@ fn a_listed_version_wins_over_a_bare_listing() {
 }
 
 #[test]
-fn a_bare_at_sign_is_not_a_version() {
-    assert!(package_word("jq@").is_err());
-    assert!(package_word("jq@*").is_err());
-    assert!(package_word("Not A Name").is_err());
-    assert_eq!(package_word("jq@1.7").unwrap(), "jq@1.7");
-}
-
-#[test]
 fn a_declaration_can_use_the_running_architecture() {
     let dir = TempDir::new().unwrap();
     let entry = write(

@@ -240,8 +240,13 @@ pub enum Commands {
     Config {
         /// Open the configuration file in editor
         /// Optional value can be passed to set as editor (default is $EDITOR)
-        #[arg(required = false, short, long)]
+        #[arg(required = false, short, long, conflicts_with = "migrate")]
         edit: Option<Option<String>>,
+
+        /// Move config.toml and packages.toml into soar.stav, keeping each as
+        /// a .bak file
+        #[arg(long)]
+        migrate: bool,
     },
 
     /// Install packages
@@ -559,7 +564,7 @@ pub enum Commands {
     #[clap(name = "health")]
     Health,
 
-    /// Generate default config
+    /// Write a soar.stav that documents every setting
     #[clap(name = "defconfig")]
     DefConfig {
         /// Enable only selected repositories
@@ -639,8 +644,8 @@ pub enum Commands {
     /// Apply declarative package configuration
     #[clap(name = "apply")]
     Apply {
-        /// Remove packages not declared in packages.toml.
-        /// The system-wide pass keeps whatever /etc/soar/packages.toml declares.
+        /// Remove packages that are not declared.
+        /// The system-wide pass keeps whatever /etc/soar/soar.stav declares.
         #[arg(required = false, long)]
         prune: bool,
 
@@ -652,7 +657,7 @@ pub enum Commands {
         #[arg(required = false, short, long)]
         yes: bool,
 
-        /// Path to packages.toml (default: ~/.config/soar/packages.toml)
+        /// The file that declares the packages (default: ~/.config/soar/soar.stav)
         #[arg(required = false, long = "packages", value_hint = ValueHint::FilePath)]
         packages_config: Option<String>,
 
@@ -667,7 +672,7 @@ pub enum Commands {
         only_system: bool,
     },
 
-    /// Generate default packages configuration
+    /// Write a soar.stav to declare packages in
     #[clap(name = "defpackages")]
     DefPackages,
 

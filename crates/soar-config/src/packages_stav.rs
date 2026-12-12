@@ -18,22 +18,15 @@ use soar_utils::{
     hash::hash_string,
     stav::{label, string},
 };
-use stav::{
-    AttrPath, Diagnostics, Evaluated, Host, HostModule, HostValues, ImportRoot, Limits, RootSpec,
-    Source, SymbolType, Value,
-};
+use stav::{AttrPath, Host, ImportRoot, Limits, RootSpec, Source};
 use tracing::info;
 
 use crate::{
+    entry::{self, stav_error},
     error::{ConfigError, Result},
     packages::{Locked, PackageDefaults, PackageOptions, PackageSpec, PackagesConfig},
     utils::write_atomic,
 };
-
-/// The schema and helpers in scope in every packages file.
-pub const PRELUDE: &str = include_str!("packages.prelude.stav");
-
-const HOST_MODULE: &str = "soar/host";
 
 const LOCK_PRELUDE: &str = "\
 struct Entry {
@@ -119,11 +112,26 @@ pub fn lock_path(entry: &Path) -> PathBuf {
     entry.with_extension("lock.stav")
 }
 
+/// The packages that the lock file `lock` records, on any architecture.
+pub(crate) fn recorded(lock: &Path) -> Result<std::collections::HashSet<String>> {
+    Ok(read_lock(lock)?
+        .into_iter()
+        .filter(|(_, by_arch)| !by_arch.is_empty())
+        .map(|(name, _)| name)
+        .collect())
+}
+
 /// Reads the packages declared by the entry file `entry`, with what its lock
 /// file records for them.
 pub fn load(entry: &Path) -> Result<PackagesConfig> {
+    load_with_lock(entry, &lock_path(entry))
+}
+
+/// Reads the packages declared by `entry`, with what the lock file `lock`
+/// records for them.
+pub(crate) fn load_with_lock(entry: &Path, lock: &Path) -> Result<PackagesConfig> {
     let mut config = declared(entry)?;
-    for (name, mut by_arch) in read_lock(&lock_path(entry))? {
+    for (name, mut by_arch) in read_lock(lock)? {
         let Some(recorded) = by_arch.remove(ARCH) else {
             continue;
         };
@@ -243,7 +251,7 @@ fn digest(spec: &PackageSpec) -> String {
 }
 
 fn declared(entry: &Path) -> Result<PackagesConfig> {
-    let evaluated = evaluate(entry).map_err(stav_error)?;
+    let evaluated = entry::evaluate(entry)?;
     let declared: Declared = evaluated.get(&AttrPath::root()).map_err(stav_error)?;
 
     let mut packages: HashMap<String, PackageSpec> = declared
@@ -287,68 +295,6 @@ fn declared(entry: &Path) -> Result<PackagesConfig> {
         packages,
         locked: HashMap::new(),
     })
-}
-
-fn evaluate(entry: &Path) -> std::result::Result<Evaluated, Diagnostics> {
-    let dir = entry.parent().unwrap_or(Path::new("."));
-    let mut root = RootSpec::new(
-        "Packages",
-        vec![entry.to_path_buf()],
-        vec![ImportRoot::new(dir)],
-    );
-    root.unique_attributes = true;
-    let arch = Value::Variant {
-        ty: "Arch".to_owned(),
-        name: std::env::consts::ARCH.to_owned(),
-        fields: None,
-    };
-    let values = HostValues::new().with(HOST_MODULE, "arch", arch);
-    stav::check(&host(), &root)?.eval_with(&Limits::default(), &values)
-}
-
-fn host() -> Host {
-    let mut host = Host::new(stav_caps::DiskLoader::default());
-    host.prelude
-        .push(Source::new("soar/packages.stav", PRELUDE));
-    host.implicit_parts.push(Source::new(
-        "soar/host.stav",
-        format!("import \"{HOST_MODULE}\" as host\n\narch = host.arch\n"),
-    ));
-    host.host_modules.push(HostModule {
-        path: HOST_MODULE.to_owned(),
-        source: "## The architecture soar runs on.\nlet arch: Arch = x86_64\n".to_owned(),
-    });
-    host.symbols = vec![SymbolType {
-        name: "Pkg".to_owned(),
-        words: true,
-        strings: true,
-        constructor: "pkg".to_owned(),
-        complete: false,
-        parse: package_word,
-        values: Vec::new(),
-        values_from: None,
-    }];
-    host
-}
-
-/// Accepts a package name, optionally followed by `@` and a version.
-fn package_word(text: &str) -> std::result::Result<String, String> {
-    let (name, version) = match text.split_once('@') {
-        Some((name, version)) => (name, Some(version)),
-        None => (text, None),
-    };
-    let mut chars = name.chars();
-    let name_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'));
-    if !name_ok {
-        return Err(format!("`{text}` is not a package name"));
-    }
-    if version.is_some_and(|v| v.is_empty() || v == "*") {
-        return Err(format!(
-            "`{text}` has no version after `@`; leave the `@` out for the latest"
-        ));
-    }
-    Ok(text.to_owned())
 }
 
 fn read_lock(path: &Path) -> Result<Recorded> {
@@ -401,10 +347,6 @@ fn render_lock(lock: &Recorded) -> String {
         out.push_str("}\n");
     }
     out
-}
-
-fn stav_error(diagnostics: Diagnostics) -> ConfigError {
-    ConfigError::Stav(diagnostics.to_string())
 }
 
 #[cfg(test)]
