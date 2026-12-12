@@ -748,3 +748,22 @@ async fn an_unsafe_package_name_refuses_the_fallback_link() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn a_link_left_by_an_earlier_layout_is_removed() {
+    use std::os::unix::fs::symlink;
+    let (_root, install, bin) = setup();
+    fs::create_dir_all(install.join("bin")).unwrap();
+    fs::write(install.join("bin/new"), b"#!/bin/sh\n").unwrap();
+    symlink(install.join("bin/old"), bin.join("old")).unwrap();
+    let elsewhere = tempdir().unwrap();
+    symlink(elsewhere.path().join("gone"), bin.join("foreign")).unwrap();
+
+    mangle_package_symlinks(&install, &bin, None, "pkg", "1.0", None, None, None, None)
+        .await
+        .unwrap();
+
+    assert!(!bin.join("old").is_symlink());
+    assert!(bin.join("new").is_symlink());
+    assert!(bin.join("foreign").is_symlink());
+}

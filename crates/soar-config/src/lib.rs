@@ -10,6 +10,7 @@ pub mod migrate;
 pub mod packages;
 pub mod packages_stav;
 pub mod profile;
+pub mod recipe;
 pub mod repository;
 pub mod utils;
 

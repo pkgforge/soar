@@ -241,6 +241,18 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Removes the links in `bin_dir` that point into `install_dir` at nothing.
+/// Installing the same version again in another layout leaves them.
+fn remove_stale_links(bin_dir: &Path, install_dir: &Path) {
+    for entry in fs::read_dir(bin_dir).into_iter().flatten().flatten() {
+        let link = entry.path();
+        let into_package = fs::read_link(&link).is_ok_and(|to| to.starts_with(install_dir));
+        if into_package && !link.exists() {
+            let _ = fs::remove_file(&link);
+        }
+    }
+}
+
 /// Creates symlinks from installed package binaries to the bin directory.
 #[allow(clippy::too_many_arguments)]
 pub async fn mangle_package_symlinks(
@@ -257,6 +269,7 @@ pub async fn mangle_package_symlinks(
     let mut symlinks = Vec::new();
     // Bin links point into this tree, so its parent measures ownership.
     let packages_root = install_dir.parent().unwrap_or(install_dir);
+    remove_stale_links(bin_dir, install_dir);
 
     // A package laid out by its file list keeps only what the list and its
     // extras placed, so its `bin/` holds exactly its commands, whether they
