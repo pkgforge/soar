@@ -1,6 +1,9 @@
 use std::{collections::HashSet, path::Path};
 
-use soar_config::packages::{PackagesConfig, ResolvedPackage};
+use soar_config::{
+    config::is_system_mode,
+    packages::{PackagesConfig, ResolvedPackage},
+};
 use soar_core::{
     SoarResult,
     database::{
@@ -27,8 +30,11 @@ use soar_events::{SoarEvent, UpdateCheckStatus, UpdateCleanupStage};
 use tracing::{debug, warn};
 
 use crate::{
-    InstallOptions, SoarContext, UpdateInfo, UpdateReport, UrlUpdateInfo, apply::installed_locks,
-    install::perform_installation, progress::next_op_id, utils::installed_from_source,
+    InstallOptions, SoarContext, UpdateInfo, UpdateReport, UrlUpdateInfo,
+    apply::{installed_locks, tracks_own_version},
+    install::perform_installation,
+    progress::next_op_id,
+    utils::installed_from_source,
 };
 
 /// Check for available updates.
@@ -654,6 +660,23 @@ fn check_update_feed(pkg: &InstalledPackage, ctx: &SoarContext) -> SoarResult<Fe
     })))
 }
 
+/// Whether `package` is the one the declaration `resolved` names: from the
+/// same kind of source, the same repository and family, and in this tree.
+fn declares(resolved: &ResolvedPackage, package: &Package) -> bool {
+    let repo = resolved
+        .repo
+        .as_ref()
+        .or(resolved.locked.as_ref().and_then(|l| l.repo.as_ref()));
+    resolved.name == package.pkg_name
+        && tracks_own_version(resolved) == (package.repo_name == "local")
+        && repo.is_none_or(|repo| *repo == package.repo_name)
+        && resolved
+            .family
+            .as_deref()
+            .is_none_or(|f| Some(f) == package.pkg_family.as_deref())
+        && (!resolved.system || is_system_mode())
+}
+
 fn has_update_source(resolved: &ResolvedPackage) -> bool {
     resolved.version_command.is_some() || resolved.has_forge_source()
 }
@@ -730,24 +753,11 @@ pub async fn perform_update(
     let declared: Vec<Package> = targets
         .iter()
         .map(|t| t.package.clone())
-        .filter(|p| {
-            resolved_packages.iter().any(|r| {
-                r.name == p.pkg_name
-                    && r.repo.as_ref().is_none_or(|repo| *repo == p.repo_name)
-                    && r.family
-                        .as_deref()
-                        .is_none_or(|f| Some(f) == p.pkg_family.as_deref())
-            })
-        })
+        .filter(|p| resolved_packages.iter().any(|r| declares(r, p)))
         .collect();
     if !declared.is_empty() {
-        let succeeded: HashSet<&str> = install_report
-            .installed
-            .iter()
-            .map(|i| i.pkg_name.as_str())
-            .collect();
         let diesel_db = ctx.diesel_core_db()?;
-        let records = installed_locks(diesel_db, &declared, &succeeded);
+        let records = installed_locks(diesel_db, &declared, &install_report.installed);
         if let Err(e) = PackagesConfig::record_locked(&records, None) {
             warn!("Failed to update the lock file: {e}");
         }
