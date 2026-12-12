@@ -31,7 +31,7 @@ use tracing::{debug, warn};
 
 use crate::{
     InstallOptions, SoarContext, UpdateInfo, UpdateReport, UrlUpdateInfo,
-    apply::{installed_locks, tracks_own_version},
+    apply::{compute_diff, installed_locks, tracks_own_version},
     install::perform_installation,
     progress::next_op_id,
     utils::installed_from_source,
@@ -90,6 +90,15 @@ pub async fn check_updates(
                 .map(Into::into)
                 .collect();
 
+            if installed_pkgs.is_empty()
+                && let Some(declared) = resolved_packages
+                    .iter()
+                    .find(|r| Some(&r.name) == query.name.as_ref())
+            {
+                updates.extend(newest_declared(ctx, declared).await?);
+                continue;
+            }
+
             for pkg in installed_pkgs {
                 if pkg.repo_name == "local" {
                     if let Some(update_info) = check_local_update(&pkg, &resolved_packages, ctx)? {
@@ -146,6 +155,52 @@ pub async fn check_updates(
     }
 
     Ok(updates)
+}
+
+/// Installs the newest version of a declared package that is not installed,
+/// in place of what its lock records.
+///
+/// This is how a lock entry that can no longer be installed, because its
+/// repository dropped the version or its build changed, is moved forward. The
+/// package stays in the repository its lock names.
+async fn newest_declared(
+    ctx: &SoarContext,
+    declared: &ResolvedPackage,
+) -> SoarResult<Vec<UpdateInfo>> {
+    let mut declared = declared.clone();
+    if declared.version.is_none() {
+        declared.repo = declared
+            .repo
+            .or_else(|| declared.locked.as_ref().and_then(|l| l.repo.clone()));
+    }
+    declared.locked = None;
+
+    let diff = compute_diff(ctx, std::slice::from_ref(&declared), false).await?;
+    for missing in &diff.not_found {
+        warn!("Cannot update {missing}");
+    }
+    Ok(diff
+        .to_install
+        .into_iter()
+        .chain(diff.to_update)
+        .map(|(_, target)| {
+            ctx.events().emit(SoarEvent::UpdateCheck {
+                pkg_name: target.package.pkg_name.clone(),
+                status: UpdateCheckStatus::Available {
+                    current_version: "-".into(),
+                    new_version: target.package.version.clone(),
+                },
+            });
+            UpdateInfo {
+                pkg_name: target.package.pkg_name.clone(),
+                repo_name: target.package.repo_name.clone(),
+                current_version: "-".into(),
+                new_version: target.package.version.clone(),
+                target,
+                update_toml_url: None,
+            }
+        })
+        .collect())
 }
 
 /// Leaves a package alone once something other than soar has changed it.
