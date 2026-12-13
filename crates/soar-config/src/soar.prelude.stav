@@ -1,6 +1,3 @@
-## A CPU architecture that soar installs for.
-type Arch = x86_64 | aarch64 | riscv64
-
 ## Maps an executable in the package to a link in the bin directory.
 struct BinaryMapping {
   ## The path of the executable in the package, or a glob of several.
@@ -198,6 +195,39 @@ struct Repository {
   sync_interval:       Option<Str>
 }
 
+## A package that soar installs from its releases, as a recipe in a
+## repository describes one. The block label is its name.
+##
+## soar finds the newest release with `update`, installs the artifact for
+## the machine it runs on, and records the version, the download and its
+## checksum in soar.lock.stav. `#{self.version}` is the version in strings.
+struct Recipe {
+  update:      Update
+  ## The version to install. soar takes the newest release when it is left
+  ## out, and `soar update` moves to a newer one. Until soar picks one, the
+  ## version reads `{version}`.
+  version:     Str = "{version}"
+  description: Option<Str>
+  homepage:    List<Str> = []
+  ## One downloadable file for each architecture. With
+  ## `import "soar/host" as host`, `arch = host.arch` makes one artifact
+  ## serve every architecture.
+  artifacts:   Map<Str, Artifact> = {} block artifact
+  ## Side files, by the path they are installed to.
+  extras:      Map<Str, Extra> = {} block extra
+
+  profile:     Option<Str>
+  portable:    Option<Portable>
+  hooks:       Option<Hooks>
+  sandbox:     Option<Sandbox>
+  ## Installs the package into the system tree, as `soar --system` does.
+  system:      Option<Bool>
+
+  check nonEmpty(self.version) : "a version is not empty"
+  check nonEmpty(self.artifacts) : "a recipe needs at least one artifact"
+  check all(keys(self.extras), fn(p) = inside(p)) : "extras stay inside the package"
+}
+
 ## Soar's configuration and the packages it keeps installed.
 struct Soar {
   ## The architecture soar runs on, set by soar.
@@ -211,11 +241,5 @@ struct Soar {
   ## Packages that need no options, as `name` or `name@version`.
   packages:   Set<Pkg> = []
   package:    Map<Str, Package> = {} block package
-}
-
-## The name Go and most of its tools give an architecture.
-fn goarch(a: Arch) -> Str = match a {
-  x86_64  => "amd64"
-  aarch64 => "arm64"
-  riscv64 => "riscv64"
+  recipe:     Map<Str, Recipe> = {} block recipe
 }

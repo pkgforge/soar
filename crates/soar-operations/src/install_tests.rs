@@ -128,6 +128,23 @@ fn integrity_gate_exemption_is_independent_of_pinned_bsum() {
     )));
 }
 
+#[test]
+fn another_layout_of_a_download_installs_beside_it() {
+    let one = Package {
+        pkg_name: "foo".to_owned(),
+        version: "1.0".to_owned(),
+        ..pkg("local", None, Some("ab12"))
+    };
+    let other = Package {
+        desktop_integration: Some(true),
+        ..one.clone()
+    };
+
+    assert_eq!(install_dir_name(&one), install_dir_name(&one.clone()));
+    assert!(install_dir_name(&one).starts_with("foo-1.0-"));
+    assert_ne!(install_dir_name(&one), install_dir_name(&other));
+}
+
 /// A core database at `root` holding a pending install into `dir`.
 fn pending_at(root: &Path, dir: &Path) -> DieselDatabase {
     let db = DieselDatabase::open_core(root.join("soar.db")).unwrap();

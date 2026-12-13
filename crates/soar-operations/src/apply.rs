@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use soar_config::{
     config::Config,
     packages::{Locked, PackagesConfig, ResolvedPackage},
+    recipe::Recipe,
 };
 use soar_core::{
     SoarResult,
@@ -30,8 +31,9 @@ use tracing::{debug, warn};
 
 use crate::{
     ApplyDiff, ApplyReport, InstallOptions, InstalledInfo, SoarContext,
-    install::{newest_per_identity, perform_installation},
+    install::{installs_into, newest_per_identity, perform_installation},
     progress::next_op_id,
+    recipe,
     utils::declared_hooks,
 };
 
@@ -77,6 +79,11 @@ pub async fn compute_diff(
 
     for pkg in resolved {
         declared_keys.insert(declared_key(pkg));
+
+        if let Some(recipe) = &pkg.recipe {
+            handle_recipe(pkg, recipe, &diesel_db, ctx.config(), &mut diff)?;
+            continue;
+        }
 
         let has_forge_source = pkg.has_forge_source();
         if has_forge_source || pkg.url.is_some() || pkg.version_command.is_some() {
@@ -427,14 +434,18 @@ pub async fn execute_apply(
                 stage: RemoveStage::RunningHook("pre_remove".into()),
             });
 
-            let (hooks, sandbox) = hooks.get(&pkg.pkg_name).cloned().unwrap_or_default();
-            match PackageRemover::new(pkg.clone(), diesel_db.clone(), ctx.config().clone())
-                .await
-                .with_hooks(hooks)
-                .with_sandbox(sandbox)
-                .remove()
-                .await
-            {
+            let removal = match hooks.of(&pkg.pkg_name, &pkg.repo_name, &pkg.version) {
+                Ok((hooks, sandbox)) => {
+                    PackageRemover::new(pkg.clone(), diesel_db.clone(), ctx.config().clone())
+                        .await
+                        .with_hooks(hooks)
+                        .with_sandbox(sandbox)
+                        .remove()
+                        .await
+                }
+                Err(err) => Err(err),
+            };
+            match removal {
                 Ok(()) => {
                     ctx.events().emit(SoarEvent::Removing {
                         op_id,
@@ -755,6 +766,104 @@ fn declared_key(pkg: &ResolvedPackage) -> (String, Option<String>, Option<String
     )
 }
 
+/// Adds a package that a recipe declares to the diff. Only an install that
+/// its lock entry describes is in sync. Any other is installed again, since
+/// nothing else records what the recipe installed.
+fn handle_recipe(
+    pkg: &ResolvedPackage,
+    recipe: &Recipe,
+    diesel_db: &DieselDatabase,
+    config: &Config,
+    diff: &mut ApplyDiff,
+) -> SoarResult<()> {
+    let installed = installed_local(diesel_db, &pkg.name)?;
+    let planned = recipe::plan(pkg, recipe, false);
+    if let (Some(existing), Ok((package, at))) = (&installed, &planned)
+        && let Ok(packages) = config.get_packages_path(recipe::at_version(pkg, at).profile)
+        && installs_into(&existing.installed_path, package, &packages)
+    {
+        let locked = match &pkg.locked {
+            Some(locked) if is_locked_install(existing, locked) => Some(locked.clone()),
+            _ => {
+                is_same_build(existing, package).then(|| {
+                    Locked {
+                        version: package.version.clone(),
+                        repo: None,
+                        pkg_id: None,
+                        family: None,
+                        url: Some(package.download_url.clone()),
+                        bsum: package.bsum.clone(),
+                        layout: None,
+                    }
+                })
+            }
+        };
+        if let Some(locked) = locked {
+            diff.in_sync.push(format!("{} (local)", pkg.name));
+            diff.to_lock.push((pkg.name.clone(), locked));
+            return Ok(());
+        }
+    }
+
+    let (package, at) = match planned {
+        Ok(planned) => planned,
+        Err(e) => {
+            diff.not_found.push(format!("{} ({e})", pkg.name));
+            return Ok(());
+        }
+    };
+    let target = recipe::target(pkg, package, &at, installed.clone());
+    match installed {
+        Some(_) => diff.to_update.push((pkg.clone(), target)),
+        None => diff.to_install.push((pkg.clone(), target)),
+    }
+    Ok(())
+}
+
+/// Whether `existing` is the download that `locked` records.
+fn is_locked_install(existing: &InstalledPackage, locked: &Locked) -> bool {
+    locked.url.is_some()
+        && existing.version == locked.version
+        && existing.download_url == locked.url
+        && has_locked_sum(existing, locked)
+}
+
+/// Whether `existing` is the build that `package` downloads, by version and
+/// checksum, wherever it was downloaded from. A build moved to another mirror
+/// is not installed again.
+pub(crate) fn is_same_build(existing: &InstalledPackage, package: &Package) -> bool {
+    existing.version == package.version
+        && package
+            .bsum
+            .as_deref()
+            .zip(existing.checksum.as_deref())
+            .is_some_and(|(want, have)| want.eq_ignore_ascii_case(have))
+}
+
+/// The install of `name` from outside the repositories, if there is one.
+pub(crate) fn installed_local(
+    diesel_db: &DieselDatabase,
+    name: &str,
+) -> SoarResult<Option<InstalledPackage>> {
+    Ok(diesel_db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(
+                conn,
+                Some("local"),
+                Some(name),
+                None,
+                None,
+                Some(true),
+                None,
+                Some(1),
+                None,
+            )
+        })?
+        .into_iter()
+        .next()
+        .map(Into::into))
+}
+
 fn handle_local_package(
     pkg: &ResolvedPackage,
     has_forge_source: bool,
@@ -1046,7 +1155,7 @@ fn check_url_package_status(
     }
 }
 
-fn create_install_target(
+pub(crate) fn create_install_target(
     resolved: &ResolvedPackage,
     package: Package,
     existing: Option<InstalledPackage>,

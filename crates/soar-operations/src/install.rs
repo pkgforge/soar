@@ -51,7 +51,9 @@ use tracing::{debug, trace, warn};
 use crate::{
     FailedInfo, InstallOptions, InstallReport, InstalledInfo, ResolveResult, SoarContext,
     progress::{create_progress_bridge, next_op_id},
-    utils::{has_desktop_integration, link_shared_files, mangle_package_symlinks},
+    utils::{
+        has_desktop_integration, link_shared_files, mangle_package_symlinks, remove_stale_links,
+    },
 };
 
 /// Build an install target for a package the caller has already chosen.
@@ -884,7 +886,8 @@ fn source_skips_integrity_gate(pkg: &Package) -> bool {
     pkg.repo_name == "local" || pkg.ghcr_pkg.is_some()
 }
 
-/// Clears what a finished install of `target` replaces.
+/// Clears what a finished install of `target` replaces, with the links of the
+/// install it replaced that point at nothing now.
 ///
 /// An install beside other versions replaces none of them, only an older
 /// record for its own directory.
@@ -894,7 +897,11 @@ fn clear_superseded(
     config: &Config,
 ) -> SoarResult<()> {
     if !target.keep_others {
-        return remove_old_versions(&target.package, db, false, config);
+        remove_old_versions(&target.package, db, false, config)?;
+        if let Some(existing) = &target.existing_install {
+            remove_stale_links(&config.get_bin_path()?, Path::new(&existing.installed_path));
+        }
+        return Ok(());
     }
     let pkg = &target.package;
     db.with_conn(|conn| {
@@ -1082,33 +1089,7 @@ async fn install_single_package(
         }
     }
 
-    // Keyed on the whole identity rather than the artifact's hash. Two
-    // repositories shipping byte-identical builds are still two installs, and
-    // sharing a directory means removing one deletes the other's files.
-    let content = pkg
-        .bsum
-        .as_deref()
-        .or(pkg.pkg_id.as_deref())
-        .or(pkg.ghcr_pkg.as_deref())
-        .unwrap_or(pkg.download_url.as_str());
-    let dir_suffix: String = hash_string(&format!(
-        "{}:{}:{}:{}:{}",
-        pkg.repo_name,
-        pkg.pkg_family.as_deref().unwrap_or_default(),
-        pkg.pkg_name,
-        pkg.version,
-        content
-    ))[..12]
-        .to_string();
-
-    // The version is in the name so a directory can be read at a glance. It is
-    // not the identity: the hash still is, since two builds of one version must
-    // not collide.
-    let dir_name = if is_safe_component(&pkg.version) {
-        format!("{}-{}-{}", pkg.pkg_name, pkg.version, dir_suffix)
-    } else {
-        format!("{}-{}", pkg.pkg_name, dir_suffix)
-    };
+    let dir_name = install_dir_name(pkg);
     let install_dir = config
         .get_packages_path(target.profile.clone())?
         .join(dir_name);
@@ -1434,6 +1415,62 @@ async fn install_single_package(
         "installation complete"
     );
     Ok((install_dir, symlinks, shared))
+}
+
+/// Whether an install at `installed_path` lies in the directory that
+/// `package` installs into under `packages`, so it has the same identity,
+/// layout and profile. Its checksum may not have been known when it was
+/// installed, as for a download that only its lock checks.
+pub(crate) fn installs_into(installed_path: &str, package: &Package, packages: &Path) -> bool {
+    let installed_path = Path::new(installed_path);
+    let Some(dir) = installed_path.file_name() else {
+        return false;
+    };
+    if installed_path.parent() != Some(packages) {
+        return false;
+    }
+    let unchecked = Package {
+        bsum: None,
+        ..package.clone()
+    };
+    [package, &unchecked]
+        .iter()
+        .any(|p| dir == install_dir_name(p).as_str())
+}
+
+/// The name of the directory that `pkg` installs into.
+///
+/// It is keyed on the whole identity rather than the artifact's hash. Two
+/// repositories shipping byte-identical builds are still two installs, and
+/// sharing a directory means removing one deletes the other's files. The
+/// layout is part of it too, so laying out the same download another way
+/// installs beside the old directory, which stays in use until the new one
+/// is complete.
+///
+/// The version is in the name so a directory can be read at a glance. It is
+/// not the identity: the hash still is, since two builds of one version must
+/// not collide.
+pub(crate) fn install_dir_name(pkg: &Package) -> String {
+    let content = pkg
+        .bsum
+        .as_deref()
+        .or(pkg.pkg_id.as_deref())
+        .or(pkg.ghcr_pkg.as_deref())
+        .unwrap_or(pkg.download_url.as_str());
+    let dir_suffix = &hash_string(&format!(
+        "{}:{}:{}:{}:{}:{}",
+        pkg.repo_name,
+        pkg.pkg_family.as_deref().unwrap_or_default(),
+        pkg.pkg_name,
+        pkg.version,
+        content,
+        pkg.layout_digest()
+    ))[..12];
+    if is_safe_component(&pkg.version) {
+        format!("{}-{}-{}", pkg.pkg_name, pkg.version, dir_suffix)
+    } else {
+        format!("{}-{}", pkg.pkg_name, dir_suffix)
+    }
 }
 
 /// A working install moved aside while its own directory is installed again,

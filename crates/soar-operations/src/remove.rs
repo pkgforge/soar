@@ -149,13 +149,19 @@ pub async fn perform_removal(
             "removing package"
         );
 
-        let (hooks, sandbox) = hooks.get(&pkg.pkg_name).cloned().unwrap_or_default();
-        let remover = PackageRemover::new(pkg.clone(), diesel_db.clone(), ctx.config().clone())
-            .await
-            .with_hooks(hooks)
-            .with_sandbox(sandbox);
+        let removal = match hooks.of(&pkg.pkg_name, &pkg.repo_name, &pkg.version) {
+            Ok((hooks, sandbox)) => {
+                PackageRemover::new(pkg.clone(), diesel_db.clone(), ctx.config().clone())
+                    .await
+                    .with_hooks(hooks)
+                    .with_sandbox(sandbox)
+                    .remove()
+                    .await
+            }
+            Err(err) => Err(err),
+        };
 
-        match remover.remove().await {
+        match removal {
             Ok(()) => {
                 if pkg.is_installed && !pkg.unlinked {
                     vacated.push(pkg.clone());

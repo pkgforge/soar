@@ -767,6 +767,9 @@ impl PackageInstaller {
             validate_relative_path(nested_extract, "nested_extract")?;
         }
 
+        // Only a partial install into this same directory is resumed. One
+        // into another, such as another layout of the same version, is
+        // cleared below with the other pending records.
         let has_pending = db.with_conn(|conn| {
             CoreRepository::has_pending_install(
                 conn,
@@ -774,6 +777,7 @@ impl PackageInstaller {
                 &package.pkg_name,
                 &package.repo_name,
                 &package.version,
+                &install_dir.to_string_lossy(),
             )
         })?;
 
@@ -792,7 +796,11 @@ impl PackageInstaller {
         } else {
             match &target.existing_install {
                 None => true,
-                Some(existing) => existing.version != package.version || existing.is_installed,
+                Some(existing) => {
+                    existing.version != package.version
+                        || existing.is_installed
+                        || Path::new(&existing.installed_path) != install_dir
+                }
             }
         };
 

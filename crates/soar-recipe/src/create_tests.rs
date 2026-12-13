@@ -12,8 +12,8 @@ fn release(names: &[&str]) -> Release {
 }
 
 #[test]
-fn the_default_tag_is_the_preludes() {
-    assert!(crate::PRELUDE.contains(&format!("tag: Str = r\"{DEFAULT_TAG}\"")));
+fn the_default_tag_is_the_schemas() {
+    assert!(crate::TYPES.contains(&format!("tag: Str = r\"{DEFAULT_TAG}\"")));
 }
 
 #[test]

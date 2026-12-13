@@ -3,6 +3,7 @@ use std::{collections::HashSet, path::Path};
 use soar_config::{
     config::is_system_mode,
     packages::{PackagesConfig, ResolvedPackage},
+    recipe::Recipe,
 };
 use soar_core::{
     SoarResult,
@@ -31,8 +32,8 @@ use tracing::{debug, warn};
 
 use crate::{
     InstallOptions, SoarContext, UpdateInfo, UpdatePlan, UpdateReport, UrlUpdateInfo,
-    apply::{compute_diff, declared_pkg_id, installed_locks, tracks_own_version},
-    install::perform_installation,
+    apply::{compute_diff, declared_pkg_id, installed_locks, is_same_build, tracks_own_version},
+    install::{installs_into, perform_installation},
     progress::next_op_id,
     utils::installed_from_source,
 };
@@ -210,17 +211,31 @@ async fn newest_declared(
             .repo
             .or_else(|| declared.locked.as_ref().and_then(|l| l.repo.clone()));
     }
-    declared.locked = None;
-
-    let diff = compute_diff(ctx, std::slice::from_ref(&declared), false).await?;
-    for missing in &diff.not_found {
-        warn!("Cannot update {missing}");
-    }
-    Ok(diff
-        .to_install
+    // A recipe finds its newest release itself, and keeps the lock for the
+    // checksum of a release it finds again.
+    let targets = if let Some(recipe) = declared.recipe.as_deref() {
+        match crate::recipe::plan(&declared, recipe, true) {
+            Ok((package, at)) => vec![crate::recipe::target(&declared, package, &at, None)],
+            Err(e) => {
+                warn!("Cannot update {} ({e})", declared.name);
+                Vec::new()
+            }
+        }
+    } else {
+        declared.locked = None;
+        let diff = compute_diff(ctx, std::slice::from_ref(&declared), false).await?;
+        for missing in &diff.not_found {
+            warn!("Cannot update {missing}");
+        }
+        diff.to_install
+            .into_iter()
+            .chain(diff.to_update)
+            .map(|(_, target)| target)
+            .collect()
+    };
+    Ok(targets
         .into_iter()
-        .chain(diff.to_update)
-        .map(|(_, target)| {
+        .map(|target| {
             ctx.events().emit(SoarEvent::UpdateCheck {
                 pkg_name: target.package.pkg_name.clone(),
                 status: UpdateCheckStatus::Available {
@@ -400,6 +415,10 @@ fn check_local_update(
             },
         });
         return Ok(None);
+    }
+
+    if let Some(recipe) = &resolved.recipe {
+        return Ok(check_recipe_update(pkg, resolved, recipe, ctx));
     }
 
     let has_forge_source = resolved.has_forge_source();
@@ -793,7 +812,8 @@ fn declares(resolved: &ResolvedPackage, package: &Package) -> bool {
         .or(locked.and_then(|l| l.family.as_deref()));
     let pkg_id = declared_pkg_id(resolved).or(locked.and_then(|l| l.pkg_id.as_deref()));
     resolved.name.eq_ignore_ascii_case(&package.pkg_name)
-        && tracks_own_version(resolved) == (package.repo_name == "local")
+        && (tracks_own_version(resolved) || resolved.recipe.is_some())
+            == (package.repo_name == "local")
         && repo.is_none_or(|repo| *repo == package.repo_name)
         && family.is_none_or(|f| Some(f) == package.pkg_family.as_deref())
         && pkg_id.is_none_or(|id| Some(id) == package.pkg_id.as_deref())
@@ -801,7 +821,58 @@ fn declares(resolved: &ResolvedPackage, package: &Package) -> bool {
 }
 
 fn has_update_source(resolved: &ResolvedPackage) -> bool {
-    resolved.version_command.is_some() || resolved.has_forge_source()
+    resolved.version_command.is_some() || resolved.has_forge_source() || resolved.recipe.is_some()
+}
+
+/// Checks the newest release of the recipe that declares `pkg`.
+pub(crate) fn check_recipe_update(
+    pkg: &InstalledPackage,
+    resolved: &ResolvedPackage,
+    recipe: &Recipe,
+    ctx: &SoarContext,
+) -> Option<UpdateInfo> {
+    let (package, at) = match crate::recipe::plan(resolved, recipe, true) {
+        Ok(planned) => planned,
+        Err(e) => {
+            warn!("Failed to check for updates for {}: {e}", pkg.pkg_name);
+            return None;
+        }
+    };
+    let in_place = ctx
+        .config()
+        .get_packages_path(crate::recipe::at_version(resolved, &at).profile)
+        .is_ok_and(|packages| installs_into(&pkg.installed_path, &package, &packages));
+    // A known checksum decides; the URL only stands in for a missing one.
+    let same_build = package.version == pkg.version
+        && match package.bsum {
+            Some(_) => is_same_build(pkg, &package),
+            None => pkg.download_url.as_deref() == Some(package.download_url.as_str()),
+        };
+    if in_place && same_build {
+        ctx.events().emit(SoarEvent::UpdateCheck {
+            pkg_name: pkg.pkg_name.clone(),
+            status: UpdateCheckStatus::UpToDate {
+                version: pkg.version.clone(),
+            },
+        });
+        return None;
+    }
+    ctx.events().emit(SoarEvent::UpdateCheck {
+        pkg_name: pkg.pkg_name.clone(),
+        status: UpdateCheckStatus::Available {
+            current_version: pkg.version.clone(),
+            new_version: package.version.clone(),
+        },
+    });
+    Some(UpdateInfo {
+        pkg_name: pkg.pkg_name.clone(),
+        repo_name: package.repo_name.clone(),
+        current_version: pkg.version.clone(),
+        new_version: package.version.clone(),
+        target: crate::recipe::target(resolved, package, &at, Some(pkg.clone())),
+        update_toml_url: None,
+        declared: true,
+    })
 }
 
 fn get_existing(

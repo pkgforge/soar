@@ -648,3 +648,114 @@ fn a_migration_skips_an_install_from_another_forge_project() {
     assert_eq!(ours["foo"].url.as_deref(), Some(release));
     assert!(theirs.is_empty());
 }
+
+/// A recipe for `foo` 1.0 that downloads `url`, whose checksum is `blake3`.
+fn recipe_at(dir: &TempDir, url: &str, blake3: &str) -> ResolvedPackage {
+    let entry = dir.path().join("soar.stav");
+    let text = format!(
+        "import \"soar/host\" as host\n\nrecipe foo {{\n  version = \"1.0\"\n  update  = \
+         github(repo = \"owner/foo\")\n  artifact main {{\n    arch   = host.arch\n    url    = \
+         \"{url}\"\n    blake3 = \"{blake3}\"\n  }}\n}}\n"
+    );
+    fs::write(&entry, text).unwrap();
+    PackagesConfig::load(Some(entry.to_str().unwrap()))
+        .unwrap()
+        .resolved_packages()
+        .remove(0)
+}
+
+/// Records the build that `pkg` plans as installed from
+/// `https://a.example/foo` into its directory under `packages`.
+fn recipe_installed_from_a(fx: &Fixture, pkg: &ResolvedPackage, packages: &Path) {
+    let (package, _) = crate::recipe::plan(pkg, pkg.recipe.as_deref().unwrap(), false).unwrap();
+    let path = packages
+        .join(crate::install::install_dir_name(&package))
+        .display()
+        .to_string();
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    version: "1.0",
+                    checksum: Some("aa"),
+                    download_url: Some("https://a.example/foo"),
+                    installed_path: &path,
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_recipe_moved_to_another_mirror_keeps_its_install() {
+    let fx = fixture(&[]);
+    let dir = TempDir::new().unwrap();
+    let pkg = recipe_at(&dir, "https://b.example/foo", "aa");
+    let packages = fx.ctx.config().get_packages_path(None).unwrap();
+    recipe_installed_from_a(&fx, &pkg, &packages);
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(diff.to_update.is_empty() && diff.to_install.is_empty());
+    assert_eq!(diff.in_sync.len(), 1);
+    assert_eq!(
+        diff.to_lock[0].1.url.as_deref(),
+        Some("https://b.example/foo")
+    );
+}
+
+#[tokio::test]
+async fn a_recipe_installed_under_another_root_is_installed_again() {
+    let fx = fixture(&[]);
+    let dir = TempDir::new().unwrap();
+    let pkg = recipe_at(&dir, "https://a.example/foo", "aa");
+    recipe_installed_from_a(&fx, &pkg, Path::new("/elsewhere/packages"));
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(diff.in_sync.is_empty() && diff.to_lock.is_empty());
+    assert_eq!(diff.to_update.len(), 1);
+}
+
+#[tokio::test]
+async fn an_update_keeps_a_recipe_moved_to_another_mirror() {
+    let fx = fixture(&[]);
+    let dir = TempDir::new().unwrap();
+    let pkg = recipe_at(&dir, "https://b.example/foo", "aa");
+    let packages = fx.ctx.config().get_packages_path(None).unwrap();
+    recipe_installed_from_a(&fx, &pkg, &packages);
+    let db = fx.ctx.diesel_core_db().unwrap().clone();
+    let existing = installed_local(&db, "foo").unwrap().unwrap();
+    let recipe = pkg.recipe.as_deref().unwrap();
+
+    assert!(crate::update::check_recipe_update(&existing, &pkg, recipe, &fx.ctx).is_none());
+
+    let rebuilt = recipe_at(&dir, "https://b.example/foo", "bb");
+    let rebuilt_recipe = rebuilt.recipe.as_deref().unwrap();
+    assert!(
+        crate::update::check_recipe_update(&existing, &rebuilt, rebuilt_recipe, &fx.ctx).is_some()
+    );
+}
+
+#[tokio::test]
+async fn an_update_does_not_take_the_url_for_a_changed_checksum() {
+    let fx = fixture(&[]);
+    let dir = TempDir::new().unwrap();
+    let pkg = recipe_at(&dir, "https://a.example/foo", "bb");
+    let packages = fx.ctx.config().get_packages_path(None).unwrap();
+    recipe_installed_from_a(&fx, &pkg, &packages);
+    let db = fx.ctx.diesel_core_db().unwrap().clone();
+    let existing = installed_local(&db, "foo").unwrap().unwrap();
+    let recipe = pkg.recipe.as_deref().unwrap();
+
+    assert!(crate::update::check_recipe_update(&existing, &pkg, recipe, &fx.ctx).is_some());
+}

@@ -551,20 +551,23 @@ impl CoreRepository {
         diesel::delete(packages::table.filter(packages::id.eq(id))).execute(conn)
     }
 
-    /// Checks if a pending install (is_installed=false) exists for a specific package version.
-    /// Used to check if we can resume a partial install.
+    /// Checks if a pending install (is_installed=false) exists for a specific
+    /// package version in `installed_path`. Used to check if we can resume a
+    /// partial install.
     pub fn has_pending_install(
         conn: &mut SqliteConnection,
         pkg_id: Option<&str>,
         pkg_name: &str,
         repo_name: &str,
         version: &str,
+        installed_path: &str,
     ) -> QueryResult<bool> {
         let count: i64 = packages::table
             .filter(match_pkg_id(pkg_id))
             .filter(packages::pkg_name.eq(pkg_name))
             .filter(packages::repo_name.eq(repo_name))
             .filter(packages::version.eq(version))
+            .filter(packages::installed_path.eq(installed_path))
             .filter(packages::is_installed.eq(false))
             .count()
             .get_result(conn)?;
