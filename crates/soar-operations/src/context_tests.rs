@@ -24,3 +24,27 @@ fn replaced_metadata_keeps_the_old_mode_and_starts_like_a_created_file() {
         .collect();
     assert_eq!(left.len(), 2, "temporary files left behind: {left:?}");
 }
+
+#[test]
+fn metadata_without_an_etag_is_told_apart_by_when_it_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("metadata.db");
+    File::create(&db).unwrap();
+    let written = |secs: u64| {
+        File::options()
+            .write(true)
+            .open(&db)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+        generation(Some(String::new()), &db)
+    };
+
+    let first = written(1);
+    assert!(first.is_some());
+    assert_ne!(first, written(2));
+    assert_eq!(
+        generation(Some("e1".to_owned()), &db).as_deref(),
+        Some("e1")
+    );
+}

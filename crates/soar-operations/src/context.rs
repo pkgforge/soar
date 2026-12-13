@@ -9,6 +9,7 @@ use std::{
 use once_cell::sync::OnceCell;
 use soar_config::{
     config::{Config, is_system_mode},
+    interface,
     repository::Repository,
 };
 use soar_core::{
@@ -251,7 +252,62 @@ impl SoarContext {
             };
         }
 
+        let generations: Vec<(String, Option<String>)> = self
+            .inner
+            .config
+            .repositories
+            .iter()
+            .filter(|r| r.is_enabled())
+            .map(|repo| (repo.name.clone(), self.repo_generation(repo)))
+            .collect();
+        self.refresh_interfaces(&generations);
         Ok(())
+    }
+
+    /// Writes soar's stav interfaces when the schema or the enabled
+    /// repositories, given with the etags of their metadata, differ from what
+    /// they were written for. Editors only lose checks and completions when
+    /// this fails, so a failure is logged and does not stop the command.
+    fn refresh_interfaces(&self, generations: &[(String, Option<String>)]) {
+        let refreshed = interface::refresh(is_system_mode(), generations, || self.package_words());
+        if let Err(err) = refreshed {
+            debug!(%err, "could not write the stav interfaces");
+        }
+    }
+
+    /// The name and `name@version` of every package of the enabled
+    /// repositories, as completions for a package in `soar.stav`. A
+    /// repository that cannot be read fails it, so incomplete completions are
+    /// not taken for complete ones.
+    fn package_words(&self) -> soar_config::error::Result<Vec<String>> {
+        let mut words = Vec::new();
+        for repo in self
+            .inner
+            .config
+            .repositories
+            .iter()
+            .filter(|r| r.is_enabled())
+        {
+            let Ok(path) = repo.get_path().map(|dir| dir.join("metadata.db")) else {
+                continue;
+            };
+            if !path.is_file() {
+                continue;
+            }
+            let packages = DieselDatabase::open_metadata_readonly(&path)
+                .and_then(|db| db.with_conn(MetadataRepository::list_all_minimal))
+                .map_err(|err| {
+                    soar_config::error::ConfigError::Custom(format!(
+                        "listing the packages of {}: {err}",
+                        repo.name
+                    ))
+                })?;
+            for package in packages {
+                words.push(format!("{}@{}", package.pkg_name, package.version));
+                words.push(package.pkg_name);
+            }
+        }
+        Ok(words)
     }
 
     /// Replaces a repository's metadata with what was fetched and checks the
@@ -401,6 +457,13 @@ impl SoarContext {
         Ok(manager)
     }
 
+    /// What identifies the stored metadata of `repo`: where it came from and
+    /// [`generation`].
+    fn repo_generation(&self, repo: &Repository) -> Option<String> {
+        let db = repo.get_path().ok()?.join("metadata.db");
+        generation(self.read_repo_etag(repo), &db).map(|g| format!("{} {g}", repo.url))
+    }
+
     fn read_repo_etag(&self, repo: &Repository) -> Option<String> {
         let repo_path = repo.get_path().ok()?;
         let metadata_db = repo_path.join("metadata.db");
@@ -420,6 +483,15 @@ impl SoarContext {
             .ok()
             .flatten()
     }
+}
+
+/// What identifies metadata stored in `db` with `etag`: the etag, or for a
+/// server that sends none, when the database was last written.
+fn generation(etag: Option<String>, db: &Path) -> Option<String> {
+    etag.filter(|etag| !etag.is_empty()).or_else(|| {
+        let modified = fs::metadata(db).ok()?.modified().ok()?;
+        Some(format!("written {modified:?}"))
+    })
 }
 
 #[cfg(test)]

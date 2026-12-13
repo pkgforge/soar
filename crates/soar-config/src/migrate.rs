@@ -179,6 +179,14 @@ pub fn migrate(
     )?;
     drop(held);
     let published = lock.map_or(Ok(()), |lock| lock.publish(&entry));
+    if let Err(err) = crate::interface::name_in(&entry, system_mode)
+        .and_then(|()| crate::interface::ensure(system_mode))
+    {
+        notes.push(format!(
+            "soar could not set up its stav interface for {}: {err}",
+            entry.display()
+        ));
+    }
     if let Err(err) = published {
         notes.push(format!(
             "soar could not record the installed versions in {}: {err}. The next `soar apply` \

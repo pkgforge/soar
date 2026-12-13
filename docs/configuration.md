@@ -232,6 +232,34 @@ if host.arch == aarch64 {
 }
 ```
 
+## Editor Support
+
+Editors with the stav language server, and `stav check`, can check
+`soar.stav` with soar's schema. They show type errors as you type, the
+documentation of each setting, and completions for package names and
+versions. They do not evaluate the program, so soar can still refuse a file
+that they accept: for example, a package name that is not valid, or an
+`include` of a file outside the directory of `soar.stav`.
+
+soar keeps this working on its own. When it refreshes the repository metadata,
+it writes a description of its schema, a host interface, to
+`~/.local/share/stav/hosts/soar.stav`. It writes the file again when the
+schema changes with a new soar, and when a repository changes, is turned on or
+is turned off. In system mode, root writes `soar/system.stav` to
+`/usr/local/share/stav/hosts/` instead.
+
+A file `stav.host` beside `soar.stav` tells editors which interface to use:
+
+```stav
+host = "soar"
+```
+
+`soar defconfig` and `soar config --migrate` write this file beside the
+default `soar.stav` when it is not there. In system mode it names
+`soar/system`. It applies to every stav file in the directory and below, so a
+file that you include is checked too. `soar.lock.stav` names its own interface
+in its first line.
+
 ## Managing Configuration
 
 ::: code-group
