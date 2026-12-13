@@ -32,3 +32,16 @@ fn write_atomic_replaces_and_keeps_links_and_modes() {
     write_atomic(&fresh, "x").unwrap();
     assert_eq!(fs::read_to_string(&fresh).unwrap(), "x");
 }
+
+#[test]
+fn a_new_file_is_as_open_as_any_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain");
+    fs::write(&plain, "").unwrap();
+    let fresh = dir.path().join("fresh");
+
+    write_atomic(&fresh, "x").unwrap();
+
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&fresh), mode(&plain));
+}

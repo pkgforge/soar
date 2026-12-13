@@ -12,6 +12,8 @@ fn test_is_safe_component() {
     assert!(!super::is_safe_component("."));
     assert!(!super::is_safe_component(".."));
     assert!(!super::is_safe_component("a/b"));
+    assert!(!super::is_safe_component("alpha/"));
+    assert!(!super::is_safe_component("alpha/."));
     assert!(!super::is_safe_component("../etc"));
     assert!(!super::is_safe_component("../../home/user/.bashrc"));
     assert!(!super::is_safe_component("/etc/passwd"));
