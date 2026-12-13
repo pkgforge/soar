@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{LazyLock, RwLock},
 };
 
@@ -12,8 +12,9 @@ use toml_edit::DocumentMut;
 use tracing::info;
 
 use crate::{
-    annotations::annotate_toml_table,
+    config::{is_system_mode, path_env, path_env_var},
     error::{ConfigError, Result},
+    packages_stav,
     utils::write_atomic,
 };
 
@@ -513,22 +514,42 @@ impl ResolvedPackage {
 impl PackagesConfig {
     /// The packages file a given `--packages` argument names.
     ///
-    /// Without one, the configured path, which follows system mode.
-    pub fn resolve_path(path: Option<&str>) -> PathBuf {
-        match path {
-            Some(p) => PathBuf::from(p),
-            None => PACKAGES_CONFIG_PATH.read().unwrap().clone(),
+    /// Without one, the configured path, which follows system mode. Unless an
+    /// environment variable names that file, a `packages.stav` beside the
+    /// default `packages.toml` is read instead, and having both is an error.
+    pub fn resolve_path(path: Option<&str>) -> Result<PathBuf> {
+        if let Some(p) = path {
+            return Ok(PathBuf::from(p));
+        }
+        let configured = PACKAGES_CONFIG_PATH.read().unwrap().clone();
+        if path_env("PACKAGES_CONFIG", is_system_mode()).is_some() {
+            return Ok(configured);
+        }
+        let stav = configured.with_extension("stav");
+        match (configured.try_exists()?, stav.try_exists()?) {
+            (true, true) => {
+                Err(ConfigError::BothPackagesConfigs {
+                    toml: configured.display().to_string(),
+                    stav: stav.display().to_string(),
+                })
+            }
+            (false, true) => Ok(stav),
+            _ => Ok(configured),
         }
     }
 
     /// Load packages configuration from file.
     pub fn load(path: Option<&str>) -> Result<Self> {
-        let config_path = Self::resolve_path(path);
+        let config_path = Self::resolve_path(path)?;
 
         if !config_path.exists() {
             return Err(ConfigError::PackagesConfigNotFound(
                 config_path.display().to_string(),
             ));
+        }
+
+        if is_stav(&config_path) {
+            return packages_stav::load(&config_path);
         }
 
         let content = fs::read_to_string(&config_path)?;
@@ -544,59 +565,10 @@ impl PackagesConfig {
             .collect()
     }
 
-    /// Create a default configuration.
-    // Still populated while the OCI path exists; see the field's deprecation.
-    #[allow(deprecated)]
-    pub fn default_config() -> Self {
-        Self {
-            defaults: Some(PackageDefaults {
-                profile: Some("default".to_string()),
-                binary_only: Some(false),
-                system: None,
-                install_patterns: None,
-                sandbox: None,
-            }),
-            packages: HashMap::new(),
-        }
-    }
-
-    /// Convert config to an annotated TOML document with field documentation.
-    pub fn to_annotated_document(&self) -> Result<DocumentMut> {
-        use toml_edit::Item;
-
-        let toml_string = toml::to_string_pretty(self)?;
-        let mut doc = toml_string.parse::<DocumentMut>()?;
-
-        let header = r#"# Soar Declarative Package Configuration
-# Run `soar apply` to install packages defined here.
-# Run `soar apply --prune` to also remove packages not listed.
-#
-# Package format:
-#   package_name = "*"                    # Latest version
-#   package_name = "1.2.3"                # Specific version (pinned)
-#   package_name = { version = "1.2" }    # Same as above
-#   package_name = { family = "pkg", repo = "bincache" }
-#   package_name = { pinned = true, portable = { home = "~/.pkg" } }
-#   package_name = { version = "*", system = true }   # Installed system-wide
-#
-# `soar apply` applies the system-wide packages in a second pass that asks for
-# root. Packages declared in /etc/soar/packages.toml are system-wide already.
-
-"#;
-        doc.as_table_mut().decor_mut().set_prefix(header);
-
-        annotate_toml_table::<PackagesConfig>(doc.as_table_mut(), true)?;
-
-        if let Some(Item::Table(defaults_table)) = doc.get_mut("defaults") {
-            annotate_toml_table::<PackageDefaults>(defaults_table, false)?;
-        }
-
-        Ok(doc)
-    }
-
     /// Update package fields in packages.toml.
     ///
-    /// This preserves comments and formatting in the file.
+    /// This preserves comments and formatting in the file. A stav packages
+    /// file is never rewritten: the fields go to its lock file instead.
     /// - If `new_url` is provided, the `url` field is updated and `version` is updated only if it already exists.
     /// - If only `new_version` is provided, the `version` field is added/updated.
     /// - Simple string specs are skipped (user explicitly set a version).
@@ -613,15 +585,16 @@ impl PackagesConfig {
             (None, None) => return Ok(()),
         };
 
-        let config_path = match config_path {
-            Some(p) => PathBuf::from(p),
-            None => PACKAGES_CONFIG_PATH.read().unwrap().clone(),
-        };
+        let config_path = Self::resolve_path(config_path)?;
 
         if !config_path.exists() {
             return Err(ConfigError::PackagesConfigNotFound(
                 config_path.display().to_string(),
             ));
+        }
+
+        if is_stav(&config_path) {
+            return packages_stav::record(&config_path, package_name, new_url, new_version);
         }
 
         let content = fs::read_to_string(&config_path)?;
@@ -684,22 +657,61 @@ impl PackagesConfig {
     }
 }
 
-/// Generate a default packages configuration file.
-pub fn generate_default_packages_config() -> Result<()> {
-    let config_path = PACKAGES_CONFIG_PATH.read().unwrap().clone();
+/// Whether `path` is a stav packages file rather than a TOML one.
+fn is_stav(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "stav")
+}
 
-    if config_path.exists() {
+/// The file `soar defpackages` writes.
+const STAV_TEMPLATE: &str = r#"# Soar declarative packages, written in stav.
+# Run `soar apply` to install them, and `soar apply --prune` to also remove
+# packages that are not declared here.
+#
+# Split this file however you like: `include "./dev.stav"` adds the packages
+# that file declares. Soar records versions it resolves in packages.lock.stav
+# and never rewrites the files you write.
+
+defaults {
+  profile = "default"
+}
+
+# Packages that need no options, as `name` or `name@version`.
+packages = []
+
+# A package with options. `arch` is the architecture soar runs on.
+#
+# package gh {
+#   github        = "cli/cli"
+#   asset_pattern = "gh_*_linux_#{goarch(self.arch)}.tar.gz"
+# }
+"#;
+
+/// Generate a default `packages.stav` beside where `packages.toml` would be,
+/// or at the path the packages environment variable names.
+pub fn generate_default_packages_config() -> Result<()> {
+    let configured = PACKAGES_CONFIG_PATH.read().unwrap().clone();
+    let config_path = if path_env("PACKAGES_CONFIG", is_system_mode()).is_some() {
+        if !is_stav(&configured) {
+            return Err(ConfigError::Custom(format!(
+                "{} names {}, but `soar defpackages` writes stav; name a .stav file instead",
+                path_env_var("PACKAGES_CONFIG", is_system_mode()),
+                configured.display()
+            )));
+        }
+        configured.clone()
+    } else {
+        configured.with_extension("stav")
+    };
+
+    if configured.try_exists()? || config_path.try_exists()? {
         return Err(ConfigError::PackagesConfigAlreadyExists);
     }
-
-    let def_config = PackagesConfig::default_config();
-    let annotated_doc = def_config.to_annotated_document()?;
 
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    write_atomic(&config_path, &annotated_doc.to_string())?;
+    write_atomic(&config_path, STAV_TEMPLATE)?;
     info!(
         "Default packages configuration generated at: {}",
         config_path.display()

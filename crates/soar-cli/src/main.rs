@@ -648,8 +648,13 @@ async fn handle_cli() -> SoarResult<()> {
                     let config = get_config();
                     let paths = json_output::EnvJson {
                         config: CONFIG_PATH.read()?.display().to_string(),
-                        packages_config: soar_config::packages::PACKAGES_CONFIG_PATH
-                            .read()?
+                        packages_config: soar_config::packages::PackagesConfig::resolve_path(None)
+                            .unwrap_or_else(|_| {
+                                soar_config::packages::PACKAGES_CONFIG_PATH
+                                    .read()
+                                    .unwrap()
+                                    .clone()
+                            })
                             .display()
                             .to_string(),
                         bin: config.get_bin_path()?.display().to_string(),

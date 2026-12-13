@@ -80,7 +80,7 @@ pub async fn apply_packages(
         ));
     }
 
-    let packages_path = PackagesConfig::resolve_path(packages_config.as_deref());
+    let packages_path = PackagesConfig::resolve_path(packages_config.as_deref())?;
     let config = PackagesConfig::load(packages_config.as_deref())?;
 
     // A user's file reaches system mode only through the privileged pass, which
@@ -128,7 +128,7 @@ pub async fn apply_packages(
     // A user's file is not the whole truth about the system tree. Removing what
     // the machine's own file declares is not that user's call.
     if only_system && prune {
-        let machine_file = PackagesConfig::resolve_path(None);
+        let machine_file = PackagesConfig::resolve_path(None)?;
         if machine_file != packages_path
             && let Ok(machine) = PackagesConfig::load(Some(&machine_file.to_string_lossy()))
         {

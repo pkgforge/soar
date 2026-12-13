@@ -28,14 +28,25 @@ pub enum ConfigError {
     #[error("Packages configuration file not found: {0}")]
     #[diagnostic(
         code(soar_config::packages_not_found),
-        help("Create a packages.toml file or run `soar defpackages` to generate one")
+        help("Run `soar defpackages` to generate a packages.stav")
     )]
     PackagesConfigNotFound(String),
+
+    #[error("Both {toml} and {stav} declare packages")]
+    #[diagnostic(
+        code(soar_config::packages_ambiguous),
+        help("Keep one of them, or name the one to use with --packages")
+    )]
+    BothPackagesConfigs { toml: String, stav: String },
+
+    #[error("{0}")]
+    #[diagnostic(code(soar_config::stav))]
+    Stav(String),
 
     #[error("Packages configuration file already exists")]
     #[diagnostic(
         code(soar_config::packages_already_exists),
-        help("Remove the existing packages.toml file or use a different location")
+        help("Keep the existing packages file, or remove it to start over")
     )]
     PackagesConfigAlreadyExists,
 

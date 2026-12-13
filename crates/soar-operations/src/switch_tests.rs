@@ -10,6 +10,8 @@ fn context(root: &Path) -> SoarContext {
     let mut config = Config::default_config::<&str>(&[]);
     config.db_path = Some(root.join("db").display().to_string());
     config.bin_path = Some(root.join("bin").display().to_string());
+    config.repositories_path = Some(root.join("repos").display().to_string());
+    config.repositories = Vec::new();
     fs::create_dir_all(root.join("bin")).unwrap();
     SoarContext::new(config, Arc::new(NullSink))
 }

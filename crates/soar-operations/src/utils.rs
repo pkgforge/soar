@@ -7,6 +7,7 @@ use std::{
 
 use soar_config::{
     config::Config,
+    error::ConfigError,
     packages::{BinaryMapping, PackageHooks, PackagesConfig, SandboxConfig},
 };
 use soar_core::{
@@ -37,19 +38,27 @@ pub fn has_desktop_integration(package: &Package, config: &Config) -> bool {
     }
 }
 
-/// Look up hooks and sandbox configuration for a package from packages.toml.
-pub fn get_package_hooks(pkg_name: &str) -> (Option<PackageHooks>, Option<SandboxConfig>) {
-    let config = match PackagesConfig::load(None) {
+/// The hooks and sandbox configuration of each declared package, by name.
+pub type DeclaredHooks = HashMap<String, (Option<PackageHooks>, Option<SandboxConfig>)>;
+
+/// Reads the hooks and sandbox configuration that the packages file at
+/// `packages_path`, or the default one, declares.
+///
+/// A missing file declares none. A file that cannot be read is an error, so a
+/// `pre_remove` hook meant to stop a removal is never skipped. Callers read
+/// this before they remove anything, so an error leaves nothing half done.
+pub fn declared_hooks(packages_path: Option<&str>) -> SoarResult<DeclaredHooks> {
+    let config = match PackagesConfig::load(packages_path) {
         Ok(c) => c,
-        Err(_) => return (None, None),
+        Err(ConfigError::PackagesConfigNotFound(_)) => return Ok(HashMap::new()),
+        Err(e) => return Err(e.into()),
     };
 
-    config
+    Ok(config
         .resolved_packages()
         .into_iter()
-        .find(|p| p.name == pkg_name)
-        .map(|p| (p.hooks, p.sandbox))
-        .unwrap_or((None, None))
+        .map(|p| (p.name, (p.hooks, p.sandbox)))
+        .collect())
 }
 
 /// Whether soar may replace whatever stands at `link` in a bin directory.
