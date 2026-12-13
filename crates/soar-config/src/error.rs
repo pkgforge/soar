@@ -28,7 +28,7 @@ pub enum ConfigError {
     #[error("Packages configuration file not found: {0}")]
     #[diagnostic(
         code(soar_config::packages_not_found),
-        help("Run `soar defpackages` to generate a packages.stav")
+        help("Run `soar defpackages` to generate a soar.stav")
     )]
     PackagesConfigNotFound(String),
 

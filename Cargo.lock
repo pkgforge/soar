@@ -2519,6 +2519,7 @@ dependencies = [
  "nucleo-matcher",
  "once_cell",
  "rayon",
+ "serde_json",
  "soar-config",
  "soar-core",
  "soar-db",

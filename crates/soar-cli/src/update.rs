@@ -25,10 +25,11 @@ pub async fn update_packages(
     let spinner = create_wait_job("checking for updates");
     let checked = update::check_updates(ctx, packages.as_deref()).await;
     spinner.finish_and_clear();
-    let updates = checked?;
+    let plan = checked?;
+    let updates = &plan.updates;
 
     if check {
-        return report_pending(&updates);
+        return report_pending(updates);
     }
 
     if updates.is_empty() {
@@ -36,7 +37,7 @@ pub async fn update_packages(
         return Ok(());
     }
 
-    display_pending(&updates);
+    display_pending(updates);
 
     if ask {
         let install_targets: Vec<_> = updates.iter().map(|u| u.target.clone()).collect();
@@ -45,7 +46,7 @@ pub async fn update_packages(
         }
     }
 
-    let report = update::perform_update(ctx, updates, keep, no_verify).await?;
+    let report = update::perform_update(ctx, plan, keep, no_verify).await?;
     display_update_report(&report);
 
     Ok(())
