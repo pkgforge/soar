@@ -9,7 +9,8 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    os::unix::fs::{MetadataExt, lchown},
+    io::Write,
+    os::unix::fs::{MetadataExt, PermissionsExt, lchown},
     path::{Path, PathBuf},
 };
 
@@ -18,24 +19,17 @@ use soar_utils::{
     hash::hash_string,
     stav::{label, string},
 };
-use stav::{
-    AttrPath, Diagnostics, Evaluated, Host, HostModule, HostValues, ImportRoot, Limits, RootSpec,
-    Source, SymbolType, Value,
-};
+use stav::{AttrPath, Host, ImportRoot, Limits, RootSpec, Source};
 use tracing::{info, warn};
 
 use crate::{
+    entry::{self, stav_error},
     error::{ConfigError, Result},
     packages::{
         Locked, PackageDefaults, PackageOptions, PackageSpec, PackagesConfig, ResolvedPackage,
     },
     utils::write_atomic,
 };
-
-/// The schema and helpers in scope in every packages file.
-pub const PRELUDE: &str = include_str!("packages.prelude.stav");
-
-const HOST_MODULE: &str = "soar/host";
 
 const LOCK_PRELUDE: &str = "\
 struct Entry {
@@ -129,11 +123,26 @@ pub fn lock_path(entry: &Path) -> PathBuf {
     entry.with_extension("lock.stav")
 }
 
+/// The packages that the lock file `lock` records, on any architecture.
+pub(crate) fn recorded(lock: &Path) -> Result<std::collections::HashSet<String>> {
+    Ok(read_lock(lock)?
+        .into_iter()
+        .filter(|(_, by_arch)| !by_arch.is_empty())
+        .map(|(name, _)| name)
+        .collect())
+}
+
 /// Reads the packages declared by the entry file `entry`, with what its lock
 /// file records for them.
 pub fn load(entry: &Path) -> Result<PackagesConfig> {
+    load_with_lock(entry, &lock_path(entry))
+}
+
+/// Reads the packages declared by `entry`, with what the lock file `lock`
+/// records for them.
+pub(crate) fn load_with_lock(entry: &Path, lock: &Path) -> Result<PackagesConfig> {
     let mut config = declared(entry)?;
-    for (name, mut by_arch) in read_lock(&lock_path(entry))? {
+    for (name, mut by_arch) in read_lock(lock)? {
         let Some(recorded) = by_arch.remove(ARCH) else {
             continue;
         };
@@ -160,14 +169,41 @@ pub fn load(entry: &Path) -> Result<PackagesConfig> {
 /// one or tie a download to a declaration that did not ask for it.
 pub fn record(entry: &Path, records: &[(String, Locked)], read: &[ResolvedPackage]) -> Result<()> {
     let config = declared(entry)?;
-    let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
-
     let path = lock_path(entry);
     // Held on the entry itself, so the root pass of a system-wide apply and
     // the user's own runs wait for each other.
     let held = fs::File::open(entry)?;
     held.lock()?;
-    let mut lock = read_lock(&path)?;
+    let Some(rendered) = updated_lock(&config, &path, records, Some(read))? else {
+        if path.exists() {
+            keep_owner(entry, &path)?;
+        }
+        return Ok(());
+    };
+    // The file may be in place even when a later step of the write failed.
+    let written = write_atomic(&path, &rendered);
+    if path.exists() {
+        keep_owner(entry, &path)?;
+    }
+    written?;
+    info!("Updated {}", path.display());
+    Ok(())
+}
+
+/// The text of the lock file at `path` with `records` added for what `config`
+/// declares, and with the entries of packages it no longer locks dropped, or
+/// `None` when the file stays as it is.
+///
+/// With `read`, a record is only added while its declaration and lock entry
+/// are as `read` holds them, as [`record`] describes.
+fn updated_lock(
+    config: &PackagesConfig,
+    path: &Path,
+    records: &[(String, Locked)],
+    read: Option<&[ResolvedPackage]>,
+) -> Result<Option<String>> {
+    let lockable = |name: &str| config.packages.get(name).filter(|s| names_no_version(s));
+    let mut lock = read_lock(path)?;
     for (name, locked) in records {
         let Some(spec) = lockable(name) else {
             continue;
@@ -178,10 +214,12 @@ pub fn record(entry: &Path, records: &[(String, Locked)], read: &[ResolvedPackag
             .and_then(|by_arch| by_arch.get(ARCH))
             .filter(|entry| entry.declared == declared)
             .map(|entry| entry.clone().locked());
-        let unchanged = read.iter().any(|pkg| {
-            pkg.name == *name
-                && pkg.declared.as_deref() == Some(declared.as_str())
-                && pkg.locked == current
+        let unchanged = read.is_none_or(|read| {
+            read.iter().any(|pkg| {
+                pkg.name == *name
+                    && pkg.declared.as_deref() == Some(declared.as_str())
+                    && pkg.locked == current
+            })
         });
         if !unchanged {
             warn!("{name} changed while soar ran, so the lock file keeps what it records for it");
@@ -200,20 +238,106 @@ pub fn record(entry: &Path, records: &[(String, Locked)], read: &[ResolvedPackag
 
     let exists = path.try_exists()?;
     if lock.is_empty() && !exists {
-        return Ok(());
+        return Ok(None);
     }
     let rendered = render_lock(&lock);
-    if exists && fs::read_to_string(&path)? == rendered {
-        return keep_owner(entry, &path);
+    if exists && fs::read_to_string(path)? == rendered {
+        return Ok(None);
     }
-    // The file may be in place even when a later step of the write failed.
-    let written = write_atomic(&path, &rendered);
-    if path.exists() {
-        keep_owner(entry, &path)?;
+    Ok(Some(rendered))
+}
+
+/// A lock file written beside its place, to replace it once the program it
+/// belongs to is in place.
+pub(crate) struct StagedLock {
+    file: tempfile::NamedTempFile,
+    target: PathBuf,
+    replace: bool,
+    before: Option<String>,
+}
+
+/// Stages the lock file of the entry file `entry` with `records` added for
+/// what the program whose entry file is `program` declares, or returns `None`
+/// when the lock file stays as it is. The lock file is no more readable than
+/// `mode` allows, since the records may hold private URLs.
+///
+/// A migration stages the lock file before it moves anything, so a lock file
+/// that cannot be written stops it while the TOML files are still in place.
+pub(crate) fn stage_lock(
+    program: &Path,
+    entry: &Path,
+    records: &[(String, Locked)],
+    mode: u32,
+) -> Result<Option<StagedLock>> {
+    let config = declared(program)?;
+    let path = lock_path(entry);
+    let Some(rendered) = updated_lock(&config, &path, records, None)? else {
+        return Ok(None);
+    };
+    let replace = path.symlink_metadata().is_ok();
+    let before = fs::read_to_string(&path).ok();
+    let target = if path.is_symlink() {
+        fs::canonicalize(&path)?
+    } else {
+        path
+    };
+    let dir = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::Builder::new()
+        .prefix(".")
+        .suffix(".tmp")
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(dir)?;
+    let existing = fs::metadata(&target).map_or(mode, |meta| meta.permissions().mode());
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(existing & mode & 0o7777))?;
+    file.write_all(rendered.as_bytes())?;
+    file.as_file().sync_all()?;
+    Ok(Some(StagedLock {
+        file,
+        target,
+        replace,
+        before,
+    }))
+}
+
+impl StagedLock {
+    /// Puts the lock file in place, with the owner of the entry file
+    /// `entry`, unless something wrote it since it was staged.
+    pub(crate) fn publish(self, entry: &Path) -> Result<()> {
+        let held = fs::File::open(entry)?;
+        held.lock()?;
+        if fs::read_to_string(&self.target).ok() != self.before {
+            return Err(ConfigError::Custom(format!(
+                "{} changed meanwhile",
+                self.target.display()
+            )));
+        }
+        let dir = self
+            .target
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let dir = fs::File::open(dir)?;
+        if self.replace {
+            self.file.persist(&self.target).map_err(|err| err.error)?;
+        } else {
+            self.file
+                .persist_noclobber(&self.target)
+                .map_err(|err| err.error)?;
+        }
+        if let Err(err) = dir.sync_all() {
+            warn!(
+                "syncing the directory of {}: {err}; the lock file is written but may not survive a crash",
+                self.target.display()
+            );
+        }
+        keep_owner(entry, &lock_path(entry))?;
+        info!("Updated {}", self.target.display());
+        Ok(())
     }
-    written?;
-    info!("Updated {}", path.display());
-    Ok(())
 }
 
 /// Gives the lock file the owner of the entry file when root wrote it, so the
@@ -284,7 +408,7 @@ pub(crate) fn digest(spec: &PackageSpec) -> String {
 }
 
 fn declared(entry: &Path) -> Result<PackagesConfig> {
-    let evaluated = evaluate(entry).map_err(stav_error)?;
+    let evaluated = entry::evaluate(entry)?;
     let declared: Declared = evaluated.get(&AttrPath::root()).map_err(stav_error)?;
 
     let mut packages: HashMap<String, PackageSpec> = declared
@@ -328,68 +452,6 @@ fn declared(entry: &Path) -> Result<PackagesConfig> {
         packages,
         locked: HashMap::new(),
     })
-}
-
-fn evaluate(entry: &Path) -> std::result::Result<Evaluated, Diagnostics> {
-    let dir = entry.parent().unwrap_or(Path::new("."));
-    let mut root = RootSpec::new(
-        "Packages",
-        vec![entry.to_path_buf()],
-        vec![ImportRoot::new(dir)],
-    );
-    root.unique_attributes = true;
-    let arch = Value::Variant {
-        ty: "Arch".to_owned(),
-        name: std::env::consts::ARCH.to_owned(),
-        fields: None,
-    };
-    let values = HostValues::new().with(HOST_MODULE, "arch", arch);
-    stav::check(&host(), &root)?.eval_with(&Limits::default(), &values)
-}
-
-fn host() -> Host {
-    let mut host = Host::new(stav_caps::DiskLoader::default());
-    host.prelude
-        .push(Source::new("soar/packages.stav", PRELUDE));
-    host.implicit_parts.push(Source::new(
-        "soar/host.stav",
-        format!("import \"{HOST_MODULE}\" as host\n\narch = host.arch\n"),
-    ));
-    host.host_modules.push(HostModule {
-        path: HOST_MODULE.to_owned(),
-        source: "## The architecture soar runs on.\nlet arch: Arch = x86_64\n".to_owned(),
-    });
-    host.symbols = vec![SymbolType {
-        name: "Pkg".to_owned(),
-        words: true,
-        strings: true,
-        constructor: "pkg".to_owned(),
-        complete: false,
-        parse: package_word,
-        values: Vec::new(),
-        values_from: None,
-    }];
-    host
-}
-
-/// Accepts a package name, optionally followed by `@` and a version.
-fn package_word(text: &str) -> std::result::Result<String, String> {
-    let (name, version) = match text.split_once('@') {
-        Some((name, version)) => (name, Some(version)),
-        None => (text, None),
-    };
-    let mut chars = name.chars();
-    let name_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'));
-    if !name_ok {
-        return Err(format!("`{text}` is not a package name"));
-    }
-    if version.is_some_and(|v| v.is_empty() || v == "*") {
-        return Err(format!(
-            "`{text}` has no version after `@`; leave the `@` out for the latest"
-        ));
-    }
-    Ok(text.to_owned())
 }
 
 fn read_lock(path: &Path) -> Result<Recorded> {
@@ -444,10 +506,6 @@ fn render_lock(lock: &Recorded) -> String {
         out.push_str("}\n");
     }
     out
-}
-
-fn stav_error(diagnostics: Diagnostics) -> ConfigError {
-    ConfigError::Stav(diagnostics.to_string())
 }
 
 #[cfg(test)]

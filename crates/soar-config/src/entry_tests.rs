@@ -1,0 +1,229 @@
+use std::fs;
+
+use tempfile::TempDir;
+
+use super::*;
+use crate::{
+    config::Config,
+    packages_stav,
+    test_utils::{EnvVar, in_config_dir},
+};
+
+#[test]
+fn without_files_every_setting_has_its_default() {
+    in_config_dir(|dir| {
+        assert_eq!(
+            settings_file().unwrap(),
+            SettingsFile::Default(dir.join(FILE_NAME))
+        );
+        assert_eq!(packages_file().unwrap(), dir.join(FILE_NAME));
+    });
+}
+
+#[test]
+fn a_config_toml_is_read_while_the_entry_declares_no_settings() {
+    in_config_dir(|dir| {
+        fs::write(dir.join(FILE_NAME), "packages = [jq]\n").unwrap();
+        fs::write(dir.join("config.toml"), "").unwrap();
+
+        assert_eq!(
+            settings_file().unwrap(),
+            SettingsFile::Toml(dir.join("config.toml"))
+        );
+        assert_eq!(packages_file().unwrap(), dir.join(FILE_NAME));
+    });
+}
+
+#[test]
+fn settings_in_both_files_are_an_error() {
+    in_config_dir(|dir| {
+        fs::write(
+            dir.join(FILE_NAME),
+            "repository soarpkgs { enabled = false }\n",
+        )
+        .unwrap();
+        fs::write(dir.join("config.toml"), "").unwrap();
+
+        let err = settings_file().unwrap_err();
+
+        assert!(matches!(
+            err,
+            ConfigError::BothConfigs {
+                what: "settings",
+                ..
+            }
+        ));
+    });
+}
+
+#[test]
+fn a_packages_toml_is_read_while_the_entry_declares_no_packages() {
+    in_config_dir(|dir| {
+        fs::write(dir.join(FILE_NAME), "settings { parallel = 2 }\n").unwrap();
+        fs::write(dir.join("packages.toml"), "").unwrap();
+
+        assert_eq!(packages_file().unwrap(), dir.join("packages.toml"));
+        assert_eq!(
+            settings_file().unwrap(),
+            SettingsFile::Stav(dir.join(FILE_NAME))
+        );
+    });
+}
+
+#[test]
+fn packages_in_both_files_are_an_error() {
+    in_config_dir(|dir| {
+        fs::write(dir.join(FILE_NAME), "packages = []\n").unwrap();
+        fs::write(dir.join("packages.toml"), "").unwrap();
+
+        let err = packages_file().unwrap_err();
+
+        assert!(matches!(
+            err,
+            ConfigError::BothConfigs {
+                what: "packages",
+                ..
+            }
+        ));
+    });
+}
+
+#[test]
+fn a_configured_toml_file_is_read_as_toml() {
+    in_config_dir(|dir| {
+        let toml = dir.join("custom.toml");
+        fs::write(&toml, "").unwrap();
+        *CONFIG_PATH.write().unwrap() = toml.clone();
+
+        assert_eq!(settings_file().unwrap(), SettingsFile::Toml(toml));
+        assert_eq!(path(), dir.join(FILE_NAME));
+    });
+}
+
+#[test]
+fn a_toml_file_elsewhere_does_not_move_the_packages() {
+    in_config_dir(|dir| {
+        let elsewhere = dir.parent().unwrap().join("custom.toml");
+        *CONFIG_PATH.write().unwrap() = elsewhere.clone();
+
+        assert_eq!(settings_file().unwrap(), SettingsFile::Default(elsewhere));
+        assert_eq!(packages_file().unwrap(), dir.join(FILE_NAME));
+    });
+}
+
+#[test]
+fn the_machine_file_does_not_follow_the_configured_path() {
+    in_config_dir(|dir| {
+        let machine = TempDir::new().unwrap();
+        let file = machine.path().join(FILE_NAME);
+        fs::write(&file, "packages = [jq]\n").unwrap();
+        let _system = EnvVar::set("SOAR_SYSTEM_CONFIG", &file);
+        *CONFIG_PATH.write().unwrap() = dir.join(FILE_NAME);
+
+        assert_eq!(machine_packages_file().unwrap(), Some(file));
+    });
+}
+
+#[test]
+fn a_machine_file_that_an_override_names_must_exist() {
+    in_config_dir(|dir| {
+        let _system = EnvVar::set("SOAR_SYSTEM_PACKAGES_CONFIG", dir.join("gone.toml"));
+
+        assert!(machine_packages_file().is_err());
+    });
+}
+
+#[test]
+fn the_template_is_not_written_beside_a_toml_file_an_override_hides() {
+    in_config_dir(|dir| {
+        fs::write(dir.join("packages.toml"), "[packages]\njq = \"*\"\n").unwrap();
+        let _packages = EnvVar::set("SOAR_PACKAGES_CONFIG", dir.join("other.stav"));
+
+        let err = generate(&dir.join(FILE_NAME), &[]).unwrap_err();
+
+        assert!(err.to_string().contains("packages.toml"), "{err}");
+        assert!(!dir.join(FILE_NAME).exists());
+    });
+}
+
+#[test]
+fn the_template_does_not_overwrite_a_file() {
+    in_config_dir(|dir| {
+        fs::write(dir.join("packages.toml"), "").unwrap();
+
+        let err = generate(&dir.join(FILE_NAME), &[]).unwrap_err();
+
+        assert!(err.to_string().contains("soar config --migrate"));
+        assert!(!dir.join(FILE_NAME).exists());
+    });
+}
+
+/// The template with its commented `settings` block written out.
+fn template_with_settings() -> String {
+    let mut inside = false;
+    TEMPLATE
+        .lines()
+        .map(|line| {
+            inside |= line == "# settings {";
+            let out = if inside {
+                line.strip_prefix("# ")
+                    .unwrap_or(line.trim_start_matches('#'))
+            } else {
+                line
+            };
+            inside &= line != "# }";
+            format!("{out}\n")
+        })
+        .collect()
+}
+
+#[test]
+fn the_template_documents_the_defaults() {
+    let dir = TempDir::new().unwrap();
+    let plain = dir.path().join("plain.stav");
+    let written = dir.path().join("written.stav");
+    fs::write(&plain, TEMPLATE).unwrap();
+    fs::write(&written, template_with_settings()).unwrap();
+    assert!(template_with_settings().contains("\nsettings {\n"));
+
+    let load = |path: &Path| {
+        let mut config = crate::config_stav::load(path, false).unwrap();
+        config.resolve().unwrap();
+        config
+    };
+    let (plain_config, written_config) = (load(&plain), load(&written));
+
+    assert_eq!(plain_config.parallel_limit, written_config.parallel_limit);
+    assert_eq!(
+        plain_config.download_concurrency,
+        written_config.download_concurrency
+    );
+    assert_eq!(
+        plain_config.ghcr_concurrency,
+        written_config.ghcr_concurrency
+    );
+    assert_eq!(plain_config.search_limit, written_config.search_limit);
+    assert_eq!(
+        plain_config.repositories[0].sync_interval,
+        written_config.repositories[0].sync_interval
+    );
+    assert_eq!(
+        plain_config.display().progress_style(),
+        written_config.display().progress_style()
+    );
+    let defaults: Config = Config::default_config::<&str>(&[]);
+    assert_eq!(plain_config.parallel_limit, defaults.parallel_limit);
+    assert_eq!(plain_config.search_limit, defaults.search_limit);
+
+    let packages = packages_stav::load(&plain).unwrap();
+    assert!(packages.packages.is_empty());
+    assert!(packages.defaults.is_none());
+}
+
+#[test]
+fn a_bare_at_sign_is_not_a_version() {
+    assert!(package_word("jq@").is_err());
+    assert!(package_word("jq@*").is_err());
+    assert!(package_word("Not A Name").is_err());
+    assert_eq!(package_word("jq@1.7").unwrap(), "jq@1.7");
+}

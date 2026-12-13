@@ -206,13 +206,16 @@ When executed, the command:
 
 Repositories can be configured with different sync intervals:
 
-```toml
-# In config.toml
-[[repositories]]
-name = "main"
-url = "https://example.com/repo"
-sync_interval = "3h"  # Sync every 3 hours (default)
+```stav
+# In soar.stav
+repository main {
+  url           = "https://example.com/repo"
+  sync_interval = "3h"
+}
 ```
+
+`settings { sync_interval = "..." }` sets the interval of every repository that
+does not set its own. The default is three hours.
 
 **Special `sync_interval` values:**
 

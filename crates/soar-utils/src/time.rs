@@ -21,6 +21,9 @@
 /// println!("Duration: {}", duration.unwrap());
 /// ```
 pub fn parse_duration(input: &str) -> Option<u128> {
+    if input.is_empty() {
+        return None;
+    }
     let mut total: u128 = 0;
     let mut chars = input.chars().peekable();
 
@@ -47,7 +50,7 @@ pub fn parse_duration(input: &str) -> Option<u128> {
             _ => return None,
         };
 
-        total += number * multiplier;
+        total = total.checked_add(number.checked_mul(multiplier)?)?;
     }
 
     Some(total)

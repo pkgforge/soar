@@ -55,9 +55,12 @@ This completely removes Soar from your system. The command will:
 - Offer options to remove user data if desired.
 
 ::: danger Irreversible action
-Uninstalling cannot be undone. Consider backing up your configuration
-(`~/.config/soar/config.toml`) and packages (`~/.local/share/soar/packages`)
-before you proceed.
+Uninstalling cannot be undone. Consider backing up your configuration and
+packages (`~/.local/share/soar/packages`) before you proceed. The
+configuration is `~/.config/soar/soar.stav`, or the entry file that you
+select with `-c` or `SOAR_CONFIG`. Back up that file, the lock file beside
+it, and every file that it includes. Also back up `config.toml` and
+`packages.toml` if you did not migrate them.
 :::
 
 #### Uninstall Options
@@ -274,7 +277,7 @@ Perform these tasks manually every one to three months.
 If `soar sync` fails:
 
 1. Check network connectivity.
-2. Verify repository URLs in `~/.config/soar/config.toml`.
+2. Verify repository URLs in `~/.config/soar/soar.stav`.
 3. Try syncing individual repositories.
 4. Check whether the repository is temporarily unavailable.
 
