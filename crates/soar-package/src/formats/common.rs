@@ -495,6 +495,29 @@ pub fn setup_portable_dir<P: AsRef<Path>, T: PackageExt>(
     portable_share: Option<&str>,
     portable_cache: Option<&str>,
 ) -> Result<()> {
+    setup_portable_dir_with_config(
+        bin_path,
+        package,
+        portable,
+        portable_home,
+        portable_config,
+        portable_share,
+        portable_cache,
+        &get_config(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_portable_dir_with_config<P: AsRef<Path>, T: PackageExt>(
+    bin_path: P,
+    package: &T,
+    portable: Option<&str>,
+    portable_home: Option<&str>,
+    portable_config: Option<&str>,
+    portable_share: Option<&str>,
+    portable_cache: Option<&str>,
+    config: &soar_config::config::Config,
+) -> Result<()> {
     // The package name lands in the portable directory name, so it must be
     // a single path component.
     if !is_safe_component(package.pkg_name()) {
@@ -509,7 +532,7 @@ pub fn setup_portable_dir<P: AsRef<Path>, T: PackageExt>(
     // component: both come from metadata, and one holding `..` would put the
     // directory outside the portable root.
     let family = package.pkg_family().filter(|f| is_safe_component(f));
-    let portable_dir_base = get_config().get_portable_dirs()?.join(
+    let portable_dir_base = config.get_portable_dirs()?.join(
         match (package.pkg_id().filter(|id| is_safe_component(id)), family) {
             (Some(pkg_id), _) => format!("{}-{}", package.pkg_name(), pkg_id),
             (None, Some(family)) => format!("{}-{}", package.pkg_name(), family),
@@ -706,7 +729,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
                 }
             }
             trace!("setting up portable directories");
-            setup_portable_dir(
+            setup_portable_dir_with_config(
                 bin_path,
                 package,
                 portable,
@@ -714,6 +737,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
                 portable_config,
                 portable_share,
                 portable_cache,
+                config,
             )?;
         }
         PackageFormat::FlatImage => {
@@ -724,7 +748,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
                     bin_path.display()
                 ))
             })?;
-            setup_portable_dir(
+            setup_portable_dir_with_config(
                 format!("{}/.{}", parent.display(), pkg_name),
                 package,
                 None,
@@ -732,6 +756,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
                 portable_config,
                 None,
                 None,
+                config,
             )?;
         }
         PackageFormat::Onelf => {

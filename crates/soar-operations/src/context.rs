@@ -23,7 +23,7 @@ use soar_db::{
     repository::{core::CoreRepository, metadata::MetadataRepository},
 };
 use soar_events::{EventSinkHandle, LogLevel, SoarEvent, SyncStage};
-use soar_registry::{MetadataContent, fetch_metadata};
+use soar_registry::{MetadataContent, metadata::fetch_metadata_for_mode};
 use soar_utils::system::is_root;
 use tokio::sync::OnceCell as AsyncOnceCell;
 use tracing::{debug, trace};
@@ -189,6 +189,7 @@ impl SoarContext {
             return Ok(());
         }
 
+        let system_mode = self.config().is_system();
         let mut tasks = Vec::new();
 
         for repo in self
@@ -215,7 +216,7 @@ impl SoarContext {
                         stage: SyncStage::Fetching,
                     });
                 }
-                let result = fetch_metadata(&repo_clone, force, etag).await;
+                let result = fetch_metadata_for_mode(&repo_clone, force, etag, system_mode).await;
                 (result, repo_name)
             });
             tasks.push((task, repo));

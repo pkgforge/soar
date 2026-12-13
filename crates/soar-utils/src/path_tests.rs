@@ -41,7 +41,7 @@ fn remove_env(key: &str) {
 fn test_expand_variables_simple() {
     set_env("TEST_VAR", "test_value");
 
-    let result = expand_variables("$TEST_VAR/path", &no_rename).unwrap();
+    let result = expand_variables("$TEST_VAR/path", &no_rename, false).unwrap();
     assert_eq!(result, "test_value/path");
 
     remove_env("TEST_VAR");
@@ -52,7 +52,7 @@ fn test_expand_variables_simple() {
 fn test_expand_variables_braces() {
     set_env("TEST_VAR_BRACES", "test_value");
 
-    let result = expand_variables("${TEST_VAR_BRACES}/path", &no_rename).unwrap();
+    let result = expand_variables("${TEST_VAR_BRACES}/path", &no_rename, false).unwrap();
     assert_eq!(result, "test_value/path");
 
     remove_env("TEST_VAR_BRACES");
@@ -63,7 +63,7 @@ fn test_expand_variables_braces() {
 fn test_expand_variables_missing_braces() {
     set_env("TEST_VAR_MISSING_BRACES", "test_value");
 
-    let result = expand_variables("${TEST_VAR_MISSING_BRACES", &no_rename);
+    let result = expand_variables("${TEST_VAR_MISSING_BRACES", &no_rename, false);
     assert!(result.is_err());
 
     remove_env("TEST_VAR_MISSING_BRACES");
@@ -71,7 +71,7 @@ fn test_expand_variables_missing_braces() {
 
 #[test]
 fn test_expand_variables_missing_var() {
-    let result = expand_variables("$THIS_VAR_DOESNT_EXIST", &no_rename);
+    let result = expand_variables("$THIS_VAR_DOESNT_EXIST", &no_rename, false);
     assert!(result.is_err());
 }
 
@@ -149,6 +149,61 @@ fn resolve_path_with_renames_the_variable_it_reads() {
 
 #[test]
 #[serial]
+fn exact_filenames_keep_leading_and_trailing_whitespace() {
+    let cwd = env::current_dir().unwrap();
+    for name in [" file.toml", "file.toml ", " "] {
+        assert_eq!(
+            resolve_path_exact_with(name, no_rename).unwrap(),
+            cwd.join(name)
+        );
+    }
+}
+
+#[test]
+#[serial]
+fn strict_paths_reject_each_empty_substitution_without_changing_ordinary_paths() {
+    set_env("SOAR_TEST_EMPTY_PATH", "");
+    for path in [
+        "$SOAR_TEST_EMPTY_PATH",
+        "${SOAR_TEST_EMPTY_PATH}/",
+        "/base/$SOAR_TEST_EMPTY_PATH/rest",
+        " ",
+    ] {
+        assert!(matches!(
+            resolve_path_with_nonempty_vars(path, no_rename),
+            Err(PathError::Empty)
+        ));
+    }
+    assert_eq!(
+        resolve_path("$SOAR_TEST_EMPTY_PATH/").unwrap(),
+        Path::new("/")
+    );
+    assert_eq!(
+        resolve_path_with_nonempty_vars("/path/$!/$", no_rename).unwrap(),
+        Path::new("/path/$!/$")
+    );
+    assert_eq!(
+        resolve_path_with_nonempty_vars("/ ", no_rename).unwrap(),
+        Path::new("/ ")
+    );
+    remove_env("SOAR_TEST_EMPTY_PATH");
+
+    let previous = env::var("HOME").ok();
+    set_env("HOME", "");
+    for path in ["~/", "$HOME/", "${HOME}/"] {
+        assert!(matches!(
+            resolve_path_with_nonempty_vars(path, no_rename),
+            Err(PathError::Empty)
+        ));
+    }
+    match previous {
+        Some(value) => set_env("HOME", &value),
+        None => remove_env("HOME"),
+    }
+}
+
+#[test]
+#[serial]
 fn test_resolve_path() {
     set_env("HOME", "/tmp/home");
 
@@ -198,17 +253,20 @@ fn test_home_dir() {
 fn test_expand_variables_edge_cases() {
     set_env("HOME", "/tmp/home");
 
-    assert_eq!(expand_variables("path/$", &no_rename).unwrap(), "path/$");
+    assert_eq!(
+        expand_variables("path/$", &no_rename, false).unwrap(),
+        "path/$"
+    );
 
     assert_eq!(
-        expand_variables("path/$!invalid", &no_rename).unwrap(),
+        expand_variables("path/$!invalid", &no_rename, false).unwrap(),
         "path/$!invalid"
     );
 
     set_env("VAR1", "val1");
     set_env("VAR2", "val2");
     assert_eq!(
-        expand_variables("$VAR1/${VAR2}", &no_rename).unwrap(),
+        expand_variables("$VAR1/${VAR2}", &no_rename, false).unwrap(),
         "val1/val2"
     );
     remove_env("VAR1");
@@ -216,11 +274,14 @@ fn test_expand_variables_edge_cases() {
 
     let home_str = home_dir().to_string_lossy().to_string();
     assert_eq!(
-        expand_variables("~/path", &no_rename).unwrap(),
+        expand_variables("~/path", &no_rename, false).unwrap(),
         format!("{}/path", home_str)
     );
-    assert_eq!(expand_variables("~", &no_rename).unwrap(), home_str);
-    assert_eq!(expand_variables("a/~/b", &no_rename).unwrap(), "a/~/b");
+    assert_eq!(expand_variables("~", &no_rename, false).unwrap(), home_str);
+    assert_eq!(
+        expand_variables("a/~/b", &no_rename, false).unwrap(),
+        "a/~/b"
+    );
     remove_env("HOME");
 }
 

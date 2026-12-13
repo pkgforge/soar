@@ -1,8 +1,4 @@
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, fs, path::PathBuf};
 
 use documented::{Documented, DocumentedFields};
 use serde::{Deserialize, Serialize};
@@ -11,7 +7,7 @@ use tracing::info;
 
 pub use crate::entry::is_stav;
 use crate::{
-    config::{is_system_mode, path_env, path_env_var},
+    config::{is_system_mode, path_env_var},
     entry,
     error::{ConfigError, Result},
     packages_stav,
@@ -739,14 +735,16 @@ impl PackagesConfig {
 
 /// Writes a documented entry file where soar reads packages from.
 pub fn generate_default_packages_config() -> Result<()> {
-    let path = match path_env("PACKAGES_CONFIG", is_system_mode()) {
-        Some(path) if !is_stav(Path::new(&path)) => {
+    let mode = is_system_mode();
+    let path = match entry::file_override("PACKAGES_CONFIG", mode)? {
+        Some(path) if !is_stav(&path) => {
             return Err(ConfigError::Custom(format!(
-                "{} names {path}, but `soar defpackages` writes stav; name a .stav file instead",
-                path_env_var("PACKAGES_CONFIG", is_system_mode()),
+                "{} names {}, but `soar defpackages` writes stav; name a .stav file instead",
+                path_env_var("PACKAGES_CONFIG", mode),
+                path.display(),
             )));
         }
-        Some(path) => PathBuf::from(path),
+        Some(path) => path,
         None => entry::path(),
     };
     entry::generate(&path, &[])

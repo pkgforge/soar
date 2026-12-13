@@ -570,3 +570,28 @@ fn a_failed_layout_puts_everything_back() {
     assert_eq!(fs::read(install.join("pkg/share/doc")).unwrap(), b"doc");
     assert_eq!(fs::read(install.join("pkg/tool")).unwrap(), b"tool");
 }
+
+#[test]
+fn post_install_validation_ignores_unused_and_disabled_grants() {
+    use super::{Config, InstallTarget, PackageHooks, SandboxConfig};
+
+    let config = Config::default_config_for_mode(&["none"], false);
+    let mut target = InstallTarget {
+        sandbox: Some(SandboxConfig {
+            fs_read: vec!["${UNCLOSED".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    target.validate_post_install_sandbox(&config).unwrap();
+    target.hooks = Some(PackageHooks {
+        pre_remove: Some(":".into()),
+        ..Default::default()
+    });
+    target.validate_post_install_sandbox(&config).unwrap();
+    target.hooks.as_mut().unwrap().post_install = Some(":".into());
+    let sandbox = target.sandbox.as_mut().unwrap();
+    sandbox.enabled = Some(false);
+    sandbox.require = Some(true);
+    target.validate_post_install_sandbox(&config).unwrap();
+}

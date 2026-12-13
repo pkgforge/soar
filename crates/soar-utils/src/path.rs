@@ -86,13 +86,34 @@ pub fn resolve_path(path: &str) -> PathResult<PathBuf> {
 /// Callers that own a namespaced set of variables use this to redirect the
 /// references a path contains without rewriting the path itself.
 pub fn resolve_path_with(path: &str, rename: impl Fn(&str) -> String) -> PathResult<PathBuf> {
-    let path = path.trim();
+    resolve_path_exact_with(path.trim(), rename)
+}
 
-    if path.is_empty() {
+/// Like [`resolve_path_with`], but keeps all whitespace in a filename.
+pub fn resolve_path_exact_with(path: &str, rename: impl Fn(&str) -> String) -> PathResult<PathBuf> {
+    resolve_with(path, rename, false)
+}
+
+/// Like [`resolve_path_with`], but rejects any variable or leading tilde that
+/// expands to an empty string. Use this where dropping a path component
+/// would grant access to a broader directory.
+pub fn resolve_path_with_nonempty_vars(
+    path: &str,
+    rename: impl Fn(&str) -> String,
+) -> PathResult<PathBuf> {
+    resolve_with(path, rename, true)
+}
+
+fn resolve_with(
+    path: &str,
+    rename: impl Fn(&str) -> String,
+    reject_empty: bool,
+) -> PathResult<PathBuf> {
+    if path.is_empty() || (reject_empty && path.trim().is_empty()) {
         return Err(PathError::Empty);
     }
 
-    let resolved = expand_variables(path, &rename)?;
+    let resolved = expand_variables(path, &rename, reject_empty)?;
     let path_buf = PathBuf::from(resolved);
 
     if path_buf.is_absolute() {
@@ -203,11 +224,16 @@ pub fn icons_dir(system: bool) -> PathBuf {
     }
 }
 
-fn expand_variables(path: &str, rename: &impl Fn(&str) -> String) -> PathResult<String> {
+fn expand_variables(
+    path: &str,
+    rename: &impl Fn(&str) -> String,
+    reject_empty: bool,
+) -> PathResult<String> {
     let mut result = String::with_capacity(path.len());
     let mut chars = path.chars().peekable();
 
     while let Some(c) = chars.next() {
+        let before = result.len();
         match c {
             '$' => {
                 if chars.peek() == Some(&'{') {
@@ -225,6 +251,9 @@ fn expand_variables(path: &str, rename: &impl Fn(&str) -> String) -> PathResult<
             }
             '~' if result.is_empty() => result.push_str(&home_dir().to_string_lossy()),
             _ => result.push(c),
+        }
+        if reject_empty && result.len() == before {
+            return Err(PathError::Empty);
         }
     }
 

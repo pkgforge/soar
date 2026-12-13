@@ -29,7 +29,10 @@ reading it. Run `soar config --migrate` to move it into `soar.stav`. See
 | User | `~/.config/soar/soar.stav`, or the file `SOAR_CONFIG` or `-c` names |
 | System (`--system`) | `/etc/soar/soar.stav`, or the file `SOAR_SYSTEM_CONFIG` names |
 
-A path that does not end in `.stav` is read as a deprecated TOML file.
+Soar [expands paths](#paths) in `-c`, `SOAR_CONFIG`, `SOAR_PACKAGES_CONFIG`
+and their system equivalents. For example, single quotes in
+`export SOAR_CONFIG='${XDG_CONFIG_HOME}/soar/work.stav'` leave the expansion to
+soar. A path that does not end in `.stav` is read as a deprecated TOML file.
 
 ## An Example
 
@@ -87,8 +90,13 @@ error, and `false` turns the check off.
 ### Paths
 
 A path that is not set lies under the root of the default profile, which is
-`~/.local/share/soar`, or `/opt/soar` in system mode. Paths may start with `~`
-and may name environment variables, as `$HOME` or `${HOME}`.
+`~/.local/share/soar`, or `/opt/soar` in system mode.
+
+In `settings.paths` and a profile's `root` and `packages`, `~/bin`, `$HOME/bin`
+and `${HOME}/bin` mean the same thing. Soar expands variables once, when it
+uses the path, without changing your file. Relative paths start at the current
+working directory. An undefined variable is an error unless it has a fallback
+(`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` or `XDG_CACHE_HOME`).
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -157,6 +165,10 @@ See [Profiles](./profiles.md) for how to use them.
 A `repository` block declares a source of package metadata. The block label is
 the name of the repository. It must not be `local`, and it must be usable as a
 directory name.
+
+For local metadata, `url` accepts a [path](#paths) starting with `/`, `.`, `~`
+or `$`, or a path after `file://`, such as `file://${HOME}/repo/metadata.json`.
+Soar does not expand variables in HTTP or HTTPS URLs.
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -425,7 +437,12 @@ Environment variables take precedence over the settings and profile paths in
 ::: warning
 System mode (`--system`) reads the `SOAR_SYSTEM_`-prefixed variant of each path
 variable, such as `SOAR_SYSTEM_ROOT` and `SOAR_SYSTEM_CONFIG`, and ignores the
-unprefixed ones. See the [CLI reference](./cli-reference.md#system-mode).
+unprefixed ones. When escalating through `sudo` or `doas`, Soar explicitly
+forwards only the `SOAR_SYSTEM_*` path overrides listed in the
+[CLI reference](./cli-reference.md#system-mode). Other variables, including
+`HOME`, come from the process running Soar and may differ after escalation.
+Soar expands a path once: it does not expand references inside a substituted
+value.
 :::
 
 ## Common Issues

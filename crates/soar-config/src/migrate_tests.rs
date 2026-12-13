@@ -446,6 +446,26 @@ fn a_file_named_twice_is_moved_once() {
 }
 
 #[test]
+fn migration_compares_expanded_overrides_and_keeps_their_spelling_in_notes() {
+    in_config_dir(|dir| {
+        let _base = EnvVar::set("SOAR_TEST_ENTRY", dir);
+        let _config = EnvVar::set("SOAR_CONFIG", "$SOAR_TEST_ENTRY/config.toml");
+        let _packages = EnvVar::set("SOAR_PACKAGES_CONFIG", "${SOAR_TEST_ENTRY}/soar.stav");
+        entry::select_settings_file(None).unwrap();
+        fs::write(dir.join("config.toml"), format!("search_limit = 5\n{BASE}")).unwrap();
+
+        let migration = migrate(nothing_installed).unwrap();
+        assert_eq!(migration.entry, dir.join(FILE_NAME));
+        assert!(
+            migration
+                .notes
+                .iter()
+                .any(|note| note.contains("$SOAR_TEST_ENTRY/config.toml"))
+        );
+    });
+}
+
+#[test]
 fn a_backup_that_cannot_be_written_leaves_everything_in_place() {
     in_config_dir(|dir| {
         let elsewhere = dir.join("ro");

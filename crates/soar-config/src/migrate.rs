@@ -15,6 +15,7 @@ use std::{
 
 use serde_json::Value as Json;
 use soar_utils::{
+    path::is_same_path,
     stav::{label, string},
     system::platform,
 };
@@ -198,7 +199,10 @@ pub fn migrate(
     for suffix in ["CONFIG", "PACKAGES_CONFIG"] {
         let var = path_env_var(suffix, system_mode);
         if let Some(value) = path_env(suffix, system_mode)
-            && moved.iter().any(|(source, _)| Path::new(&value) == source)
+            && let Ok(resolved) = entry::resolve_filename(&value, system_mode)
+            && moved
+                .iter()
+                .any(|(source, _)| same_entry(&resolved, source))
         {
             notes.push(format!(
                 "{var} still names {value}; point it at {} or unset it",
@@ -466,10 +470,8 @@ fn sources(entry: &Path) -> Result<Sources> {
     } else {
         configured.try_exists()?.then_some(configured)
     };
-    let packages = match entry::packages_file()? {
-        path if !is_stav(&path) && path.try_exists()? => Some(path),
-        _ => None,
-    };
+    let selected = entry::packages_file()?;
+    let packages = (!is_stav(&selected) && selected.try_exists()?).then(|| selected.clone());
     if config.is_some() && entry.try_exists()? && entry::declares_settings(entry)? {
         return Err(ConfigError::Custom(format!(
             "{} declares settings already",
@@ -493,13 +495,12 @@ fn sources(entry: &Path) -> Result<Sources> {
             )));
         }
     }
-    if let Some(var) = ["PACKAGES_CONFIG"].into_iter().find_map(|suffix| {
-        let path = path_env(suffix, is_system_mode())?;
-        let program = fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
-        let entry = fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
-        (config.is_some() && is_stav(Path::new(&path)) && program != entry)
-            .then(|| path_env_var(suffix, is_system_mode()))
-    }) {
+    if config.is_some()
+        && is_stav(&selected)
+        && path_env("PACKAGES_CONFIG", is_system_mode()).is_some()
+        && !is_same_path(&selected, entry)
+    {
+        let var = path_env_var("PACKAGES_CONFIG", is_system_mode());
         return Err(ConfigError::Custom(format!(
             "soar reads packages from the stav program that {var} names, and cannot check that \
              moving the settings keeps them the same; unset {var} to migrate"

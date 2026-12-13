@@ -167,6 +167,111 @@ fn pending_at(root: &Path, dir: &Path) -> DieselDatabase {
     db
 }
 
+#[test]
+fn a_portable_recipe_uses_the_selected_version_and_expands_all_paths_at_install() {
+    let root = tempfile::tempdir().unwrap();
+    let entry = root.path().join("soar.stav");
+    fs::write(
+        &entry,
+        r#"
+import "soar/host" as host
+
+recipe hello {
+  update = github(repo = "example/hello")
+  artifact main {
+    arch = host.arch
+    url = "https://example.com/hello"
+  }
+  portable {
+    path = "$HOME/base/#{self.version}"
+    home = "${HOME}/home"
+    config = "$HOME/config"
+    share = "${HOME}/share"
+    cache = "$HOME/cache"
+  }
+}
+"#,
+    )
+    .unwrap();
+    let packages = soar_config::packages::PackagesConfig::load(entry.to_str()).unwrap();
+    let declared = packages.resolved_packages().remove(0);
+    let at = declared.recipe.as_ref().unwrap().at("2.0").unwrap();
+    let target = crate::recipe::target(&declared, Package::default(), &at, None);
+    assert_eq!(target.portable.as_deref(), Some("$HOME/base/2.0"));
+
+    let config = Config::default_config_for_mode(&["none"], false);
+    let paths = portable_paths(&target, PortableConfig::default(), &config).unwrap();
+    let home = soar_utils::path::home_dir();
+    let under_home = |suffix: &str| Some(home.join(suffix).display().to_string());
+    assert_eq!(paths.path, under_home("base/2.0"));
+    assert_eq!(paths.home, under_home("home"));
+    assert_eq!(paths.config, under_home("config"));
+    assert_eq!(paths.share, under_home("share"));
+    assert_eq!(paths.cache, under_home("cache"));
+}
+
+#[test]
+fn a_missing_portable_variable_reports_the_name_for_the_install_pass() {
+    let target = InstallTarget {
+        portable_home: Some("${SOAR_UNSET_PORTABLE_TEST}/home".to_owned()),
+        ..Default::default()
+    };
+    for (system, expected) in [
+        (false, "SOAR_UNSET_PORTABLE_TEST"),
+        (true, "SOAR_SYSTEM_UNSET_PORTABLE_TEST"),
+    ] {
+        let config = Config::default_config_for_mode(&["none"], system);
+        let error = portable_paths(&target, PortableConfig::default(), &config).unwrap_err();
+        assert!(matches!(
+            error,
+            SoarError::PathError(soar_utils::error::PathError::MissingEnvVar { var, .. })
+                if var == expected
+        ));
+    }
+}
+
+#[test]
+fn portable_paths_keep_empty_defaults_and_never_expand_cli_or_installed_data() {
+    let root = tempfile::tempdir().unwrap();
+    let db = pending_at(root.path(), &root.path().join("foo"));
+    let id = db.with_conn(CoreRepository::list_broken).unwrap()[0].id;
+    let saved = "/saved/$HOME";
+    db.with_conn(|conn| {
+        CoreRepository::upsert_portable(conn, id, None, None, None, Some(saved), None)
+    })
+    .unwrap();
+    let pending = db.with_conn(CoreRepository::list_broken).unwrap().remove(0);
+    let mut target = InstallTarget {
+        existing_install: Some(pending.into()),
+        portable: Some(String::new()),
+        ..Default::default()
+    };
+    let config = Config::default_config_for_mode(&["none"], false);
+    let paths = portable_paths(&target, PortableConfig::default(), &config).unwrap();
+    assert_eq!(paths.path.as_deref(), Some(""));
+    assert_eq!(paths.home, None);
+    assert_eq!(paths.share, None);
+
+    target.portable = Some("${unclosed".to_owned());
+    let cli = PortableConfig {
+        home: Some("/cli/$HOME".to_owned()),
+        cache: Some(String::new()),
+        ..Default::default()
+    };
+    assert_eq!(portable_paths(&target, cli.clone(), &config).unwrap(), cli);
+
+    target.existing_install.as_mut().unwrap().is_installed = true;
+    let stored = portable_paths(&target, cli.clone(), &config).unwrap();
+    assert_eq!(stored.share.as_deref(), Some(saved));
+    assert_eq!(stored.path, None);
+
+    target.existing_install.as_mut().unwrap().portable_share = None;
+    assert_eq!(
+        portable_paths(&target, cli, &config).unwrap(),
+        PortableConfig::default()
+    );
+}
+
 fn pending_count(db: &DieselDatabase) -> usize {
     db.with_conn(CoreRepository::list_broken).unwrap().len()
 }
@@ -398,4 +503,70 @@ fn only_a_new_record_keeps_a_replacement() {
     assert!(!is_recorded(&db, &package, &dir, Some(1)));
     insert();
     assert!(is_recorded(&db, &package, &dir, Some(1)));
+}
+
+#[tokio::test]
+async fn invalid_post_install_grants_leave_no_files_or_database_record_on_retry() {
+    use soar_config::packages::{PackageHooks, SandboxConfig};
+
+    if !soar_core::sandbox::is_landlock_supported() {
+        eprintln!("skipping: Landlock unavailable");
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let packages = root.path().join("packages");
+    let source = root.path().join("tool");
+    fs::create_dir(&bin).unwrap();
+    fs::write(&source, b"\x7fELF\0\0\0\0").unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let mut config = Config::default_config_for_mode(&["none"], true);
+    config.bin_path = Some(bin.display().to_string());
+    config.profile.get_mut("default").unwrap().packages_path = Some(packages.display().to_string());
+    let target = InstallTarget {
+        package: Package {
+            pkg_name: "post-install-sandbox-test".into(),
+            version: "1".into(),
+            repo_name: "local".into(),
+            download_url: format!("file://{}", source.display()),
+            desktop_integration: Some(false),
+            ..Default::default()
+        },
+        profile: Some("default".into()),
+        hooks: Some(PackageHooks {
+            post_install: Some(":".into()),
+            ..Default::default()
+        }),
+        sandbox: Some(SandboxConfig {
+            fs_write: vec!["$SOAR_ABSENT_SANDBOX_TEST/out".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(config.get_bin_path().unwrap(), bin);
+    assert_eq!(
+        config.get_packages_path(target.profile.clone()).unwrap(),
+        packages
+    );
+    let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
+    for _ in 0..2 {
+        let err = install_single_package(
+            &ctx,
+            &target,
+            db.clone(),
+            false,
+            false,
+            PortableConfig::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, SoarError::SandboxPathRule { ref reason, .. }
+            if reason.contains("SOAR_SYSTEM_ABSENT_SANDBOX_TEST")),
+            "{err}"
+        );
+        assert_eq!(db.with_conn(CoreRepository::count).unwrap(), 0);
+        assert!(!packages.exists());
+        assert_eq!(fs::read_dir(&bin).unwrap().count(), 0);
+    }
 }

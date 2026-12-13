@@ -1,6 +1,9 @@
 use std::{path::Path, process::Command};
 
-use soar_config::{config::get_config, packages::SandboxConfig};
+use soar_config::{
+    config::{Config, get_config, resolve_sandbox_path},
+    packages::SandboxConfig,
+};
 use tracing::{debug, warn};
 
 use crate::{SoarError, SoarResult, error::ErrorContext, sandbox};
@@ -13,6 +16,46 @@ pub struct HookEnv<'a> {
     pub pkg_version: &'a str,
 }
 
+/// Resolve the merged defaults and package paths only for the pass running
+/// the hook or build, after a recipe has been evaluated at its version.
+pub(super) fn resolved_sandbox(
+    settings: Option<&SandboxConfig>,
+    system_mode: bool,
+) -> SoarResult<sandbox::SandboxConfig> {
+    let mut config = sandbox::SandboxConfig::new();
+    let Some(settings) = settings else {
+        return Ok(config);
+    };
+
+    let resolve = |field: &str, path: &str| {
+        resolve_sandbox_path(path, system_mode).map_err(|err| {
+            SoarError::SandboxPathRule {
+                path: path.to_owned(),
+                reason: format!("sandbox.{field}: {err}"),
+            }
+        })
+    };
+    config.required = settings.is_required();
+    config.network.allow_all = settings.allows_network();
+    for path in &settings.fs_read {
+        config.fs_read.push(resolve("fs_read", path)?);
+    }
+    for path in &settings.fs_write {
+        config.fs_write.push(resolve("fs_write", path)?);
+    }
+    Ok(config)
+}
+
+pub(super) fn hook_sandbox(
+    config: &Config,
+    settings: Option<&SandboxConfig>,
+) -> SoarResult<Option<sandbox::SandboxConfig>> {
+    if settings.is_some_and(|s| !s.is_enabled()) || !sandbox::is_landlock_supported() {
+        return Ok(None);
+    }
+    resolved_sandbox(settings, config.is_system()).map(Some)
+}
+
 /// Run a hook command with environment variables set.
 ///
 /// This is the shared hook execution logic used by both package installation
@@ -23,9 +66,19 @@ pub fn run_hook(
     env: &HookEnv,
     sandbox_config: Option<&SandboxConfig>,
 ) -> SoarResult<()> {
+    run_hook_with_config(&get_config(), hook_name, command, env, sandbox_config)
+}
+
+pub(super) fn run_hook_with_config(
+    config: &Config,
+    hook_name: &str,
+    command: &str,
+    env: &HookEnv,
+    sandbox_config: Option<&SandboxConfig>,
+) -> SoarResult<()> {
     debug!("running {} hook: {}", hook_name, command);
 
-    let bin_dir = get_config().get_bin_path()?;
+    let bin_dir = config.get_bin_path()?;
 
     let env_vars: Vec<(&str, &str)> = vec![
         ("INSTALL_DIR", env.install_dir.to_str().unwrap_or("")),
@@ -35,34 +88,16 @@ pub fn run_hook(
         ("PKG_VERSION", env.pkg_version),
     ];
 
-    let sandbox_enabled = sandbox_config.is_none_or(|s| s.is_enabled());
-    let use_sandbox = sandbox_enabled && sandbox::is_landlock_supported();
-
-    let status = if use_sandbox {
+    let status = if let Some(grants) = hook_sandbox(config, sandbox_config)? {
         debug!("running {} hook with Landlock sandbox", hook_name);
-        let mut cmd = sandbox::SandboxedCommand::new(command)
+        sandbox::SandboxedCommand::new(command)
             .working_dir(env.install_dir)
             .read_path(&bin_dir)
-            .envs(env_vars);
-
-        if let Some(s) = sandbox_config {
-            let config = sandbox::SandboxConfig::new()
-                .with_network(if s.allows_network() {
-                    sandbox::NetworkConfig::allow_all()
-                } else {
-                    sandbox::NetworkConfig::default()
-                })
-                .require(s.is_required());
-            cmd = cmd.config(config);
-            for path in &s.fs_read {
-                cmd = cmd.read_path(path);
-            }
-            for path in &s.fs_write {
-                cmd = cmd.write_path(path);
-            }
-        }
-        cmd.run()?
+            .envs(env_vars)
+            .config(grants)
+            .run()?
     } else {
+        let sandbox_enabled = sandbox_config.is_none_or(|s| s.is_enabled());
         if sandbox_enabled && sandbox_config.is_some_and(|s| s.is_required()) {
             return Err(SoarError::Custom(format!(
                 "{} hook requires sandbox but Landlock is not available on this system. \
@@ -105,3 +140,7 @@ pub fn run_hook(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "hooks_tests.rs"]
+mod tests;

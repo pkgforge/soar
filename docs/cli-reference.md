@@ -233,9 +233,9 @@ A `$SOAR_*` reference inside a system config file follows the same rule, so
 `db = "$SOAR_ROOT/db"` in the `paths` of `/etc/soar/soar.stav` reads
 `SOAR_SYSTEM_ROOT`.
 
-The `SOAR_SYSTEM_*` values are forwarded across the `sudo` or `doas` escalation,
-so a read-only `--system` command and a privileged one always resolve to the
-same tree. Forwarding makes the escalation `sudo env VAR=... soar ...`, which a
+Soar explicitly forwards only the `SOAR_SYSTEM_*` path overrides listed above
+through `sudo` or `doas`. Other variables such as `HOME` may differ after
+escalation. Forwarding makes the escalation `sudo env VAR=... soar ...`, which a
 sudoers rule that whitelists the `soar` binary by path will reject.
 
 Do not whitelist `/usr/bin/env` to work around that. A sudoers rule permitting
