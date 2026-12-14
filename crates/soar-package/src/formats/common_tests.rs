@@ -5,7 +5,8 @@ use tempfile::TempDir;
 
 use super::{
     create_portable_link, desktop_command, desktop_entry_name, exec_line, integrate_package,
-    managed_icon_name, setup_portable_dir, symlink_desktop_with_config, symlink_icon_with_mode,
+    integrate_pending_package, managed_icon_name, setup_portable_dir, symlink_desktop_with_config,
+    symlink_icon_with_mode,
 };
 use crate::traits::PackageExt;
 
@@ -497,6 +498,146 @@ fn a_portable_target_holding_a_file_is_an_error_not_a_deletion() {
     let err = create_portable_link(&base, &target, "pkg", "home").unwrap_err();
     assert!(!err.to_string().is_empty(), "{err}");
     assert_eq!(fs::read(&target).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn failed_portable_setup_restores_prior_links_without_touching_files() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let config = Config::default_config::<&str>(&[]);
+    let data = dir.path().join("data");
+    let bin = dir.path().join("renamed.run");
+    fs::write(&bin, b"\x7fELF\0\0\0\0RI\x02\0").unwrap();
+    let home = bin.with_extension("home");
+    let share = bin.with_extension("share");
+    let cache = bin.with_extension("cache");
+    let previous = "../old/./portable-home";
+    symlink(previous, &home).unwrap();
+    symlink(data.join("desktop.share"), &share).unwrap();
+    fs::write(&cache, "not a link").unwrap();
+
+    let result = integrate_package(
+        dir.path(),
+        &TestPackage,
+        Some(&bin),
+        data.to_str(),
+        None,
+        None,
+        None,
+        None,
+        &config,
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(data.join("desktop.config").is_dir());
+    assert_eq!(fs::read_link(home).unwrap().as_os_str(), previous);
+    assert!(!bin.with_extension("config").is_symlink());
+    assert_eq!(fs::read_link(share).unwrap(), data.join("desktop.share"));
+    assert_eq!(fs::read_to_string(cache).unwrap(), "not a link");
+}
+
+#[tokio::test]
+async fn dropping_pending_portable_links_only_undoes_this_installs_writes() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let config = Config::default_config::<&str>(&[]);
+    let data = dir.path().join("data");
+    let bin = dir.path().join("desktop");
+    fs::write(&bin, b"\x7fELF\0\0\0\0RI\x02\0").unwrap();
+    let home = bin.with_extension("home");
+    let settings = bin.with_extension("config");
+    let share = bin.with_extension("share");
+    let cache = bin.with_extension("cache");
+    symlink("../previous/home", &home).unwrap();
+    symlink("../previous/config", &settings).unwrap();
+    symlink("../previous/share", &share).unwrap();
+
+    let pending = integrate_pending_package(
+        dir.path(),
+        &TestPackage,
+        None,
+        data.to_str(),
+        None,
+        None,
+        None,
+        None,
+        &config,
+    )
+    .await
+    .unwrap();
+    for (link, kind) in [
+        (&home, "home"),
+        (&settings, "config"),
+        (&share, "share"),
+        (&cache, "cache"),
+    ] {
+        assert_eq!(
+            fs::read_link(link).unwrap(),
+            data.join(format!("desktop.{kind}"))
+        );
+    }
+    fs::write(cache.join("mine"), "keep").unwrap();
+    fs::remove_file(&settings).unwrap();
+    symlink("../unrelated/dangling", &settings).unwrap();
+    fs::remove_file(&share).unwrap();
+    fs::write(&share, "not a link").unwrap();
+
+    drop(pending);
+
+    assert_eq!(fs::read_link(home).unwrap().as_os_str(), "../previous/home");
+    assert_eq!(
+        fs::read_link(settings).unwrap().as_os_str(),
+        "../unrelated/dangling"
+    );
+    assert_eq!(fs::read_to_string(share).unwrap(), "not a link");
+    assert!(!cache.is_symlink());
+    assert_eq!(
+        fs::read_to_string(data.join("desktop.cache/mine")).unwrap(),
+        "keep"
+    );
+}
+
+#[tokio::test]
+async fn pending_portable_links_use_each_formats_actual_binary_and_suffix() {
+    use crate::{APPIMAGE_MAGIC_BYTES, FLATIMAGE_MAGIC_BYTES, WRAPPE_MAGIC_BYTES};
+
+    let config = Config::default_config::<&str>(&[]);
+    for (magic, link, target) in [
+        (&APPIMAGE_MAGIC_BYTES[..], "renamed.home", "desktop.home"),
+        (
+            &FLATIMAGE_MAGIC_BYTES[..],
+            ".desktop.config",
+            "desktop.config",
+        ),
+        (&WRAPPE_MAGIC_BYTES[..], ".desktop.wrappe", "desktop.wrappe"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("data");
+        let bin = dir.path().join("renamed.run");
+        let mut bytes = [0; 809];
+        bytes[8..8 + magic.len()].copy_from_slice(magic);
+        fs::write(&bin, bytes).unwrap();
+        let pending = integrate_pending_package(
+            dir.path(),
+            &TestPackage,
+            Some(&bin),
+            data.to_str(),
+            None,
+            data.to_str(),
+            None,
+            None,
+            &config,
+        )
+        .await
+        .unwrap();
+        let link = dir.path().join(link);
+        assert_eq!(fs::read_link(&link).unwrap(), data.join(target));
+        drop(pending);
+        assert!(!link.is_symlink());
+        assert!(data.join(target).is_dir());
+    }
 }
 
 #[test]

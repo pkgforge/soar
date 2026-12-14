@@ -103,29 +103,33 @@ fn a_query_for_another_repository_skips_the_declaration() {
 fn a_broken_packages_override_stops_the_update_but_a_missing_file_does_not() {
     // The environment is process-wide, so the check runs in a child process.
     const PROBE: &str = "SOAR_TEST_DECLARED_PROBE";
-    if let Some(root) = std::env::var_os(PROBE) {
-        let root = std::path::PathBuf::from(root);
-        unsafe {
-            std::env::set_var("SOAR_PACKAGES_CONFIG", root.join("absent.stav"));
+    if let Ok(expected) = std::env::var(PROBE) {
+        match expected.as_str() {
+            "missing" => assert!(declared_here().unwrap().is_empty()),
+            "error" => assert!(declared_here().is_err()),
+            _ => unreachable!(),
         }
-        assert!(declared_here().unwrap().is_empty());
-        unsafe {
-            std::env::set_var("SOAR_PACKAGES_CONFIG", "$SOAR_TEST_UNSET/packages.stav");
-        }
-        assert!(declared_here().is_err());
         return;
     }
 
     let root = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "update::tests::a_broken_packages_override_stops_the_update_but_a_missing_file_does_not",
-        ])
-        .env_clear()
-        .env(PROBE, root.path())
-        .env("HOME", root.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
+    let check = |path: &Path, expected: &str| {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "update::tests::a_broken_packages_override_stops_the_update_but_a_missing_file_does_not",
+            ])
+            .env(PROBE, expected)
+            .env("HOME", root.path())
+            .env("SOAR_PACKAGES_CONFIG", path)
+            .env_remove("SOAR_TEST_UNSET")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{}", path.display());
+    };
+    let path = root.path().join("packages.stav");
+    check(&path, "missing");
+    std::os::unix::fs::symlink("packages.stav", &path).unwrap();
+    check(&path, "error");
+    check(Path::new("$SOAR_TEST_UNSET/packages.stav"), "error");
 }

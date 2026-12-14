@@ -8,7 +8,7 @@ use std::{
 };
 
 use soar_config::{
-    config::{CONFIG, Config},
+    config::{CONFIG, Config, PATH_ENV_SUFFIXES, path_env_var},
     profile::Profile,
     repository::Repository,
 };
@@ -498,8 +498,38 @@ async fn an_apply_records_what_it_installs_and_installs_it_again_from_the_lock()
     assert_eq!(again.in_sync.len(), 1);
 }
 
+/// Environment overrides outrank even the paths in the fixture. Remove them
+/// only in a child, so parallel tests never observe a changed environment.
+fn rerun_with_fixture_paths(test: &str) -> bool {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    let mut overridden = false;
+    for suffix in PATH_ENV_SUFFIXES {
+        for system in [false, true] {
+            let key = path_env_var(suffix, system);
+            if std::env::var_os(&key).is_some() {
+                child.env_remove(key);
+                overridden = true;
+            }
+        }
+    }
+    if overridden {
+        let status = child
+            .arg("--exact")
+            .arg(format!("apply::tests::{test}"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    overridden
+}
+
 #[tokio::test]
 async fn a_fresh_apply_links_and_records_expanded_and_default_portable_paths() {
+    if rerun_with_fixture_paths(
+        "a_fresh_apply_links_and_records_expanded_and_default_portable_paths",
+    ) {
+        return;
+    }
     let mut fx = fixture(&[]);
     let portable = fx.root.path().join("selected-portable");
     let mut config = fx.ctx.config().clone();
@@ -552,6 +582,70 @@ async fn a_fresh_apply_links_and_records_expanded_and_default_portable_paths() {
     assert!(cache.is_dir());
     assert!(!fx.root.path().join("portable").exists());
     assert_eq!(fs::read_to_string(entry).unwrap(), source);
+}
+
+#[tokio::test]
+async fn retrying_apply_without_portable_paths_leaves_no_failed_home_link() {
+    if rerun_with_fixture_paths("retrying_apply_without_portable_paths_leaves_no_failed_home_link")
+    {
+        return;
+    }
+    let fx = fixture(&[]);
+    let port = serve(b"\x7fELF\0\0\0\0RI\x02\0".to_vec());
+    let entry = fx.root.path().join("soar.stav");
+    let entry = entry.to_str().unwrap();
+    let root = fx.root.path().display();
+    let blocked = fx.root.path().join("blocked");
+    fs::write(&blocked, "mine").unwrap();
+    let declaration =
+        format!("package hello {{\n  url = \"http://127.0.0.1:{port}/hello\"\n  version = \"1\"\n");
+    let resolve = || {
+        PackagesConfig::load(Some(entry))
+            .unwrap()
+            .resolved_packages()
+    };
+    fs::write(
+        entry,
+        format!(
+            "{declaration}  portable {{\n    home = \"{root}/data\"\n    cache = \"{root}/blocked\"\n  }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
+    let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
+    assert_eq!(report.failed_count, 1);
+    let db = fx.ctx.diesel_core_db().unwrap();
+    let pending = db
+        .with_conn(CoreRepository::list_broken)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let data = fx.root.path().join("data/hello.home");
+    assert!(
+        data.is_dir(),
+        "home must have been set up before cache failed"
+    );
+    fs::write(data.join("saved"), "keep").unwrap();
+
+    fs::write(entry, format!("{declaration}}}\n")).unwrap();
+    let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
+    let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
+    assert_eq!(report.installed_count, 1);
+    let installed = installed_local(db, "hello").unwrap().unwrap();
+    assert_eq!(installed.id, pending.id as u64);
+    assert_eq!(installed.installed_path, pending.installed_path);
+    assert!(
+        db.with_conn(|c| CoreRepository::get_portable(c, pending.id))
+            .unwrap()
+            .is_none()
+    );
+    let link = Path::new(&installed.installed_path).join("hello.home");
+    assert_eq!(
+        link.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(fs::read_to_string(data.join("saved")).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(blocked).unwrap(), "mine");
 }
 
 fn commanded(url: &str) -> ResolvedPackage {

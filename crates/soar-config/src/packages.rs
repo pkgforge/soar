@@ -589,7 +589,7 @@ impl PackagesConfig {
     pub fn load(path: Option<&str>) -> Result<Self> {
         let config_path = Self::resolve_path(path)?;
 
-        if !config_path.exists() {
+        if !config_path.try_exists()? {
             return Err(ConfigError::PackagesConfigNotFound(
                 config_path.display().to_string(),
             ));
@@ -661,7 +661,7 @@ impl PackagesConfig {
 
         let config_path = Self::resolve_path(config_path)?;
 
-        if !config_path.exists() {
+        if !config_path.try_exists()? {
             return Err(ConfigError::PackagesConfigNotFound(
                 config_path.display().to_string(),
             ));

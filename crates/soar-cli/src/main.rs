@@ -137,8 +137,8 @@ fn answers_with_document(command: &cli::Commands) -> bool {
 }
 
 /// An unused environment override must not prevent a command from running.
-/// Stealth skips loading settings, but commands that read or edit declarations
-/// still need the selected file, particularly when pruning.
+/// Stealth skips loading settings. Commands that discover declarations still
+/// need the selected file, but an explicit `--packages` names them directly.
 fn selects_settings_file(args: &Args, stealth: bool) -> bool {
     if args.config.is_some() {
         return true;
@@ -165,6 +165,10 @@ fn selects_settings_file(args: &Args, stealth: bool) -> bool {
             cli::Commands::Completions { .. }
                 | cli::Commands::PluginManifest
                 | cli::Commands::Install { .. }
+                | cli::Commands::Apply {
+                    packages_config: Some(_),
+                    ..
+                }
                 | cli::Commands::Url { .. }
                 | cli::Commands::Search { .. }
                 | cli::Commands::Query { .. }

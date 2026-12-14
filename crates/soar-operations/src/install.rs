@@ -41,7 +41,7 @@ use soar_db::{
     },
 };
 use soar_events::{InstallStage, SoarEvent, VerifyStage};
-use soar_package::integrate_package;
+use soar_package::formats::common::{PendingPortableLinks, integrate_pending_package};
 use soar_utils::{
     hash::{calculate_checksum, hash_string},
     lock::FileLock,
@@ -1321,7 +1321,7 @@ async fn install_single_package(
     // them, so they are linked out of the package the same way binaries are.
     let shared = link_shared_files(&install_dir, &bin_dir, &ctx.config().completion_shells())?;
 
-    if !unlinked || has_desktop_integration(pkg, ctx.config()) {
+    let portable_links = if !unlinked || has_desktop_integration(pkg, ctx.config()) {
         events.emit(SoarEvent::Installing {
             op_id,
             pkg_name: pkg.pkg_name.clone(),
@@ -1329,7 +1329,7 @@ async fn install_single_package(
         });
 
         let actual_bin = symlinks.first().map(|(src, _)| src.as_path());
-        integrate_package(
+        integrate_pending_package(
             &install_dir,
             pkg,
             actual_bin,
@@ -1340,8 +1340,10 @@ async fn install_single_package(
             portable.cache.as_deref(),
             ctx.config(),
         )
-        .await?;
-    }
+        .await?
+    } else {
+        PendingPortableLinks::default()
+    };
 
     // An onelf package's sets are fetched and kept by soar, so launching it
     // fetches nothing into the onelf cache.
@@ -1398,6 +1400,7 @@ async fn install_single_package(
     // describes the new files, so they stay.
     let replaced_id = replaced.map(|e| e.id);
     if recorded.is_ok() || is_recorded(&core_db, pkg, &install_dir, replaced_id) {
+        portable_links.keep();
         if let Some(set_aside) = set_aside.take() {
             set_aside.discard();
         }

@@ -45,11 +45,17 @@ fn only_commands_using_the_settings_file_select_an_environment_override() {
     assert!(!selects("soar recipe check", true));
     assert!(selects("soar -c custom.stav recipe check", false));
     assert!(selects("soar -c custom.stav completions bash", true));
+    assert!(selects(
+        "soar -c custom.stav apply --packages pkgs.stav",
+        true
+    ));
 
     for command in [
         "soar completions bash",
         "soar plugin-manifest",
         "soar install hello",
+        "soar apply --packages pkgs.stav",
+        "soar --system apply --only-system --prune --packages pkgs.stav",
         "soar url soar://install/hello",
         "soar url --register",
         "soar clean --cache",
@@ -79,6 +85,7 @@ fn only_commands_using_the_settings_file_select_an_environment_override() {
         "soar repo remove main",
         "soar env",
         "soar defpackages",
+        "soar apply",
         "soar apply --prune",
         "soar update --check",
         "soar remove hello",

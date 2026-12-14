@@ -226,13 +226,15 @@ Configure portable mode for AppImage, FlatImage, RunImage, and Wrappe packages. 
 **Format support:** AppImage/RunImage (all fields), FlatImage (only `config`), Wrappe (only `path`)
 
 On a fresh install, `soar apply` expands [path variables](./configuration.md#paths)
-in all five fields and records the resolved paths. If you retry an incomplete
-install, soar uses the current command-line options or package declaration,
-not paths from the failed attempt. Once the package is installed, updates and
-reinstalls keep its recorded paths.
+in all five fields. If you retry an incomplete install, soar uses the current
+command-line options or package declaration, not paths from the failed attempt.
+Updates and reinstalls reuse the recorded absolute paths for nonempty values.
 
-Write `""` to use the default portable directory for a supported field. Wrappe
-needs a nonempty `path` to create a link.
+Write `""` to use the default portable directory for a supported field. Soar
+records `""` rather than the directory it selects. Changing the default (for
+example, with `SOAR_PORTABLE_DIRS` or `SOAR_SYSTEM_PORTABLE_DIRS`) can therefore
+redirect a link on the next update or reinstall. Wrappe needs a nonempty
+`path` to create a link.
 
 ```toml
 [packages.obsidian]
