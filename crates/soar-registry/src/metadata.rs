@@ -107,17 +107,6 @@ pub async fn fetch_metadata(
     force: bool,
     existing_etag: Option<String>,
 ) -> Result<Option<(String, MetadataContent)>> {
-    fetch_metadata_for_mode(repo, force, existing_etag, is_system_mode()).await
-}
-
-/// Like [`fetch_metadata`], resolving local source paths in the caller's mode
-/// rather than the process-wide mode.
-pub async fn fetch_metadata_for_mode(
-    repo: &Repository,
-    force: bool,
-    existing_etag: Option<String>,
-    system_mode: bool,
-) -> Result<Option<(String, MetadataContent)>> {
     let repo_path = repo.get_path().map_err(|e| {
         RegistryError::IoError {
             action: "getting repository path".to_string(),
@@ -161,7 +150,7 @@ pub async fn fetch_metadata_for_mode(
     // A repository URL can point at a local file (`file://` or a filesystem
     // path) or a remote http(s) endpoint. Local sources are read from disk;
     // remote sources are fetched over HTTP.
-    if let Some(path) = local_metadata_path(&repo.url, system_mode) {
+    if let Some(path) = local_metadata_path(&repo.url, is_system_mode()) {
         let path = path.map_err(|e| RegistryError::InvalidUrl(format!("{}: {e}", repo.url)))?;
         return fetch_local_metadata(repo, &path, &metadata_db, &etag, force);
     }

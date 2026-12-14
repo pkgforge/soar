@@ -1744,6 +1744,11 @@ impl PackageInstaller {
                     portable_cache.as_deref(),
                 )
             })?;
+        } else {
+            // A retried install reuses its pending row, which can hold
+            // portable paths from the failed attempt.
+            self.db
+                .with_conn(|conn| CoreRepository::delete_portable(conn, record_id))?;
         }
 
         if !unlinked {
