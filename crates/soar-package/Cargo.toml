@@ -27,4 +27,3 @@ zstd = { workspace = true }
 stipplefs = { workspace = true, features = ["write"] }
 tempfile = { workspace = true }
 tokio = { workspace = true }
-serial_test = { workspace = true }

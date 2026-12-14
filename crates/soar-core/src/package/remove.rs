@@ -16,7 +16,7 @@ use soar_utils::{
 };
 use tracing::{debug, trace, warn};
 
-use super::hooks::{HookEnv, run_hook};
+use super::hooks::{HookEnv, run_hook_with_config};
 
 /// Remove every symlink under `dir` that points into `installed_path`.
 ///
@@ -272,7 +272,13 @@ impl PackageRemover {
             pkg_version: &self.package.version,
         };
 
-        run_hook(hook_name, command, &env, self.sandbox.as_ref())
+        run_hook_with_config(
+            &self.config,
+            hook_name,
+            command,
+            &env,
+            self.sandbox.as_ref(),
+        )
     }
 
     /// Run pre_remove hook if configured.

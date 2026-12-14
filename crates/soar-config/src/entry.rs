@@ -15,7 +15,7 @@ use std::{
 };
 
 use soar_utils::{
-    path::xdg_config_home,
+    path::{resolve_path_exact_with, xdg_config_home},
     stav::{label, string},
 };
 use stav::{
@@ -26,7 +26,7 @@ use stav_caps::DiskLoader;
 use tracing::{info, warn};
 
 use crate::{
-    config::{CONFIG_PATH, is_system_mode, path_env},
+    config::{CONFIG_PATH, is_system_mode, mode_env_name, path_env, resolve_mode_path},
     error::{ConfigError, Result},
 };
 
@@ -199,6 +199,34 @@ pub fn is_stav(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "stav")
 }
 
+/// Selects the settings file at startup. A command-line path takes
+/// precedence over the environment. Store the result as a literal path:
+/// an expanded directory name can itself contain dollar signs.
+///
+/// Call this after choosing the mode and before loading the global
+/// configuration to expand the selected file override.
+pub fn select_settings_file(argument: Option<&str>) -> Result<()> {
+    let mode = is_system_mode();
+    let selected = match argument {
+        Some(path) => resolve_mode_path(path, mode)?,
+        None => file_override("CONFIG", mode)?.unwrap_or_else(|| default_dir(mode).join(FILE_NAME)),
+    };
+    *CONFIG_PATH.write().unwrap() = selected;
+    Ok(())
+}
+
+pub(crate) fn file_override(suffix: &str, system_mode: bool) -> Result<Option<PathBuf>> {
+    path_env(suffix, system_mode)
+        .map(|path| resolve_filename(&path, system_mode))
+        .transpose()
+}
+
+pub(crate) fn resolve_filename(path: &str, system_mode: bool) -> Result<PathBuf> {
+    Ok(resolve_path_exact_with(path, |var| {
+        mode_env_name(var, system_mode)
+    })?)
+}
+
 /// The entry file: the configured path when it is a stav file, or else
 /// `soar.stav` beside it.
 pub fn path() -> PathBuf {
@@ -282,7 +310,11 @@ pub fn settings_file() -> Result<SettingsFile> {
 /// A `packages.toml` where soar always looked for one is still read, unless
 /// the entry file declares packages too, which is an error.
 pub fn packages_file() -> Result<PathBuf> {
-    packages_file_for(&CONFIG_PATH.read().unwrap(), is_system_mode())
+    let mode = is_system_mode();
+    if let Some(path) = file_override("PACKAGES_CONFIG", mode)? {
+        return Ok(path);
+    }
+    packages_file_for(&CONFIG_PATH.read().unwrap(), mode)
 }
 
 /// The file that declares the packages of the system tree, whatever `-c`
@@ -291,12 +323,14 @@ pub fn packages_file() -> Result<PathBuf> {
 /// A file that an environment variable names, or that a symlink points at,
 /// must exist, since the machine then means to declare packages.
 pub fn machine_packages_file() -> Result<Option<PathBuf>> {
-    let explicit =
-        path_env("CONFIG", true).is_some() || path_env("PACKAGES_CONFIG", true).is_some();
-    let configured = path_env("CONFIG", true)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_dir(true).join(FILE_NAME));
-    let file = packages_file_for(&configured, true)?;
+    let (file, explicit) = if let Some(path) = file_override("PACKAGES_CONFIG", true)? {
+        (path, true)
+    } else {
+        let configured = file_override("CONFIG", true)?;
+        let explicit = configured.is_some();
+        let path = configured.unwrap_or_else(|| default_dir(true).join(FILE_NAME));
+        (packages_file_for(&path, true)?, explicit)
+    };
     if file.try_exists()? {
         return Ok(Some(file));
     }
@@ -310,9 +344,6 @@ pub fn machine_packages_file() -> Result<Option<PathBuf>> {
 }
 
 fn packages_file_for(configured: &Path, system_mode: bool) -> Result<PathBuf> {
-    if let Some(path) = path_env("PACKAGES_CONFIG", system_mode) {
-        return Ok(PathBuf::from(path));
-    }
     let entry = entry_for(configured, system_mode);
     let legacy = legacy_packages(&entry);
     if !legacy.try_exists()? {

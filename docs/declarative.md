@@ -198,6 +198,13 @@ Restrict filesystem and network access for hooks and build commands using Linux'
 | `fs_write` | Array | Additional writable paths (beyond install dir and `/tmp`) |
 | `network` | Boolean | Allow network access (requires Landlock V4+, kernel 6.7+) |
 
+Before running a sandboxed hook or build, soar expands [path variables](./configuration.md#paths)
+in `fs_read` and `fs_write`, including paths from `defaults.sandbox`. These use
+soar's environment, not variables it gives the command, such as `$INSTALL_DIR`.
+An empty path or a variable that expands to an empty string stops the command
+before it runs. Only use variables you trust: values such as `/` or `..` can
+give the command access to more files than you intended.
+
 ```toml
 [packages.untrusted-tool]
 url = "https://example.com/tool-1.0.0.tar.gz"
@@ -210,13 +217,24 @@ Configure portable mode for AppImage, FlatImage, RunImage, and Wrappe packages. 
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `path` | String | Sets both `home` and `config` to the same path |
+| `path` | String | Base directory for all four AppImage and RunImage paths, overriding individual settings; also used by Wrappe |
 | `home` | String | Portable home directory |
 | `config` | String | Portable config directory |
 | `share` | String | Portable share directory |
 | `cache` | String | Portable cache directory |
 
 **Format support:** AppImage/RunImage (all fields), FlatImage (only `config`), Wrappe (only `path`)
+
+On a fresh install, `soar apply` expands [path variables](./configuration.md#paths)
+in all five fields. If you retry an incomplete install, soar uses the current
+command-line options or package declaration, not paths from the failed attempt.
+Updates and reinstalls reuse the recorded absolute paths for nonempty values.
+
+Write `""` to use the default portable directory for a supported field. Soar
+records `""` rather than the directory it selects. Changing the default (for
+example, with `SOAR_PORTABLE_DIRS` or `SOAR_SYSTEM_PORTABLE_DIRS`) can therefore
+redirect a link on the next update or reinstall. Wrappe needs a nonempty
+`path` to create a link.
 
 ```toml
 [packages.obsidian]
@@ -297,7 +315,7 @@ defaults {
 }
 
 package obsidian {
-  portable { path = "~/.obsidian" }
+  portable { path = "${XDG_DATA_HOME}/obsidian" }
 }
 
 package gh {
@@ -312,6 +330,13 @@ package gh {
 field that used `{arch}`.
 A package may be listed in `packages` and have a block too. If both name a
 version, they must agree.
+
+For both packages and recipes, the pass that uses a [portable](#portable) or
+[sandbox](#sandbox) path expands it. For example, `$SOAR_ROOT/data` and
+`${SOAR_ROOT}/data` read `SOAR_ROOT` in the user pass and `SOAR_SYSTEM_ROOT` in
+the [system pass](#system-wide-packages). Soar does not expand environment
+variables in download URLs, checksums or paths inside a package. The shell
+expands variables in hooks, build commands and `version_command`.
 
 ### Recipes
 
@@ -802,9 +827,9 @@ url = "https://example.com/Obsidian-1.5.0.AppImage"  # an AppImage source
 pkg_type = "appimage"
 
 [packages.obsidian.portable]
-path = "~/.obsidian"                         # base path shortcut (sets home and config)
-home = "~/.obsidian/home"                    # portable HOME (overrides path)
-config = "~/.obsidian/config"                # portable config dir (overrides path)
+# path = "~/.obsidian"                       # use one base instead of the four paths below
+home = "~/.obsidian/home"                    # portable HOME
+config = "~/.obsidian/config"                # portable config dir
 share = "~/.obsidian/share"                  # portable data dir
 cache = "~/.obsidian/cache"                  # portable cache dir
 
@@ -882,6 +907,9 @@ Read the packages from another file:
 ```sh
 soar apply --packages /path/to/other.stav
 ```
+
+Unlike `SOAR_PACKAGES_CONFIG`, `--packages` takes a literal filename. Use
+double quotes to let the shell expand a variable: `soar apply --packages "$HOME/work.stav"`.
 
 ## Defpackages Command
 

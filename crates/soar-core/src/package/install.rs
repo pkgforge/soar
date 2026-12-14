@@ -738,6 +738,24 @@ pub struct InstallTarget {
     pub integrate: bool,
 }
 
+impl InstallTarget {
+    /// Check the grants of a post-install hook before replacing files or
+    /// recording the install. The hook itself runs only after recording,
+    /// when a retry would already consider the package installed.
+    pub fn validate_post_install_sandbox(&self, config: &Config) -> SoarResult<()> {
+        if self
+            .hooks
+            .as_ref()
+            .is_some_and(|h| h.post_install.is_some())
+            && let Some(settings) = self.sandbox.as_ref()
+            && (!settings.fs_read.is_empty() || !settings.fs_write.is_empty())
+        {
+            super::hooks::hook_sandbox(config, Some(settings))?;
+        }
+        Ok(())
+    }
+}
+
 impl PackageInstaller {
     #[allow(clippy::too_many_arguments)]
     pub async fn new<P: AsRef<Path>>(
@@ -876,7 +894,7 @@ impl PackageInstaller {
 
     /// Run a hook command with environment variables set.
     fn run_hook(&self, hook_name: &str, command: &str) -> SoarResult<()> {
-        use super::hooks::{HookEnv, run_hook};
+        use super::hooks::{HookEnv, run_hook_with_config};
 
         let env = HookEnv {
             pkg_id: self.package.pkg_id.as_deref().unwrap_or_default(),
@@ -891,7 +909,13 @@ impl PackageInstaller {
             stage: InstallStage::RunningHook(hook_name.to_string()),
         });
 
-        run_hook(hook_name, command, &env, self.sandbox.as_ref())
+        run_hook_with_config(
+            &self.config,
+            hook_name,
+            command,
+            &env,
+            self.sandbox.as_ref(),
+        )
     }
 
     /// Run post_download hook if configured.
@@ -994,13 +1018,19 @@ impl PackageInstaller {
 
         let total_commands = build_config.commands.len();
 
-        if use_sandbox {
+        let sandbox_config = if use_sandbox {
             self.events.emit(SoarEvent::Building {
                 op_id: self.op_id,
                 pkg_name: self.package.pkg_name.clone(),
                 stage: BuildStage::Sandboxing,
             });
-        }
+            Some(super::hooks::resolved_sandbox(
+                self.sandbox.as_ref(),
+                self.config.is_system(),
+            )?)
+        } else {
+            None
+        };
 
         for (i, cmd) in build_config.commands.iter().enumerate() {
             debug!(
@@ -1019,7 +1049,7 @@ impl PackageInstaller {
                 },
             });
 
-            let status = if use_sandbox {
+            let status = if let Some(config) = &sandbox_config {
                 let env_vars: Vec<(&str, String)> = vec![
                     (
                         "INSTALL_DIR",
@@ -1032,28 +1062,12 @@ impl PackageInstaller {
                     ("NPROC", nproc.clone()),
                 ];
 
-                let mut sandbox_cmd = sandbox::SandboxedCommand::new(cmd)
+                sandbox::SandboxedCommand::new(cmd)
                     .working_dir(&self.install_dir)
                     .read_path(&bin_dir)
-                    .envs(env_vars);
-
-                if let Some(s) = &self.sandbox {
-                    let config = sandbox::SandboxConfig::new()
-                        .with_network(if s.allows_network() {
-                            sandbox::NetworkConfig::allow_all()
-                        } else {
-                            sandbox::NetworkConfig::default()
-                        })
-                        .require(s.is_required());
-                    sandbox_cmd = sandbox_cmd.config(config);
-                    for path in &s.fs_read {
-                        sandbox_cmd = sandbox_cmd.read_path(path);
-                    }
-                    for path in &s.fs_write {
-                        sandbox_cmd = sandbox_cmd.write_path(path);
-                    }
-                }
-                sandbox_cmd.run()?
+                    .envs(env_vars)
+                    .config(config.clone())
+                    .run()?
             } else {
                 Command::new("sh")
                     .arg("-c")
@@ -1730,6 +1744,11 @@ impl PackageInstaller {
                     portable_cache.as_deref(),
                 )
             })?;
+        } else {
+            // A retried install reuses its pending row, which can hold
+            // portable paths from the failed attempt.
+            self.db
+                .with_conn(|conn| CoreRepository::delete_portable(conn, record_id))?;
         }
 
         if !unlinked {

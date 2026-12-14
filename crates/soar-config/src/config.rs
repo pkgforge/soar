@@ -9,7 +9,7 @@ use documented::{Documented, DocumentedFields};
 use serde::{Deserialize, Serialize};
 use soar_utils::{
     error::PathResult,
-    path::{is_safe_component, resolve_path_with, xdg_config_home, xdg_data_home},
+    path::{is_safe_component, resolve_path_with, resolve_path_with_nonempty_vars, xdg_data_home},
     system::platform,
 };
 use toml_edit::DocumentMut;
@@ -147,12 +147,16 @@ pub static CONFIG: LazyLock<RwLock<Option<Config>>> = LazyLock::new(|| RwLock::n
 pub static CURRENT_PROFILE: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
 pub static SYSTEM_MODE: LazyLock<RwLock<bool>> = LazyLock::new(|| RwLock::new(false));
 
-pub static CONFIG_PATH: LazyLock<RwLock<PathBuf>> = LazyLock::new(|| {
-    RwLock::new(match std::env::var("SOAR_CONFIG") {
-        Ok(path_str) => PathBuf::from(path_str),
-        Err(_) => xdg_config_home().join("soar").join(entry::FILE_NAME),
-    })
-});
+/// The literal settings path. Call [`entry::select_settings_file`] after
+/// choosing the mode to expand an override and report any errors.
+pub static CONFIG_PATH: LazyLock<RwLock<PathBuf>> =
+    LazyLock::new(|| RwLock::new(initial_settings_path(false)));
+
+fn initial_settings_path(system_mode: bool) -> PathBuf {
+    path_env("CONFIG", system_mode)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| entry::default_dir(system_mode).join(entry::FILE_NAME))
+}
 
 /// Check if running in system mode
 pub fn is_system_mode() -> bool {
@@ -169,10 +173,7 @@ pub fn enable_system_mode() {
     *system_mode = true;
     drop(system_mode);
 
-    let mut config_path = CONFIG_PATH.write().unwrap();
-    *config_path = path_env("CONFIG", true)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/soar").join(entry::FILE_NAME));
+    *CONFIG_PATH.write().unwrap() = initial_settings_path(true);
 }
 
 /// Get the system root path
@@ -227,8 +228,14 @@ pub fn mode_env_name(var: &str, system_mode: bool) -> String {
 
 /// Resolves a configured path, reading `SOAR_*` references from the variables
 /// the given mode owns.
-pub(crate) fn resolve_mode_path(path: &str, system_mode: bool) -> PathResult<PathBuf> {
+pub fn resolve_mode_path(path: &str, system_mode: bool) -> PathResult<PathBuf> {
     resolve_path_with(path, |var| mode_env_name(var, system_mode))
+}
+
+/// Resolves a sandbox grant in the selected mode. An empty variable must not
+/// turn a grant into access to the working directory or the filesystem root.
+pub fn resolve_sandbox_path(path: &str, system_mode: bool) -> PathResult<PathBuf> {
+    resolve_path_with_nonempty_vars(path, |var| mode_env_name(var, system_mode))
 }
 
 /// Root directory of the tree the given mode owns.

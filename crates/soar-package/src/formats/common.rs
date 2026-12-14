@@ -8,7 +8,7 @@ use std::{
     env,
     ffi::OsStr,
     fs::{self, File},
-    io::{BufReader, BufWriter, Write},
+    io::{BufReader, BufWriter, ErrorKind, Write},
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -24,7 +24,7 @@ use tracing::{debug, trace, warn};
 
 use super::{
     PackageFormat, appimage::integrate_appimage, get_file_type, onelf::integrate_onelf,
-    wrappe::setup_wrappe_portable_dir,
+    wrappe::stage_wrappe_portable_dir,
 };
 use crate::{
     error::{ErrorContext, PackageError, Result},
@@ -427,6 +427,104 @@ pub fn symlink_desktop_with_config<P: AsRef<Path>, Q: AsRef<Path>, T: PackageExt
     Ok(final_path)
 }
 
+struct PortableLink {
+    path: PathBuf,
+    target: PathBuf,
+    previous: Option<PathBuf>,
+}
+
+impl PortableLink {
+    // Never replace something else that has taken the link's place.
+    fn restore_previous(&self) {
+        if let Some(previous) = &self.previous
+            && let Err(err) = std::os::unix::fs::symlink(previous, &self.path)
+            && err.kind() != ErrorKind::AlreadyExists
+        {
+            warn!(
+                "could not restore portable link {}: {err}",
+                self.path.display()
+            );
+        }
+    }
+}
+
+fn portable_link_target(path: &Path) -> Result<Option<PathBuf>> {
+    match fs::read_link(path) {
+        Ok(target) => Ok(Some(target)),
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("reading portable link {}", path.display())),
+    }
+}
+
+/// Portable links from an install that has not yet been recorded. Dropping
+/// this guard rolls back just those links, never their data directories.
+#[must_use = "keep the links once the installation is recorded"]
+#[derive(Default)]
+pub struct PendingPortableLinks(Vec<PortableLink>);
+
+impl PendingPortableLinks {
+    /// Leave these links in place for the recorded package.
+    pub fn keep(mut self) {
+        self.0.clear();
+    }
+
+    pub(super) fn create(
+        &mut self,
+        base: &Path,
+        path: &Path,
+        pkg_name: &str,
+        extension: &str,
+    ) -> Result<()> {
+        let target = portable_directory(base, pkg_name, extension)?;
+        let previous = portable_link_target(path)?;
+        if previous
+            .as_ref()
+            .is_some_and(|p| p.as_os_str() == target.as_os_str())
+        {
+            return Ok(());
+        }
+        let link = PortableLink {
+            path: path.to_path_buf(),
+            target,
+            previous,
+        };
+        if let Err(err) = create_symlink(&link.target, path) {
+            // The old link may already have been unlinked.
+            link.restore_previous();
+            return Err(err.into());
+        }
+        self.0.push(link);
+        Ok(())
+    }
+}
+
+impl Drop for PendingPortableLinks {
+    fn drop(&mut self) {
+        for link in self.0.iter().rev() {
+            match portable_link_target(&link.path) {
+                Ok(Some(target)) if target.as_os_str() != link.target.as_os_str() => continue,
+                Ok(Some(_)) => {
+                    if let Err(err) = fs::remove_file(&link.path)
+                        && err.kind() != ErrorKind::NotFound
+                    {
+                        warn!(
+                            "could not remove portable link {}: {err}",
+                            link.path.display()
+                        );
+                        continue;
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    warn!("could not check portable link for rollback: {err}");
+                    continue;
+                }
+            }
+            link.restore_previous();
+        }
+    }
+}
+
 /// Creates a portable link for package data directories.
 ///
 /// # Arguments
@@ -446,6 +544,18 @@ pub fn create_portable_link<P: AsRef<Path>>(
     pkg_name: &str,
     extension: &str,
 ) -> Result<()> {
+    let mut links = PendingPortableLinks::default();
+    links.create(
+        portable_path.as_ref(),
+        real_path.as_ref(),
+        pkg_name,
+        extension,
+    )?;
+    links.keep();
+    Ok(())
+}
+
+fn portable_directory(portable_path: &Path, pkg_name: &str, extension: &str) -> Result<PathBuf> {
     // `..` in the name would escape the portable root.
     if !is_safe_component(pkg_name) {
         return Err(PackageError::Custom(format!(
@@ -453,7 +563,6 @@ pub fn create_portable_link<P: AsRef<Path>>(
         )));
     }
     let base_dir = env::current_dir().with_context(|| "retrieving current directory".into())?;
-    let portable_path = portable_path.as_ref();
     let portable_path = if portable_path.is_absolute() {
         portable_path
     } else {
@@ -463,8 +572,7 @@ pub fn create_portable_link<P: AsRef<Path>>(
 
     fs::create_dir_all(&portable_path)
         .with_context(|| format!("creating directory {}", portable_path.display()))?;
-    create_symlink(&portable_path, real_path)?;
-    Ok(())
+    Ok(portable_path)
 }
 
 /// Sets up portable directories for a package.
@@ -495,6 +603,34 @@ pub fn setup_portable_dir<P: AsRef<Path>, T: PackageExt>(
     portable_share: Option<&str>,
     portable_cache: Option<&str>,
 ) -> Result<()> {
+    let mut links = PendingPortableLinks::default();
+    setup_portable_dir_with_config(
+        bin_path,
+        package,
+        portable,
+        portable_home,
+        portable_config,
+        portable_share,
+        portable_cache,
+        &get_config(),
+        &mut links,
+    )?;
+    links.keep();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_portable_dir_with_config<P: AsRef<Path>, T: PackageExt>(
+    bin_path: P,
+    package: &T,
+    portable: Option<&str>,
+    portable_home: Option<&str>,
+    portable_config: Option<&str>,
+    portable_share: Option<&str>,
+    portable_cache: Option<&str>,
+    config: &soar_config::config::Config,
+    links: &mut PendingPortableLinks,
+) -> Result<()> {
     // The package name lands in the portable directory name, so it must be
     // a single path component.
     if !is_safe_component(package.pkg_name()) {
@@ -509,7 +645,7 @@ pub fn setup_portable_dir<P: AsRef<Path>, T: PackageExt>(
     // component: both come from metadata, and one holding `..` would put the
     // directory outside the portable root.
     let family = package.pkg_family().filter(|f| is_safe_component(f));
-    let portable_dir_base = get_config().get_portable_dirs()?.join(
+    let portable_dir_base = config.get_portable_dirs()?.join(
         match (package.pkg_id().filter(|id| is_safe_component(id)), family) {
             (Some(pkg_id), _) => format!("{}-{}", package.pkg_name(), pkg_id),
             (None, Some(family)) => format!("{}-{}", package.pkg_name(), family),
@@ -553,7 +689,7 @@ pub fn setup_portable_dir<P: AsRef<Path>, T: PackageExt>(
             } else {
                 Path::new(val)
             };
-            create_portable_link(base, target, pkg_name, kind)?;
+            links.create(base, target, pkg_name, kind)?;
         }
     }
 
@@ -595,6 +731,41 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
     portable_cache: Option<&str>,
     config: &soar_config::config::Config,
 ) -> Result<()> {
+    integrate_pending_package(
+        install_dir,
+        package,
+        bin_path,
+        portable,
+        portable_home,
+        portable_config,
+        portable_share,
+        portable_cache,
+        config,
+    )
+    .await?
+    .keep();
+    Ok(())
+}
+
+/// Like [`integrate_package`], but keep the portable links reversible until
+/// the caller records the install. An incomplete install can be retried in
+/// the same directory with a different set of portable paths.
+///
+/// # Errors
+///
+/// Returns [`PackageError`] if integration fails.
+#[allow(clippy::too_many_arguments)]
+pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
+    install_dir: P,
+    package: &T,
+    bin_path: Option<&Path>,
+    portable: Option<&str>,
+    portable_home: Option<&str>,
+    portable_config: Option<&str>,
+    portable_share: Option<&str>,
+    portable_cache: Option<&str>,
+    config: &soar_config::config::Config,
+) -> Result<PendingPortableLinks> {
     let install_dir = install_dir.as_ref();
     let pkg_name = package.pkg_name();
     // The name is joined onto the install dir and interpolated into
@@ -686,6 +857,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
     );
     let file_type = get_file_type(&mut reader)?;
 
+    let mut links = PendingPortableLinks::default();
     trace!(file_type = ?file_type, "detected package format");
     match file_type {
         PackageFormat::AppImage | PackageFormat::RunImage => {
@@ -706,7 +878,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
                 }
             }
             trace!("setting up portable directories");
-            setup_portable_dir(
+            setup_portable_dir_with_config(
                 bin_path,
                 package,
                 portable,
@@ -714,6 +886,8 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
                 portable_config,
                 portable_share,
                 portable_cache,
+                config,
+                &mut links,
             )?;
         }
         PackageFormat::FlatImage => {
@@ -724,7 +898,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
                     bin_path.display()
                 ))
             })?;
-            setup_portable_dir(
+            setup_portable_dir_with_config(
                 format!("{}/.{}", parent.display(), pkg_name),
                 package,
                 None,
@@ -732,6 +906,8 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
                 portable_config,
                 None,
                 None,
+                config,
+                &mut links,
             )?;
         }
         PackageFormat::Onelf => {
@@ -752,7 +928,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
         }
         PackageFormat::Wrappe => {
             trace!("setting up Wrappe portable directory");
-            setup_wrappe_portable_dir(&bin_path, pkg_name, portable)?;
+            stage_wrappe_portable_dir(&bin_path, pkg_name, portable, &mut links)?;
         }
         _ => {}
     }
@@ -763,7 +939,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
         has_icon = has_icon,
         "package integration completed"
     );
-    Ok(())
+    Ok(links)
 }
 
 #[cfg(test)]

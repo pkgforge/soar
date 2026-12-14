@@ -112,6 +112,114 @@ fn a_toml_file_elsewhere_does_not_move_the_packages() {
 }
 
 #[test]
+fn file_selection_expands_overrides_once_and_honours_precedence() {
+    in_config_dir(|dir| {
+        let base = dir.join("$literal");
+        let _base = EnvVar::set("SOAR_TEST_ENTRY", &base);
+        let _settings = EnvVar::set("SOAR_CONFIG", "$SOAR_TEST_ENTRY/user.stav");
+        select_settings_file(None).unwrap();
+        assert_eq!(path(), base.join("user.stav"));
+        assert_eq!(packages_file().unwrap(), base.join("user.stav"));
+        select_settings_file(Some("${SOAR_TEST_ENTRY}/explicit.stav")).unwrap();
+        assert_eq!(
+            settings_file().unwrap(),
+            SettingsFile::Default(base.join("explicit.stav"))
+        );
+
+        let _packages = EnvVar::set("SOAR_PACKAGES_CONFIG", "${SOAR_TEST_ENTRY}/pkgs.stav");
+        assert_eq!(packages_file().unwrap(), base.join("pkgs.stav"));
+        crate::packages::generate_default_packages_config().unwrap();
+        assert!(base.join("pkgs.stav").is_file());
+    });
+}
+
+#[test]
+fn file_overrides_do_not_select_a_neighbour_with_a_trimmed_name() {
+    in_config_dir(|dir| {
+        let user = dir.join("user$literal");
+        let machine = dir.join("system$literal");
+        for base in [&user, &machine] {
+            fs::create_dir(base).unwrap();
+            fs::write(base.join("chosen.toml "), "[packages]\njq = \"*\"\n").unwrap();
+            fs::write(base.join("chosen.toml"), "[packages]\n").unwrap();
+        }
+
+        let _user = EnvVar::set("SOAR_TEST_ENTRY", &user);
+        let _system = EnvVar::set("SOAR_SYSTEM_TEST_ENTRY", &machine);
+        let _config = EnvVar::set("SOAR_CONFIG", "$SOAR_TEST_ENTRY/chosen.toml ");
+        let _packages = EnvVar::set("SOAR_PACKAGES_CONFIG", "${SOAR_TEST_ENTRY}/chosen.toml ");
+        let _system_config = EnvVar::set("SOAR_SYSTEM_CONFIG", "${SOAR_TEST_ENTRY}/chosen.toml ");
+        let _system_packages = EnvVar::set(
+            "SOAR_SYSTEM_PACKAGES_CONFIG",
+            "$SOAR_TEST_ENTRY/chosen.toml ",
+        );
+
+        select_settings_file(None).unwrap();
+        assert_eq!(
+            settings_file().unwrap(),
+            SettingsFile::Toml(user.join("chosen.toml "))
+        );
+        assert!(
+            crate::packages::PackagesConfig::load(None)
+                .unwrap()
+                .packages
+                .contains_key("jq")
+        );
+        assert_eq!(
+            file_override("CONFIG", true).unwrap(),
+            Some(machine.join("chosen.toml "))
+        );
+        assert_eq!(
+            machine_packages_file().unwrap(),
+            Some(machine.join("chosen.toml "))
+        );
+
+        select_settings_file(Some(" $SOAR_TEST_ENTRY/chosen.toml ")).unwrap();
+        assert_eq!(
+            settings_file().unwrap(),
+            SettingsFile::Toml(user.join("chosen.toml"))
+        );
+    });
+}
+
+#[test]
+fn an_invalid_file_override_does_not_select_a_default() {
+    in_config_dir(|dir| {
+        let _settings = EnvVar::set("SOAR_CONFIG", "${SOAR_TEST_UNCLOSED");
+        assert!(select_settings_file(None).is_err());
+        let _base = EnvVar::set("SOAR_TEST_ENTRY", dir);
+        select_settings_file(Some("$SOAR_TEST_ENTRY/other.stav")).unwrap();
+        assert_eq!(path(), dir.join("other.stav"));
+
+        let _packages = EnvVar::set("SOAR_PACKAGES_CONFIG", "$SOAR_TEST_ENTRY_UNSET/p.stav");
+        assert!(packages_file().is_err());
+        assert!(crate::packages::generate_default_packages_config().is_err());
+        assert!(!path().exists());
+    });
+}
+
+#[test]
+fn machine_entry_and_packages_overrides_expand_only_system_references() {
+    in_config_dir(|dir| {
+        let machine = dir.join("machine");
+        fs::create_dir(&machine).unwrap();
+        let settings = machine.join(FILE_NAME);
+        let packages = machine.join("packages.stav");
+        fs::write(&settings, "packages = [jq]\n").unwrap();
+        fs::write(&packages, "packages = [bat]\n").unwrap();
+        let _user = EnvVar::set("SOAR_TEST_ENTRY", dir);
+        let _system = EnvVar::set("SOAR_SYSTEM_TEST_ENTRY", &machine);
+        let _config = EnvVar::set("SOAR_SYSTEM_CONFIG", "$SOAR_TEST_ENTRY/soar.stav");
+        assert_eq!(machine_packages_file().unwrap(), Some(settings));
+        let _packages = EnvVar::set(
+            "SOAR_SYSTEM_PACKAGES_CONFIG",
+            "${SOAR_TEST_ENTRY}/packages.stav",
+        );
+        assert_eq!(machine_packages_file().unwrap(), Some(packages));
+    });
+}
+
+#[test]
 fn the_machine_file_does_not_follow_the_configured_path() {
     in_config_dir(|dir| {
         let machine = TempDir::new().unwrap();

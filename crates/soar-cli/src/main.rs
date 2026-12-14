@@ -24,8 +24,8 @@ use remove::remove_packages;
 use run::run_package;
 use soar_config::{
     config::{
-        self, CONFIG_PATH, PATH_ENV_SUFFIXES, enable_system_mode, generate_default_config,
-        get_config, path_env_var, set_current_profile,
+        self, PATH_ENV_SUFFIXES, enable_system_mode, generate_default_config, get_config,
+        path_env_var, set_current_profile,
     },
     edit,
     entry::{self, SettingsFile},
@@ -38,7 +38,6 @@ use soar_core::{
 use soar_dl::http_client::configure_http_client;
 use soar_events::EventSinkHandle;
 use soar_operations::SoarContext;
-use soar_utils::path::resolve_path;
 use tracing::{debug, info, warn};
 use update::update_packages;
 use ureq::{
@@ -135,6 +134,56 @@ fn answers_with_document(command: &cli::Commands) -> bool {
                 action: cli::RepoAction::List,
             }
     )
+}
+
+/// An unused environment override must not prevent a command from running.
+/// Stealth skips loading settings. Commands that discover declarations still
+/// need the selected file, but an explicit `--packages` names them directly.
+fn selects_settings_file(args: &Args, stealth: bool) -> bool {
+    if args.config.is_some() {
+        return true;
+    }
+    if matches!(args.command, cli::Commands::Recipe { .. }) {
+        return false;
+    }
+    if let cli::Commands::Clean {
+        cache,
+        broken_symlinks,
+        broken,
+    } = args.command
+    {
+        // With no flags, clean also removes broken packages and reads their hooks.
+        return !stealth || broken || (!cache && !broken_symlinks);
+    }
+    #[cfg(feature = "self")]
+    if matches!(args.command, cli::Commands::SelfCmd { .. }) {
+        return !stealth;
+    }
+    !stealth
+        || !matches!(
+            args.command,
+            cli::Commands::Completions { .. }
+                | cli::Commands::PluginManifest
+                | cli::Commands::Install { .. }
+                | cli::Commands::Apply {
+                    packages_config: Some(_),
+                    ..
+                }
+                | cli::Commands::Url { .. }
+                | cli::Commands::Search { .. }
+                | cli::Commands::Query { .. }
+                | cli::Commands::ListPackages { .. }
+                | cli::Commands::ListInstalledPackages { .. }
+                | cli::Commands::Download { .. }
+                | cli::Commands::Health
+                | cli::Commands::Sync
+                | cli::Commands::Run { .. }
+                | cli::Commands::Use { .. }
+                | cli::Commands::Json2Db { .. }
+                | cli::Commands::Repo {
+                    action: cli::RepoAction::List,
+                }
+        )
 }
 
 /// Whether this command writes to the system installation, and so needs root in
@@ -510,19 +559,8 @@ async fn handle_cli() -> SoarResult<()> {
         handle_system_mode(&args.command)?;
     }
 
-    if let Some(ref c) = args.config {
-        {
-            let mut config_path = CONFIG_PATH.write().unwrap();
-            let path = resolve_path(c)?;
-            let path = if path.is_absolute() {
-                path
-            } else {
-                env::current_dir()
-                    .with_context(|| "retrieving current directory".into())?
-                    .join(path)
-            };
-            *config_path = path;
-        }
+    if selects_settings_file(&args, env::var("SOAR_STEALTH").is_ok()) {
+        entry::select_settings_file(args.config.as_deref())?;
     }
 
     let proxy = args

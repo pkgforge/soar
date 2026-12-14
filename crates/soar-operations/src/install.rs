@@ -10,7 +10,11 @@ use std::{
 };
 
 use minisign_verify::{PublicKey, Signature};
-use soar_config::{config::Config, utils::default_install_patterns};
+use soar_config::{
+    config::{Config, resolve_mode_path},
+    packages::PortableConfig,
+    utils::default_install_patterns,
+};
 use soar_core::{
     SoarResult,
     constants::INSTALL_MARKER_FILE,
@@ -37,7 +41,7 @@ use soar_db::{
     },
 };
 use soar_events::{InstallStage, SoarEvent, VerifyStage};
-use soar_package::integrate_package;
+use soar_package::formats::common::{PendingPortableLinks, integrate_pending_package};
 use soar_utils::{
     hash::{calculate_checksum, hash_string},
     lock::FileLock,
@@ -783,11 +787,13 @@ pub async fn perform_installation(
         let failed_count = failed_count.clone();
         let binary_only = options.binary_only;
         let no_verify = options.no_verify;
-        let portable = options.portable.clone();
-        let portable_home = options.portable_home.clone();
-        let portable_config = options.portable_config.clone();
-        let portable_share = options.portable_share.clone();
-        let portable_cache = options.portable_cache.clone();
+        let cli_portable = PortableConfig {
+            path: options.portable.clone(),
+            home: options.portable_home.clone(),
+            config: options.portable_config.clone(),
+            share: options.portable_share.clone(),
+            cache: options.portable_cache.clone(),
+        };
 
         let handle = tokio::spawn(async move {
             let result = install_single_package(
@@ -796,11 +802,7 @@ pub async fn perform_installation(
                 db.clone(),
                 binary_only,
                 no_verify,
-                portable.as_deref(),
-                portable_home.as_deref(),
-                portable_config.as_deref(),
-                portable_share.as_deref(),
-                portable_cache.as_deref(),
+                cli_portable,
             )
             .await;
 
@@ -962,7 +964,46 @@ fn stamp_run_files(
     stamps
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Only declarations contain path expressions. A reinstall keeps the paths
+/// recorded on disk, and command-line paths have already passed through the shell.
+fn portable_paths(
+    target: &InstallTarget,
+    cli: PortableConfig,
+    config: &Config,
+) -> SoarResult<PortableConfig> {
+    if let Some(existing) = target.existing_install.as_ref().filter(|p| p.is_installed) {
+        return Ok(PortableConfig {
+            path: existing.portable_path.clone(),
+            home: existing.portable_home.clone(),
+            config: existing.portable_config.clone(),
+            share: existing.portable_share.clone(),
+            cache: existing.portable_cache.clone(),
+        });
+    }
+    if cli != PortableConfig::default() {
+        return Ok(cli);
+    }
+
+    let resolve = |path: Option<&str>| -> SoarResult<Option<String>> {
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        // An empty value selects soar's default portable directory.
+        if path.is_empty() {
+            return Ok(Some(String::new()));
+        }
+        let path = resolve_mode_path(path, config.is_system())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    };
+    Ok(PortableConfig {
+        path: resolve(target.portable.as_deref())?,
+        home: resolve(target.portable_home.as_deref())?,
+        config: resolve(target.portable_config.as_deref())?,
+        share: resolve(target.portable_share.as_deref())?,
+        cache: resolve(target.portable_cache.as_deref())?,
+    })
+}
+
 // Reads install_patterns while the OCI path exists; see the field's deprecation.
 #[allow(deprecated)]
 async fn install_single_package(
@@ -971,11 +1012,7 @@ async fn install_single_package(
     core_db: DieselDatabase,
     binary_only: bool,
     no_verify: bool,
-    portable: Option<&str>,
-    portable_home: Option<&str>,
-    portable_config: Option<&str>,
-    portable_share: Option<&str>,
-    portable_cache: Option<&str>,
+    cli_portable: PortableConfig,
 ) -> SoarResult<(PathBuf, Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, PathBuf)>)> {
     let op_id = next_op_id();
     let events = ctx.events().clone();
@@ -1104,35 +1141,11 @@ async fn install_single_package(
         .unwrap_or(&pkg.pkg_name);
     let real_bin = install_dir.join(main_binary_name);
 
-    let (
-        unlinked,
-        eff_portable,
-        eff_portable_home,
-        eff_portable_config,
-        eff_portable_share,
-        eff_portable_cache,
-        excludes,
-    ) = if let Some(ref existing) = target.existing_install {
-        (
-            existing.unlinked,
-            existing.portable_path.as_deref(),
-            existing.portable_home.as_deref(),
-            existing.portable_config.as_deref(),
-            existing.portable_share.as_deref(),
-            existing.portable_cache.as_deref(),
-            existing.install_patterns.as_deref(),
-        )
-    } else {
-        (
-            false,
-            portable,
-            portable_home,
-            portable_config,
-            portable_share,
-            portable_cache,
-            None,
-        )
-    };
+    let existing = target.existing_install.as_ref();
+    let unlinked = existing.is_some_and(|p| p.unlinked);
+    let excludes = existing.and_then(|p| p.install_patterns.as_deref());
+    let portable = portable_paths(target, cli_portable, config)?;
+    target.validate_post_install_sandbox(config)?;
 
     let should_cleanup = if let Some(ref existing) = target.existing_install {
         if existing.is_installed {
@@ -1308,7 +1321,7 @@ async fn install_single_package(
     // them, so they are linked out of the package the same way binaries are.
     let shared = link_shared_files(&install_dir, &bin_dir, &ctx.config().completion_shells())?;
 
-    if !unlinked || has_desktop_integration(pkg, ctx.config()) {
+    let portable_links = if !unlinked || has_desktop_integration(pkg, ctx.config()) {
         events.emit(SoarEvent::Installing {
             op_id,
             pkg_name: pkg.pkg_name.clone(),
@@ -1316,19 +1329,21 @@ async fn install_single_package(
         });
 
         let actual_bin = symlinks.first().map(|(src, _)| src.as_path());
-        integrate_package(
+        integrate_pending_package(
             &install_dir,
             pkg,
             actual_bin,
-            eff_portable,
-            eff_portable_home,
-            eff_portable_config,
-            eff_portable_share,
-            eff_portable_cache,
+            portable.path.as_deref(),
+            portable.home.as_deref(),
+            portable.config.as_deref(),
+            portable.share.as_deref(),
+            portable.cache.as_deref(),
             ctx.config(),
         )
-        .await?;
-    }
+        .await?
+    } else {
+        PendingPortableLinks::default()
+    };
 
     // An onelf package's sets are fetched and kept by soar, so launching it
     // fetches nothing into the onelf cache.
@@ -1374,17 +1389,18 @@ async fn install_single_package(
     let recorded = installer
         .record(
             unlinked,
-            eff_portable,
-            eff_portable_home,
-            eff_portable_config,
-            eff_portable_share,
-            eff_portable_cache,
+            portable.path.as_deref(),
+            portable.home.as_deref(),
+            portable.config.as_deref(),
+            portable.share.as_deref(),
+            portable.cache.as_deref(),
         )
         .await;
     // A record that fails after it marked the new install installed still
     // describes the new files, so they stay.
     let replaced_id = replaced.map(|e| e.id);
     if recorded.is_ok() || is_recorded(&core_db, pkg, &install_dir, replaced_id) {
+        portable_links.keep();
         if let Some(set_aside) = set_aside.take() {
             set_aside.discard();
         }

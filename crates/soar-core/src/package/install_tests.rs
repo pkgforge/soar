@@ -570,3 +570,101 @@ fn a_failed_layout_puts_everything_back() {
     assert_eq!(fs::read(install.join("pkg/share/doc")).unwrap(), b"doc");
     assert_eq!(fs::read(install.join("pkg/tool")).unwrap(), b"tool");
 }
+
+#[test]
+fn post_install_validation_ignores_unused_and_disabled_grants() {
+    use super::{Config, InstallTarget, PackageHooks, SandboxConfig};
+
+    let config = Config::default_config_for_mode(&["none"], false);
+    let mut target = InstallTarget {
+        sandbox: Some(SandboxConfig {
+            fs_read: vec!["${UNCLOSED".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    target.validate_post_install_sandbox(&config).unwrap();
+    target.hooks = Some(PackageHooks {
+        pre_remove: Some(":".into()),
+        ..Default::default()
+    });
+    target.validate_post_install_sandbox(&config).unwrap();
+    target.hooks.as_mut().unwrap().post_install = Some(":".into());
+    let sandbox = target.sandbox.as_mut().unwrap();
+    sandbox.enabled = Some(false);
+    sandbox.require = Some(true);
+    target.validate_post_install_sandbox(&config).unwrap();
+}
+
+/// Runs a future that never waits on anything to completion.
+fn ready<F: std::future::Future>(future: F) -> F::Output {
+    let future = std::pin::pin!(future);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.poll(&mut cx) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("future waited"),
+    }
+}
+
+#[test]
+fn a_retry_without_portable_paths_clears_those_of_the_failed_attempt() {
+    use std::sync::Arc;
+
+    use soar_db::repository::core::CoreRepository;
+
+    use super::{Config, DieselDatabase, InstallTarget, PackageInstaller};
+
+    let root = tempdir().unwrap();
+    let dir = root.path().join("foo");
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let id = db
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &soar_db::models::core::NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    version: "1.0",
+                    installed_path: &dir.to_string_lossy(),
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: false,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    db.with_conn(|conn| {
+        CoreRepository::upsert_portable(conn, id, None, None, None, Some("/old/share"), None)
+    })
+    .unwrap();
+
+    let target = InstallTarget {
+        package: Package {
+            pkg_name: "foo".into(),
+            version: "1.0".into(),
+            repo_name: "local".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let installer = ready(PackageInstaller::new(
+        &target,
+        &dir,
+        None,
+        db.clone(),
+        Vec::new(),
+        Config::default_config_for_mode(&["none"], false),
+        Arc::new(soar_events::NullSink),
+        0,
+    ))
+    .unwrap();
+    let recorded = ready(installer.record(true, None, None, None, None, None)).unwrap();
+
+    assert_eq!(recorded, id);
+    assert!(
+        db.with_conn(|conn| CoreRepository::get_portable(conn, id))
+            .unwrap()
+            .is_none()
+    );
+}

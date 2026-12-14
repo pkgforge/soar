@@ -2,6 +2,7 @@ use std::{collections::HashSet, path::Path};
 
 use soar_config::{
     config::is_system_mode,
+    error::ConfigError,
     packages::{PackagesConfig, ResolvedPackage},
     recipe::Recipe,
 };
@@ -50,7 +51,7 @@ pub async fn check_updates(
     let metadata_mgr = ctx.metadata_manager().await?;
     let diesel_db = ctx.diesel_core_db()?.clone();
 
-    let resolved_packages = declared_here();
+    let resolved_packages = declared_here()?;
 
     let mut updates = Vec::new();
 
@@ -193,12 +194,17 @@ fn narrowed(declared: &ResolvedPackage, query: &PackageQuery) -> Option<Resolved
 
 /// The declared packages that belong to the tree soar runs on. A package
 /// marked `system` is the system-wide pass's, as it is for `soar apply`.
-fn declared_here() -> Vec<ResolvedPackage> {
-    let mut declared = PackagesConfig::load(None)
-        .map(|c| c.resolved_packages())
-        .unwrap_or_default();
+///
+/// A missing file declares none. Any other error is returned, so a broken
+/// declaration never sends a package back to its recorded download source.
+fn declared_here() -> SoarResult<Vec<ResolvedPackage>> {
+    let mut declared = match PackagesConfig::load(None) {
+        Ok(config) => config.resolved_packages(),
+        Err(ConfigError::PackagesConfigNotFound(_)) => Vec::new(),
+        Err(err) => return Err(err.into()),
+    };
     declared.retain(|pkg| is_system_mode() || !pkg.system);
-    declared
+    Ok(declared)
 }
 
 async fn newest_declared(
@@ -915,7 +921,7 @@ pub async fn perform_update(
 
     // The file is written as it is now, so only a declaration that has not
     // changed since it was read has its version recorded.
-    let current = declared_here();
+    let current = declared_here()?;
     let unchanged = |r: &ResolvedPackage| {
         current
             .iter()

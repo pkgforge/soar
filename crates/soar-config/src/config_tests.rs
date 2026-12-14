@@ -299,6 +299,21 @@ fn test_config_path_env_override() {
 }
 
 #[test]
+fn initial_settings_paths_keep_each_modes_override_literal_until_selection() {
+    let vars = vec![
+        ("SOAR_CONFIG", "$HOME/user.stav"),
+        ("SOAR_SYSTEM_CONFIG", "${SOAR_ROOT}/machine.stav"),
+    ];
+    with_env(vars, || {
+        assert_eq!(initial_settings_path(false), Path::new("$HOME/user.stav"));
+        assert_eq!(
+            initial_settings_path(true),
+            Path::new("${SOAR_ROOT}/machine.stav")
+        );
+    });
+}
+
+#[test]
 fn a_user_path_variable_does_not_reach_the_system_tree() {
     let vars = vec![("SOAR_BIN", "/custom/bin"), ("SOAR_ROOT", "/custom/root")];
     with_env(vars, || {
@@ -389,6 +404,30 @@ fn a_soar_reference_inside_a_config_value_follows_the_mode() {
         assert_eq!(
             user.get_db_path().unwrap(),
             PathBuf::from("/home/me/leak/db")
+        );
+    });
+}
+
+#[test]
+fn sandbox_grants_follow_the_mode_and_do_not_drop_empty_components() {
+    let vars = vec![
+        ("SOAR_TEST_GRANT", ""),
+        ("SOAR_SYSTEM_TEST_GRANT", "/srv/files"),
+    ];
+    with_env(vars, || {
+        for path in ["$SOAR_TEST_GRANT/", "${SOAR_TEST_GRANT}/"] {
+            assert_eq!(
+                resolve_sandbox_path(path, true).unwrap(),
+                Path::new("/srv/files")
+            );
+            assert!(matches!(
+                resolve_sandbox_path(path, false),
+                Err(soar_utils::error::PathError::Empty)
+            ));
+        }
+        assert_eq!(
+            resolve_sandbox_path("$SOAR_SYSTEM_TEST_GRANT", true).unwrap(),
+            Path::new("/srv/files")
         );
     });
 }

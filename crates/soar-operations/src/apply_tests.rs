@@ -8,7 +8,7 @@ use std::{
 };
 
 use soar_config::{
-    config::{CONFIG, Config},
+    config::{CONFIG, Config, PATH_ENV_SUFFIXES, path_env_var},
     profile::Profile,
     repository::Repository,
 };
@@ -55,6 +55,7 @@ fn fixture(entries: &[String]) -> Fixture {
     config.bin_path = Some(path("bin"));
     config.cache_path = Some(path("cache"));
     config.desktop_path = Some(path("desktop"));
+    config.portable_dirs = Some(path("portable"));
     config.default_profile = "default".to_owned();
     config.profile.insert(
         "default".to_owned(),
@@ -495,6 +496,156 @@ async fn an_apply_records_what_it_installs_and_installs_it_again_from_the_lock()
     let again = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
     assert!(again.to_install.is_empty() && again.to_update.is_empty());
     assert_eq!(again.in_sync.len(), 1);
+}
+
+/// Environment overrides outrank even the paths in the fixture. Remove them
+/// only in a child, so parallel tests never observe a changed environment.
+fn rerun_with_fixture_paths(test: &str) -> bool {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    let mut overridden = false;
+    for suffix in PATH_ENV_SUFFIXES {
+        for system in [false, true] {
+            let key = path_env_var(suffix, system);
+            if std::env::var_os(&key).is_some() {
+                child.env_remove(key);
+                overridden = true;
+            }
+        }
+    }
+    if overridden {
+        let status = child
+            .arg("--exact")
+            .arg(format!("apply::tests::{test}"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    overridden
+}
+
+#[tokio::test]
+async fn a_fresh_apply_links_and_records_expanded_and_default_portable_paths() {
+    if rerun_with_fixture_paths(
+        "a_fresh_apply_links_and_records_expanded_and_default_portable_paths",
+    ) {
+        return;
+    }
+    let mut fx = fixture(&[]);
+    let portable = fx.root.path().join("selected-portable");
+    let mut config = fx.ctx.config().clone();
+    config.portable_dirs = Some(portable.display().to_string());
+    assert_eq!(config.get_portable_dirs().unwrap(), portable);
+    fx.ctx = SoarContext::new(config, Arc::new(NullSink));
+    let port = serve(b"\x7fELF\0\0\0\0RI\x02\0".to_vec());
+    let entry = fx.root.path().join("soar.stav");
+    // Keep the expanded home beneath the fixture, not in the user's directory.
+    let root = fx.root.path().display();
+    let home = soar_utils::path::home_dir();
+    assert!(
+        !home
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    );
+    let source = format!(
+        r#"package hello {{
+  url = "http://127.0.0.1:{port}/hello"
+  portable {{
+    home = "{root}/data$HOME"
+    cache = ""
+  }}
+}}
+"#
+    );
+    fs::write(&entry, &source).unwrap();
+    let packages = PackagesConfig::load(entry.to_str()).unwrap();
+    let diff = compute_diff(&fx.ctx, &packages.resolved_packages(), false)
+        .await
+        .unwrap();
+    let report = execute_apply(&fx.ctx, diff, false, entry.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(report.installed_count, 1);
+    let installed = installed_local(fx.ctx.diesel_core_db().unwrap(), "hello")
+        .unwrap()
+        .unwrap();
+    let expected = format!("{root}/data{}", home.display());
+    assert_eq!(installed.portable_home.as_deref(), Some(expected.as_str()));
+    let link = Path::new(&installed.installed_path).join("hello.home");
+    assert_eq!(
+        fs::read_link(link).unwrap(),
+        Path::new(&expected).join("hello.home")
+    );
+    assert_eq!(installed.portable_cache.as_deref(), Some(""));
+    let cache = fs::read_link(Path::new(&installed.installed_path).join("hello.cache")).unwrap();
+    let family = installed.pkg_family.as_deref().unwrap();
+    assert_eq!(cache, portable.join(format!("hello-{family}/hello.cache")));
+    assert!(cache.is_dir());
+    assert!(!fx.root.path().join("portable").exists());
+    assert_eq!(fs::read_to_string(entry).unwrap(), source);
+}
+
+#[tokio::test]
+async fn retrying_apply_without_portable_paths_leaves_no_failed_home_link() {
+    if rerun_with_fixture_paths("retrying_apply_without_portable_paths_leaves_no_failed_home_link")
+    {
+        return;
+    }
+    let fx = fixture(&[]);
+    let port = serve(b"\x7fELF\0\0\0\0RI\x02\0".to_vec());
+    let entry = fx.root.path().join("soar.stav");
+    let entry = entry.to_str().unwrap();
+    let root = fx.root.path().display();
+    let blocked = fx.root.path().join("blocked");
+    fs::write(&blocked, "mine").unwrap();
+    let declaration =
+        format!("package hello {{\n  url = \"http://127.0.0.1:{port}/hello\"\n  version = \"1\"\n");
+    let resolve = || {
+        PackagesConfig::load(Some(entry))
+            .unwrap()
+            .resolved_packages()
+    };
+    fs::write(
+        entry,
+        format!(
+            "{declaration}  portable {{\n    home = \"{root}/data\"\n    cache = \"{root}/blocked\"\n  }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
+    let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
+    assert_eq!(report.failed_count, 1);
+    let db = fx.ctx.diesel_core_db().unwrap();
+    let pending = db
+        .with_conn(CoreRepository::list_broken)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let data = fx.root.path().join("data/hello.home");
+    assert!(
+        data.is_dir(),
+        "home must have been set up before cache failed"
+    );
+    fs::write(data.join("saved"), "keep").unwrap();
+
+    fs::write(entry, format!("{declaration}}}\n")).unwrap();
+    let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
+    let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
+    assert_eq!(report.installed_count, 1);
+    let installed = installed_local(db, "hello").unwrap().unwrap();
+    assert_eq!(installed.id, pending.id as u64);
+    assert_eq!(installed.installed_path, pending.installed_path);
+    assert!(
+        db.with_conn(|c| CoreRepository::get_portable(c, pending.id))
+            .unwrap()
+            .is_none()
+    );
+    let link = Path::new(&installed.installed_path).join("hello.home");
+    assert_eq!(
+        link.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(fs::read_to_string(data.join("saved")).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(blocked).unwrap(), "mine");
 }
 
 fn commanded(url: &str) -> ResolvedPackage {

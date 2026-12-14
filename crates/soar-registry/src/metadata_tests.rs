@@ -2,20 +2,21 @@ use super::*;
 
 #[test]
 fn remote_urls_are_not_local() {
-    assert!(local_metadata_path("https://example.com/metadata.sdb.zstd").is_none());
-    assert!(local_metadata_path("http://example.com/metadata.sdb.zstd").is_none());
+    assert!(local_metadata_path("https://example.com/metadata.sdb.zstd", false).is_none());
+    assert!(local_metadata_path("http://example.com/metadata.sdb.zstd", true).is_none());
+    assert!(local_metadata_path("https://example.com/$SOAR_TEST_UNSET_VARIABLE", true).is_none());
 }
 
 #[test]
 fn file_scheme_and_paths_are_local() {
     assert_eq!(
-        local_metadata_path("file:///tmp/metadata.sdb.zstd")
+        local_metadata_path("file:///tmp/metadata.sdb.zstd", false)
             .unwrap()
             .unwrap(),
         PathBuf::from("/tmp/metadata.sdb.zstd")
     );
     assert_eq!(
-        local_metadata_path("/srv/repo/metadata.sdb.zstd")
+        local_metadata_path("/srv/repo/metadata.sdb.zstd", false)
             .unwrap()
             .unwrap(),
         PathBuf::from("/srv/repo/metadata.sdb.zstd")
@@ -23,9 +24,22 @@ fn file_scheme_and_paths_are_local() {
 }
 
 #[test]
-fn an_unresolvable_local_path_is_an_error() {
-    let path = local_metadata_path("$SOAR_TEST_UNSET_VARIABLE/metadata.json");
-    assert!(matches!(path, Some(Err(RegistryError::InvalidUrl(_)))));
+fn local_metadata_paths_look_up_variables_in_the_selected_mode() {
+    for url in [
+        "$SOAR_TEST_UNSET_VARIABLE/metadata.json",
+        "file://${SOAR_TEST_UNSET_VARIABLE}/metadata.json",
+    ] {
+        for (mode, expected) in [
+            (false, "SOAR_TEST_UNSET_VARIABLE"),
+            (true, "SOAR_SYSTEM_TEST_UNSET_VARIABLE"),
+        ] {
+            let path = local_metadata_path(url, mode);
+            assert!(matches!(
+                path,
+                Some(Err(soar_utils::error::PathError::MissingEnvVar { var, .. })) if var == expected
+            ));
+        }
+    }
 }
 
 const PACKAGE: &str = r#"{"pkg_id":"a.org","pkg_name":"a","version":"1",

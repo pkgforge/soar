@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn a_path_error_is_not_a_missing_packages_file() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["packages.stav", "packages.toml"] {
+        let file = dir.path().join(name);
+        let path = Some(file.to_str().unwrap());
+        let update = || PackagesConfig::update_package("hello", None, Some("1"), path);
+        assert!(matches!(
+            PackagesConfig::load(path),
+            Err(ConfigError::PackagesConfigNotFound(_))
+        ));
+        assert!(matches!(
+            update(),
+            Err(ConfigError::PackagesConfigNotFound(_))
+        ));
+
+        // A symlink loop makes the lookup fail even when running as root.
+        std::os::unix::fs::symlink(name, &file).unwrap();
+        assert!(matches!(
+            PackagesConfig::load(path),
+            Err(ConfigError::IoError(_))
+        ));
+        assert!(matches!(update(), Err(ConfigError::IoError(_))));
+    }
+}
+
+#[test]
 fn forgejo_declares_the_same_source_as_gitea() {
     let config: PackagesConfig = toml::from_str(
         r#"

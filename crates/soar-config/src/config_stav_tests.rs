@@ -84,6 +84,61 @@ settings {
 }
 
 #[test]
+fn stav_paths_stay_literal_until_resolved_in_their_own_mode() {
+    const PROBE: &str = "SOAR_TEST_STAV_PATHS";
+    if std::env::var_os(PROBE).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config_stav::tests::stav_paths_stay_literal_until_resolved_in_their_own_mode",
+            ])
+            .env(PROBE, "1")
+            .env_remove("SOAR_PORTABLE_DIRS")
+            .env_remove("SOAR_SYSTEM_PORTABLE_DIRS")
+            .env("SOAR_STAV_DIR", "/user/$literal")
+            .env("SOAR_SYSTEM_STAV_DIR", "/system/$literal")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let dir = TempDir::new().unwrap();
+    let entry = dir.path().join("soar.stav");
+    fs::write(
+        &entry,
+        r#"
+settings {
+  paths {
+    portable = "$SOAR_STAV_DIR/data"
+  }
+}
+profile work {
+  packages = "${SOAR_STAV_DIR}/pkgs"
+}
+"#,
+    )
+    .unwrap();
+    for (mode, base) in [(false, "/user/$literal"), (true, "/system/$literal")] {
+        let config = Config::new_for_mode(&entry, mode).unwrap();
+        let profile = config.get_profile("work").unwrap();
+        assert_eq!(config.portable_dirs.as_deref(), Some("$SOAR_STAV_DIR/data"));
+        assert_eq!(
+            profile.packages_path.as_deref(),
+            Some("${SOAR_STAV_DIR}/pkgs")
+        );
+        assert_eq!(
+            config.get_portable_dirs().unwrap(),
+            Path::new(base).join("data")
+        );
+        assert_eq!(
+            profile.get_packages_path(mode).unwrap(),
+            Path::new(base).join("pkgs")
+        );
+    }
+}
+
+#[test]
 fn a_repository_keeps_soarpkgs_unless_it_is_turned_off() {
     let config = settings("repository extra {\n  url = \"https://example.com/m\"\n}\n").unwrap();
     assert_eq!(repo(&config, "soarpkgs").enabled, Some(true));

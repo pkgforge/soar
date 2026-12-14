@@ -5,7 +5,8 @@ use tempfile::TempDir;
 
 use super::{
     create_portable_link, desktop_command, desktop_entry_name, exec_line, integrate_package,
-    managed_icon_name, setup_portable_dir, symlink_desktop_with_config, symlink_icon_with_mode,
+    integrate_pending_package, managed_icon_name, setup_portable_dir, symlink_desktop_with_config,
+    symlink_icon_with_mode,
 };
 use crate::traits::PackageExt;
 
@@ -427,64 +428,79 @@ fn a_foreign_file_at_the_desktop_destination_survives() {
     assert_eq!(fs::read(&occupant).unwrap(), b"mine");
 }
 
-/// Serialized: this test repoints `XDG_DATA_HOME`, so any future test
-/// touching the icons directory needs `#[serial]` too.
-#[test]
-#[serial_test::serial]
-fn a_foreign_file_at_the_icon_destination_survives() {
-    let dir = TempDir::new().unwrap();
-    let saved = std::env::var("XDG_DATA_HOME").ok();
-    // SAFETY: test-only, and serialized with the other tests that change the
-    // environment by `#[serial]`.
-    unsafe { std::env::set_var("XDG_DATA_HOME", dir.path().join("data")) };
-
-    // 64x64 is a supported dimension, so no rewrite happens: the test
-    // pins the link step, not the normalization.
-    let source = dir.path().join("noteboard.png");
-    image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64))
-        .save(&source)
-        .unwrap();
-    let occupant = dir
-        .path()
-        .join("data/icons/hicolor/64x64/apps/noteboard-soar.png");
-    fs::create_dir_all(occupant.parent().unwrap()).unwrap();
-    fs::write(&occupant, b"mine").unwrap();
-
-    symlink_icon_with_mode(&source, "noteboard", false).unwrap();
-    assert_eq!(fs::read(&occupant).unwrap(), b"mine");
-
-    if let Some(value) = saved {
-        unsafe { std::env::set_var("XDG_DATA_HOME", value) };
-    } else {
-        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+/// Only the child gets the temporary icons directory. Other tests can read
+/// XDG_DATA_HOME in parallel, even if the child panics.
+fn icon_test_root(test: &str) -> Option<std::path::PathBuf> {
+    const CHILD: &str = "SOAR_TEST_ICON_CASE";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(root.as_os_str()));
+        assert_eq!(
+            soar_utils::path::icons_dir(false),
+            root.join("data/icons/hicolor")
+        );
+        return Some(root);
     }
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // The icon resolver reads XDG_DATA_HOME as a Unicode string.
+    assert!(
+        root.to_str().is_some(),
+        "icon test requires a UTF-8 temporary directory: {root:?}"
+    );
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!("formats::common::tests::{test}"))
+        .current_dir(&root)
+        .env(CHILD, test)
+        .env("HOME", &root)
+        .env("XDG_DATA_HOME", root.join("data"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "{test} failed: {status}");
+    // An exact filter that matches zero tests also exits successfully.
+    assert!(
+        root.join("data/icons/hicolor").is_dir(),
+        "{test} did not run"
+    );
+    None
 }
 
 #[test]
-#[serial_test::serial]
-fn an_svg_icon_is_linked_as_scalable() {
-    let dir = TempDir::new().unwrap();
-    let saved = std::env::var("XDG_DATA_HOME").ok();
-    // SAFETY: test-only, and serialized with the other tests that change the
-    // environment by `#[serial]`.
-    unsafe { std::env::set_var("XDG_DATA_HOME", dir.path().join("data")) };
+fn a_foreign_file_at_the_icon_destination_survives() {
+    let Some(dir) = icon_test_root("a_foreign_file_at_the_icon_destination_survives") else {
+        return;
+    };
+    // 64x64 is a supported dimension, so no rewrite happens: the test
+    // pins the link step, not the normalization.
+    let source = dir.join("noteboard.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64))
+        .save(&source)
+        .unwrap();
+    let occupant = dir.join("data/icons/hicolor/64x64/apps/noteboard-soar.png");
+    fs::create_dir_all(occupant.parent().unwrap()).unwrap();
+    fs::write(&occupant, b"mine").unwrap();
 
-    let source = dir.path().join("noteboard.svg");
+    let link = symlink_icon_with_mode(&source, "noteboard", false).unwrap();
+    assert_eq!(link, occupant);
+    assert_eq!(fs::read(&occupant).unwrap(), b"mine");
+}
+
+#[test]
+fn an_svg_icon_is_linked_as_scalable() {
+    let Some(dir) = icon_test_root("an_svg_icon_is_linked_as_scalable") else {
+        return;
+    };
+    let source = dir.join("noteboard.svg");
     fs::write(&source, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
 
     let link = symlink_icon_with_mode(&source, "noteboard", false).unwrap();
     assert_eq!(
         link,
-        dir.path()
-            .join("data/icons/hicolor/scalable/apps/noteboard-soar.svg")
+        dir.join("data/icons/hicolor/scalable/apps/noteboard-soar.svg")
     );
     assert_eq!(fs::read_link(&link).unwrap(), source);
-
-    if let Some(value) = saved {
-        unsafe { std::env::set_var("XDG_DATA_HOME", value) };
-    } else {
-        unsafe { std::env::remove_var("XDG_DATA_HOME") };
-    }
 }
 
 #[test]
@@ -497,6 +513,146 @@ fn a_portable_target_holding_a_file_is_an_error_not_a_deletion() {
     let err = create_portable_link(&base, &target, "pkg", "home").unwrap_err();
     assert!(!err.to_string().is_empty(), "{err}");
     assert_eq!(fs::read(&target).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn failed_portable_setup_restores_prior_links_without_touching_files() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let config = Config::default_config::<&str>(&[]);
+    let data = dir.path().join("data");
+    let bin = dir.path().join("renamed.run");
+    fs::write(&bin, b"\x7fELF\0\0\0\0RI\x02\0").unwrap();
+    let home = bin.with_extension("home");
+    let share = bin.with_extension("share");
+    let cache = bin.with_extension("cache");
+    let previous = "../old/./portable-home";
+    symlink(previous, &home).unwrap();
+    symlink(data.join("desktop.share"), &share).unwrap();
+    fs::write(&cache, "not a link").unwrap();
+
+    let result = integrate_package(
+        dir.path(),
+        &TestPackage,
+        Some(&bin),
+        data.to_str(),
+        None,
+        None,
+        None,
+        None,
+        &config,
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(data.join("desktop.config").is_dir());
+    assert_eq!(fs::read_link(home).unwrap().as_os_str(), previous);
+    assert!(!bin.with_extension("config").is_symlink());
+    assert_eq!(fs::read_link(share).unwrap(), data.join("desktop.share"));
+    assert_eq!(fs::read_to_string(cache).unwrap(), "not a link");
+}
+
+#[tokio::test]
+async fn dropping_pending_portable_links_only_undoes_this_installs_writes() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let config = Config::default_config::<&str>(&[]);
+    let data = dir.path().join("data");
+    let bin = dir.path().join("desktop");
+    fs::write(&bin, b"\x7fELF\0\0\0\0RI\x02\0").unwrap();
+    let home = bin.with_extension("home");
+    let settings = bin.with_extension("config");
+    let share = bin.with_extension("share");
+    let cache = bin.with_extension("cache");
+    symlink("../previous/home", &home).unwrap();
+    symlink("../previous/config", &settings).unwrap();
+    symlink("../previous/share", &share).unwrap();
+
+    let pending = integrate_pending_package(
+        dir.path(),
+        &TestPackage,
+        None,
+        data.to_str(),
+        None,
+        None,
+        None,
+        None,
+        &config,
+    )
+    .await
+    .unwrap();
+    for (link, kind) in [
+        (&home, "home"),
+        (&settings, "config"),
+        (&share, "share"),
+        (&cache, "cache"),
+    ] {
+        assert_eq!(
+            fs::read_link(link).unwrap(),
+            data.join(format!("desktop.{kind}"))
+        );
+    }
+    fs::write(cache.join("mine"), "keep").unwrap();
+    fs::remove_file(&settings).unwrap();
+    symlink("../unrelated/dangling", &settings).unwrap();
+    fs::remove_file(&share).unwrap();
+    fs::write(&share, "not a link").unwrap();
+
+    drop(pending);
+
+    assert_eq!(fs::read_link(home).unwrap().as_os_str(), "../previous/home");
+    assert_eq!(
+        fs::read_link(settings).unwrap().as_os_str(),
+        "../unrelated/dangling"
+    );
+    assert_eq!(fs::read_to_string(share).unwrap(), "not a link");
+    assert!(!cache.is_symlink());
+    assert_eq!(
+        fs::read_to_string(data.join("desktop.cache/mine")).unwrap(),
+        "keep"
+    );
+}
+
+#[tokio::test]
+async fn pending_portable_links_use_each_formats_actual_binary_and_suffix() {
+    use crate::{APPIMAGE_MAGIC_BYTES, FLATIMAGE_MAGIC_BYTES, WRAPPE_MAGIC_BYTES};
+
+    let config = Config::default_config::<&str>(&[]);
+    for (magic, link, target) in [
+        (&APPIMAGE_MAGIC_BYTES[..], "renamed.home", "desktop.home"),
+        (
+            &FLATIMAGE_MAGIC_BYTES[..],
+            ".desktop.config",
+            "desktop.config",
+        ),
+        (&WRAPPE_MAGIC_BYTES[..], ".desktop.wrappe", "desktop.wrappe"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("data");
+        let bin = dir.path().join("renamed.run");
+        let mut bytes = [0; 809];
+        bytes[8..8 + magic.len()].copy_from_slice(magic);
+        fs::write(&bin, bytes).unwrap();
+        let pending = integrate_pending_package(
+            dir.path(),
+            &TestPackage,
+            Some(&bin),
+            data.to_str(),
+            None,
+            data.to_str(),
+            None,
+            None,
+            &config,
+        )
+        .await
+        .unwrap();
+        let link = dir.path().join(link);
+        assert_eq!(fs::read_link(&link).unwrap(), data.join(target));
+        drop(pending);
+        assert!(!link.is_symlink());
+        assert!(data.join(target).is_dir());
+    }
 }
 
 #[test]

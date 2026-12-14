@@ -36,6 +36,70 @@ fn a_dash_is_not_expanded_outside_the_lists() {
 }
 
 #[test]
+fn only_commands_using_the_settings_file_select_an_environment_override() {
+    let selects = |command: &str, stealth| {
+        let args = Args::try_parse_from(command.split_ascii_whitespace()).unwrap();
+        selects_settings_file(&args, stealth)
+    };
+    assert!(!selects("soar recipe check", false));
+    assert!(!selects("soar recipe check", true));
+    assert!(selects("soar -c custom.stav recipe check", false));
+    assert!(selects("soar -c custom.stav completions bash", true));
+    assert!(selects(
+        "soar -c custom.stav apply --packages pkgs.stav",
+        true
+    ));
+
+    for command in [
+        "soar completions bash",
+        "soar plugin-manifest",
+        "soar install hello",
+        "soar apply --packages pkgs.stav",
+        "soar --system apply --only-system --prune --packages pkgs.stav",
+        "soar url soar://install/hello",
+        "soar url --register",
+        "soar clean --cache",
+        "soar clean --broken-symlinks",
+        "soar clean --cache --broken-symlinks",
+        "soar search hello",
+        "soar query hello",
+        "soar list",
+        "soar info",
+        "soar info --count",
+        "soar download https://example.com/hello",
+        "soar health",
+        "soar sync",
+        "soar run hello",
+        "soar use hello",
+        "soar json2db input.json output.db",
+        "soar repo list",
+        #[cfg(feature = "self")]
+        "soar self update",
+    ] {
+        assert!(selects(command, false), "{command}");
+        assert!(!selects(command, true), "{command}");
+    }
+    for command in [
+        "soar config",
+        "soar defconfig",
+        "soar repo remove main",
+        "soar env",
+        "soar defpackages",
+        "soar apply",
+        "soar apply --prune",
+        "soar update --check",
+        "soar remove hello",
+        "soar clean",
+        "soar clean --broken",
+        "soar clean --cache --broken",
+        "soar clean --broken-symlinks --broken",
+        "soar clean --cache --broken-symlinks --broken",
+    ] {
+        assert!(selects(command, true), "{command}");
+    }
+}
+
+#[test]
 fn headers_must_be_name_colon_value() {
     let headers = parse_headers(&["X-Token: abc".to_string()]).unwrap();
     assert_eq!(headers.get("x-token").unwrap(), "abc");

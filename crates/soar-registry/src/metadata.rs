@@ -12,9 +12,12 @@ use std::{
 
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
-use soar_config::repository::Repository;
+use soar_config::{
+    config::{is_system_mode, resolve_mode_path},
+    repository::Repository,
+};
 use soar_dl::{error::describe_request_error, http_client::SHARED_AGENT};
-use soar_utils::path::resolve_path;
+use soar_utils::error::PathResult;
 use tracing::{debug, warn};
 use ureq::http::{
     StatusCode,
@@ -147,8 +150,9 @@ pub async fn fetch_metadata(
     // A repository URL can point at a local file (`file://` or a filesystem
     // path) or a remote http(s) endpoint. Local sources are read from disk;
     // remote sources are fetched over HTTP.
-    if let Some(path) = local_metadata_path(&repo.url) {
-        return fetch_local_metadata(repo, &path?, &metadata_db, &etag, force);
+    if let Some(path) = local_metadata_path(&repo.url, is_system_mode()) {
+        let path = path.map_err(|e| RegistryError::InvalidUrl(format!("{}: {e}", repo.url)))?;
+        return fetch_local_metadata(repo, &path, &metadata_db, &etag, force);
     }
 
     let parsed_url =
@@ -219,7 +223,7 @@ pub async fn fetch_metadata(
 ///
 /// A local source that cannot be resolved, such as one naming an unset
 /// variable, is an error rather than `None`, which would treat it as remote.
-fn local_metadata_path(url: &str) -> Option<Result<PathBuf>> {
+fn local_metadata_path(url: &str, system_mode: bool) -> Option<PathResult<PathBuf>> {
     let trimmed = url.trim();
     let path = if let Some(rest) = trimmed.strip_prefix("file://") {
         rest
@@ -232,7 +236,7 @@ fn local_metadata_path(url: &str) -> Option<Result<PathBuf>> {
     } else {
         return None;
     };
-    Some(resolve_path(path).map_err(|e| RegistryError::InvalidUrl(format!("{url}: {e}"))))
+    Some(resolve_mode_path(path, system_mode))
 }
 
 /// Validates the scheme of a remote metadata URL.
