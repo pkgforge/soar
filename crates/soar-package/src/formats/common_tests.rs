@@ -428,64 +428,79 @@ fn a_foreign_file_at_the_desktop_destination_survives() {
     assert_eq!(fs::read(&occupant).unwrap(), b"mine");
 }
 
-/// Serialized: this test repoints `XDG_DATA_HOME`, so any future test
-/// touching the icons directory needs `#[serial]` too.
-#[test]
-#[serial_test::serial]
-fn a_foreign_file_at_the_icon_destination_survives() {
-    let dir = TempDir::new().unwrap();
-    let saved = std::env::var("XDG_DATA_HOME").ok();
-    // SAFETY: test-only, and serialized with the other tests that change the
-    // environment by `#[serial]`.
-    unsafe { std::env::set_var("XDG_DATA_HOME", dir.path().join("data")) };
-
-    // 64x64 is a supported dimension, so no rewrite happens: the test
-    // pins the link step, not the normalization.
-    let source = dir.path().join("noteboard.png");
-    image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64))
-        .save(&source)
-        .unwrap();
-    let occupant = dir
-        .path()
-        .join("data/icons/hicolor/64x64/apps/noteboard-soar.png");
-    fs::create_dir_all(occupant.parent().unwrap()).unwrap();
-    fs::write(&occupant, b"mine").unwrap();
-
-    symlink_icon_with_mode(&source, "noteboard", false).unwrap();
-    assert_eq!(fs::read(&occupant).unwrap(), b"mine");
-
-    if let Some(value) = saved {
-        unsafe { std::env::set_var("XDG_DATA_HOME", value) };
-    } else {
-        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+/// Only the child gets the temporary icons directory. Other tests can read
+/// XDG_DATA_HOME in parallel, even if the child panics.
+fn icon_test_root(test: &str) -> Option<std::path::PathBuf> {
+    const CHILD: &str = "SOAR_TEST_ICON_CASE";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(root.as_os_str()));
+        assert_eq!(
+            soar_utils::path::icons_dir(false),
+            root.join("data/icons/hicolor")
+        );
+        return Some(root);
     }
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // The icon resolver reads XDG_DATA_HOME as a Unicode string.
+    assert!(
+        root.to_str().is_some(),
+        "icon test requires a UTF-8 temporary directory: {root:?}"
+    );
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!("formats::common::tests::{test}"))
+        .current_dir(&root)
+        .env(CHILD, test)
+        .env("HOME", &root)
+        .env("XDG_DATA_HOME", root.join("data"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "{test} failed: {status}");
+    // An exact filter that matches zero tests also exits successfully.
+    assert!(
+        root.join("data/icons/hicolor").is_dir(),
+        "{test} did not run"
+    );
+    None
 }
 
 #[test]
-#[serial_test::serial]
-fn an_svg_icon_is_linked_as_scalable() {
-    let dir = TempDir::new().unwrap();
-    let saved = std::env::var("XDG_DATA_HOME").ok();
-    // SAFETY: test-only, and serialized with the other tests that change the
-    // environment by `#[serial]`.
-    unsafe { std::env::set_var("XDG_DATA_HOME", dir.path().join("data")) };
+fn a_foreign_file_at_the_icon_destination_survives() {
+    let Some(dir) = icon_test_root("a_foreign_file_at_the_icon_destination_survives") else {
+        return;
+    };
+    // 64x64 is a supported dimension, so no rewrite happens: the test
+    // pins the link step, not the normalization.
+    let source = dir.join("noteboard.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64))
+        .save(&source)
+        .unwrap();
+    let occupant = dir.join("data/icons/hicolor/64x64/apps/noteboard-soar.png");
+    fs::create_dir_all(occupant.parent().unwrap()).unwrap();
+    fs::write(&occupant, b"mine").unwrap();
 
-    let source = dir.path().join("noteboard.svg");
+    let link = symlink_icon_with_mode(&source, "noteboard", false).unwrap();
+    assert_eq!(link, occupant);
+    assert_eq!(fs::read(&occupant).unwrap(), b"mine");
+}
+
+#[test]
+fn an_svg_icon_is_linked_as_scalable() {
+    let Some(dir) = icon_test_root("an_svg_icon_is_linked_as_scalable") else {
+        return;
+    };
+    let source = dir.join("noteboard.svg");
     fs::write(&source, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
 
     let link = symlink_icon_with_mode(&source, "noteboard", false).unwrap();
     assert_eq!(
         link,
-        dir.path()
-            .join("data/icons/hicolor/scalable/apps/noteboard-soar.svg")
+        dir.join("data/icons/hicolor/scalable/apps/noteboard-soar.svg")
     );
     assert_eq!(fs::read_link(&link).unwrap(), source);
-
-    if let Some(value) = saved {
-        unsafe { std::env::set_var("XDG_DATA_HOME", value) };
-    } else {
-        unsafe { std::env::remove_var("XDG_DATA_HOME") };
-    }
 }
 
 #[test]
