@@ -60,6 +60,9 @@ repository example {
 }
 ```
 
+[Configuration Examples](./examples.md) shows settings, profiles and
+repositories together with packages.
+
 ## Settings
 
 The `settings` block holds how soar works. Each field shows its default.

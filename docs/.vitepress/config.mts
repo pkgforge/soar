@@ -74,6 +74,7 @@ export default defineConfig({
           items: [
             { text: 'Overview', link: '/package-management' },
             { text: 'Declarative Packages', link: '/declarative' },
+            { text: 'Configuration Examples', link: '/examples' },
             { text: 'Install Packages', link: '/install' },
             { text: 'Remove Packages', link: '/remove' },
             { text: 'Update Packages', link: '/update' },

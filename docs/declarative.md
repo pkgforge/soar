@@ -288,6 +288,12 @@ language, in `~/.config/soar/soar.stav`. Generate a starter file with:
 soar defpackages
 ```
 
+::: tip
+[Configuration Examples](./examples.md) has complete stav configurations,
+from a short package list to recipes made from data and packages built from
+source.
+:::
+
 A `packages.toml` beside `soar.stav` is still read while `soar.stav` declares
 no packages. If both declare packages, soar stops and asks you to keep one.
 `--packages` and `SOAR_PACKAGES_CONFIG` name another file, in stav or in TOML.
@@ -723,6 +729,9 @@ pinned = true
 | Security sandboxing | Full table | `pkg = { version = "1.0", sandbox = {...} }` |
 
 ## Complete Examples
+
+These examples are in TOML. For examples in stav, see
+[Configuration Examples](./examples.md).
 
 ::: code-group
 
