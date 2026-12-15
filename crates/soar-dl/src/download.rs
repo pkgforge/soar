@@ -25,7 +25,7 @@ use crate::{
         filename_from_header, filename_from_url, open_existing, open_output, open_untruncated,
         resolve_output_path,
     },
-    xattr::{finish_resume, read_usable_resume, resume_bytes, write_resume, write_resume_file},
+    xattr::{finish_resume, read_usable_resume, resume_bytes, write_resume_file},
 };
 
 /// Connections one download uses by default. Where one stream is throttled
@@ -34,6 +34,22 @@ const DEFAULT_CONNECTIONS: usize = 8;
 
 /// Bytes a single-stream read loop takes from the network per read.
 const READ_BUFFER: usize = 256 * 1024;
+
+/// Who checks whether a pre-existing file satisfies this download.
+#[derive(PartialEq, Eq)]
+pub(crate) enum Verification {
+    Standard,
+    /// The caller checks a digest. A missing or different remote size
+    /// must not cause a skipped file to be replaced before that check.
+    ExternalDigest,
+}
+
+/// Only a completed transfer gives the caller a new file to clean up.
+pub(crate) enum Transfer {
+    Downloaded,
+    Skipped,
+    Declined,
+}
 
 #[derive(Clone)]
 pub struct Download {
@@ -264,6 +280,16 @@ impl Download {
     /// assert!(path.ends_with("archive.tar.gz"));
     /// ```
     pub fn execute(self) -> Result<PathBuf, DownloadError> {
+        self.execute_with_status(Verification::Standard)
+            .map(|(path, _)| path)
+    }
+
+    /// Return the overwrite decision alongside the path for callers that
+    /// need to verify the result without deleting a file they did not write.
+    pub(crate) fn execute_with_status(
+        self,
+        verification: Verification,
+    ) -> Result<(PathBuf, Transfer), DownloadError> {
         debug!(url = self.url, "starting download");
 
         if let Some(ref cb) = self.on_progress {
@@ -272,10 +298,12 @@ impl Download {
 
         if self.output.as_deref() == Some("-") {
             trace!("output is stdout");
-            if self.expected_checksum.is_some() {
+            if self.expected_checksum.is_some() || verification == Verification::ExternalDigest {
                 return Err(DownloadError::ChecksumOnStdout);
             }
-            return self.download_to_stdout();
+            return self
+                .download_to_stdout()
+                .map(|path| (path, Transfer::Downloaded));
         }
 
         let needs_head = match self.output.as_deref() {
@@ -320,9 +348,11 @@ impl Download {
                     // Only skip if there's no resume info (complete download)
                     // If resume info exists, it's a partial download that should continue
                     if resume_info.is_none() {
-                        if self.is_complete(&output_path, head_size) {
+                        if verification == Verification::ExternalDigest
+                            || self.is_complete(&output_path, head_size)
+                        {
                             debug!(path = %output_path.display(), "file exists, skipping download");
-                            return Ok(output_path);
+                            return Ok((output_path, Transfer::Skipped));
                         }
                         warn!(path = %output_path.display(), "existing file is not a complete download, re-downloading");
                         fs::remove_file(&output_path)?;
@@ -339,7 +369,7 @@ impl Download {
                     if resume_info.is_none() {
                         if !prompt_overwrite(&output_path)? {
                             debug!(path = %output_path.display(), "user declined overwrite");
-                            return Ok(output_path);
+                            return Ok((output_path, Transfer::Declined));
                         }
                         fs::remove_file(&output_path)?;
                         resume_info = None;
@@ -402,7 +432,7 @@ impl Download {
         }
 
         debug!(path = %output_path.display(), "download completed successfully");
-        Ok(output_path)
+        Ok((output_path, Transfer::Downloaded))
     }
 
     /// Whether the file already at `path` is this download, finished: it
@@ -768,9 +798,28 @@ impl Download {
         let mut buffer = vec![0u8; READ_BUFFER];
         let mut downloaded = resume_from.unwrap_or(0);
         let mut last_checkpoint = downloaded / (1024 * 1024);
+        let checkpoint = |file: &File, downloaded| {
+            let info = ResumeInfo {
+                downloaded,
+                total,
+                etag: new_etag.clone(),
+                last_modified: None,
+                segments: None,
+            };
+            // The path may now name a different file. Mark only the one we wrote.
+            if let Err(err) = write_resume_file(file, &info) {
+                trace!(%err, "failed to save resume checkpoint");
+            }
+        };
 
         loop {
-            let n = reader.read(&mut buffer)?;
+            let n = reader.read(&mut buffer).inspect_err(|_| {
+                // Without a checkpoint even an automatic retry must treat
+                // the first partial MiB as a user file under --skip-existing.
+                if self.ghcr_blob && self.overwrite == OverwriteMode::Skip {
+                    checkpoint(&file, downloaded);
+                }
+            })?;
             if n == 0 {
                 break;
             }
@@ -778,23 +827,11 @@ impl Download {
             file.write_all(&buffer[..n])?;
             downloaded += n as u64;
 
-            let checkpoint = downloaded / (1024 * 1024);
-            if checkpoint > last_checkpoint {
-                last_checkpoint = checkpoint;
+            let completed_mib = downloaded / (1024 * 1024);
+            if completed_mib > last_checkpoint {
+                last_checkpoint = completed_mib;
                 trace!(downloaded = downloaded, "saving resume checkpoint");
-                // don't fail on filesystems without xattr support
-                if let Err(err) = write_resume(
-                    path,
-                    &ResumeInfo {
-                        downloaded,
-                        total,
-                        etag: new_etag.clone(),
-                        last_modified: None,
-                        segments: None,
-                    },
-                ) {
-                    trace!(%err, "failed to save resume checkpoint");
-                }
+                checkpoint(&file, downloaded);
             }
 
             if let Some(ref cb) = self.on_progress {

@@ -284,6 +284,18 @@ soar download --ghcr pkgforge/soar:v1.0.0
 soar download --ghcr pkgforge/soar:alpine --ghcr pkgforge/soar:slim
 ```
 
+For a single blob named by digest (`owner/image@sha256:…`), Soar checks
+the file against that digest before reporting success. Answering `n`, closing
+stdin at the prompt, or using `--skip-existing` alone keeps an existing file
+in place. A mismatch reports an error without deleting that file. Soar removes
+a newly downloaded blob that fails its digest check. Use a file for this
+download, since `-o -` cannot be verified.
+
+Soar records interrupted transfers using extended attributes. Without a
+checkpoint, `--skip-existing` treats a partial blob as an existing file, even
+on an automatic retry. If your filesystem cannot store these attributes,
+choose a new output path to retry without replacing the partial file.
+
 ::: info Automatic retry
 GHCR downloads automatically retry on rate limits (HTTP 429) or network errors, up to 5 attempts with 5-second delays.
 :::

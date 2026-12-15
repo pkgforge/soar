@@ -18,7 +18,7 @@ use tracing::{debug, trace, warn};
 use ureq::http::header::{ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, ETAG, IF_RANGE, RANGE};
 
 use crate::{
-    download::{Download, check_partial_response},
+    download::{Download, Transfer, Verification, check_partial_response},
     error::DownloadError,
     filter::Filter,
     http::strong_etag,
@@ -208,11 +208,19 @@ fn safe_layer_path(output_dir: &Path, title: &str) -> Result<PathBuf, DownloadEr
 /// so the layer is fetched again.
 fn is_cached_layer(path: &Path, layer: &OciLayer) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == layer.size)
-        && verify_layer_digest(path, &layer.digest).is_ok()
+        && verify_or_remove_layer(path, &layer.digest).is_ok()
 }
 
-/// Verifies the file at `path` against an OCI content-addressable digest
-/// (e.g. `sha256:<hex>`). On mismatch the file is removed and an error returned.
+/// Remove a bad download or cache entry only on a proven digest mismatch.
+fn verify_or_remove_layer(path: &Path, digest: &str) -> Result<(), DownloadError> {
+    let result = verify_layer_digest(path, digest);
+    if matches!(result, Err(DownloadError::DigestMismatch { .. })) {
+        std::fs::remove_file(path).ok();
+    }
+    result
+}
+
+/// Check an OCI digest without modifying the file.
 fn verify_layer_digest(path: &Path, digest: &str) -> Result<(), DownloadError> {
     let expected = digest.strip_prefix("sha256:").unwrap_or(digest);
 
@@ -235,12 +243,19 @@ fn verify_layer_digest(path: &Path, digest: &str) -> Result<(), DownloadError> {
     if got.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
-        std::fs::remove_file(path).ok();
         Err(DownloadError::DigestMismatch {
             expected: expected.to_string(),
             got,
         })
     }
+}
+
+/// Only a managed installation can discard an incomplete cache entry
+/// without permission to overwrite a user-selected output.
+#[derive(Clone, Copy)]
+enum OutputPolicy {
+    User(OverwriteMode),
+    InstallCache,
 }
 
 #[derive(Clone)]
@@ -249,7 +264,7 @@ pub struct OciDownload {
     api: String,
     filter: Filter,
     output: Option<String>,
-    overwrite: OverwriteMode,
+    policy: OutputPolicy,
     extract: bool,
     extract_to: Option<PathBuf>,
     parallel: usize,
@@ -286,7 +301,7 @@ impl OciDownload {
             reference,
             filter: Filter::default(),
             output: None,
-            overwrite: OverwriteMode::Prompt,
+            policy: OutputPolicy::User(OverwriteMode::Prompt),
             extract: false,
             extract_to: None,
             parallel: 1,
@@ -359,7 +374,7 @@ impl OciDownload {
     /// ```
     ///  Returns the modified downloader with the given overwrite mode.
     pub fn overwrite(mut self, mode: OverwriteMode) -> Self {
-        self.overwrite = mode;
+        self.policy = OutputPolicy::User(mode);
         self
     }
 
@@ -448,6 +463,30 @@ impl OciDownload {
     {
         self.on_progress = Some(Arc::new(f));
         self
+    }
+
+    /// Download into a managed installation directory instead of a user
+    /// output. This replaces any output and overwrite settings for this call.
+    /// A valid blob is reused and a partial transfer with a checkpoint
+    /// resumes. Without a checkpoint, a digest mismatch authorizes fetching
+    /// a replacement. Never use this for user-selected files.
+    ///
+    /// The download path must be representable as UTF-8. Reject an empty
+    /// or unrepresentable directory before creating it or contacting the registry.
+    pub fn execute_for_install(mut self, directory: &Path) -> Result<Vec<PathBuf>, DownloadError> {
+        let directory = directory
+            .to_str()
+            .filter(|dir| !dir.is_empty())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "expected a non-empty UTF-8 installation directory",
+                )
+            })?;
+        std::fs::create_dir_all(directory)?;
+        self.output = Some(directory.to_owned());
+        self.policy = OutputPolicy::InstallCache;
+        self.execute()
     }
 
     /// Downloads the OCI reference according to the configured options and returns the downloaded file paths.
@@ -817,14 +856,17 @@ impl OciDownload {
 
     /// Downloads the single blob identified by the downloader's reference into the configured output location.
     ///
-    /// The resulting file is written using the configured output path (or a name derived from the reference if no output is set), and download options such as overwrite mode and the registered progress callback are respected.
+    /// Returns a path only after checking the digest. A skipped file or a
+    /// declined overwrite leaves the existing file intact, even on a digest
+    /// mismatch. A bad new download is removed. Output to stdout is rejected
+    /// because it cannot be verified.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use soar_dl::oci::OciDownload;
     ///
-    /// let dl = OciDownload::new("ghcr.io/org/package:tag");
+    /// let dl = OciDownload::new("ghcr.io/org/package@sha256:deadbeef");
     /// let paths = dl.download_blob().unwrap();
     /// assert_eq!(paths.len(), 1);
     /// let downloaded = &paths[0];
@@ -839,6 +881,9 @@ impl OciDownload {
             .unwrap_or(&self.reference.tag);
 
         let output = match self.output.as_deref() {
+            Some(dir) if matches!(self.policy, OutputPolicy::InstallCache) => {
+                safe_layer_path(Path::new(dir), filename)?
+            }
             Some(dir) if dir.ends_with('/') || Path::new(dir).is_dir() => {
                 Path::new(dir).join(filename)
             }
@@ -855,7 +900,10 @@ impl OciDownload {
 
         let dl = Download::new(url)
             .output(output.to_string_lossy())
-            .overwrite(self.overwrite)
+            .overwrite(match self.policy {
+                OutputPolicy::User(mode) => mode,
+                OutputPolicy::InstallCache => OverwriteMode::Skip,
+            })
             .ghcr_blob();
 
         let dl = if let Some(connections) = self.connections {
@@ -871,10 +919,24 @@ impl OciDownload {
             dl
         };
 
-        let path = dl.execute()?;
-
-        verify_layer_digest(&path, &self.reference.tag)?;
-
+        let (path, transfer) = dl
+            .clone()
+            .execute_with_status(Verification::ExternalDigest)?;
+        let path = match transfer {
+            Transfer::Downloaded => path,
+            Transfer::Skipped | Transfer::Declined => {
+                match verify_layer_digest(&path, &self.reference.tag) {
+                    Ok(()) => return Ok(vec![path]),
+                    Err(DownloadError::DigestMismatch {
+                        ..
+                    }) if matches!(self.policy, OutputPolicy::InstallCache) => {
+                        dl.overwrite(OverwriteMode::Force).execute()?
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        };
+        verify_or_remove_layer(&path, &self.reference.tag)?;
         Ok(vec![path])
     }
 
@@ -1085,7 +1147,7 @@ fn download_layer_impl(
         }
     }
 
-    verify_layer_digest(path, &layer.digest)?;
+    verify_or_remove_layer(path, &layer.digest)?;
 
     if is_elf(path) {
         trace!(path = %path.display(), "setting executable permissions on ELF binary");

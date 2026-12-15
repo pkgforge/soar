@@ -22,6 +22,8 @@ pub struct ServeOptions {
     /// Close the connection mid-body once this many bytes of it are out, as
     /// an interrupted transfer would.
     pub close_after_bytes: Option<usize>,
+    /// Interrupt the first GET only, then serve a retry normally.
+    pub close_first_get_after: Option<usize>,
     /// Close any range request whose start offset lies at or within the
     /// second field's bytes after a multiple of the first, then serve the
     /// rest whole, as a link that repeatedly cuts the first stretch of every
@@ -45,6 +47,7 @@ impl Default for ServeOptions {
             ignore_ranges: false,
             lie_about_ranges: false,
             close_after_bytes: None,
+            close_first_get_after: None,
             truncate_periodic: None,
             oversend: None,
             refuse_head: false,
@@ -115,10 +118,14 @@ fn respond(
             }
         }
     }
-    requests
-        .lock()
-        .unwrap()
-        .push(format!("{method} {path} range={range:?}"));
+    let close_after = {
+        let mut requests = requests.lock().unwrap();
+        let first_get = options.close_first_get_after.filter(|_| {
+            method == "GET" && !requests.iter().any(|request| request.starts_with("GET "))
+        });
+        requests.push(format!("{method} {path} range={range:?}"));
+        first_get.or(options.close_after_bytes)
+    };
 
     if options.refuse_head && method == "HEAD" {
         // Dropping the stream without a response is the refusal.
@@ -193,7 +200,7 @@ fn respond(
         // Dropping the stream here is the interruption.
         return;
     }
-    match options.close_after_bytes {
+    match close_after {
         Some(limit) if limit < body.len() => {
             let _ = stream.write_all(&body[..limit]);
             // Dropping the stream here is the interruption.

@@ -1,6 +1,7 @@
 use std::io::Write;
 
 use super::*;
+use crate::xattr::write_resume;
 
 fn temp_with(contents: &[u8]) -> tempfile::NamedTempFile {
     let mut f = tempfile::NamedTempFile::new().unwrap();

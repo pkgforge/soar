@@ -1281,10 +1281,8 @@ impl PackageInstaller {
         if self.package.ghcr_pkg.is_some() {
             trace!(url = url.as_str(), "using OCI/GHCR download");
             let mut dl = OciDownload::new(url.as_str())
-                .output(output_path.to_string_lossy())
                 .parallel(self.config.ghcr_concurrency.unwrap_or(8))
-                .connections(self.config.download_concurrency.unwrap_or(8))
-                .overwrite(OverwriteMode::Skip);
+                .connections(self.config.download_concurrency.unwrap_or(8));
 
             if let Some(ref cb) = self.progress_callback {
                 let cb = cb.clone();
@@ -1316,7 +1314,7 @@ impl PackageInstaller {
                         })
                         .into());
                 }
-                match dl.clone().execute() {
+                match dl.clone().execute_for_install(output_path) {
                     Ok(_) => {
                         debug!("OCI download completed successfully");
                         break;

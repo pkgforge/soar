@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn verify_layer_digest_accepts_correct_and_rejects_wrong() {
+fn verify_or_remove_layer_accepts_correct_and_rejects_wrong() {
     use std::io::Write;
 
     let dir = tempfile::tempdir().unwrap();
@@ -19,10 +19,10 @@ fn verify_layer_digest_accepts_correct_and_rejects_wrong() {
         .map(|b| format!("{b:02x}"))
         .collect();
 
-    assert!(verify_layer_digest(&path, &format!("sha256:{hex}")).is_ok());
+    assert!(verify_or_remove_layer(&path, &format!("sha256:{hex}")).is_ok());
     assert!(path.exists());
 
-    match verify_layer_digest(&path, "sha256:00ff") {
+    match verify_or_remove_layer(&path, "sha256:00ff") {
         Err(DownloadError::DigestMismatch {
             ..
         }) => {}
@@ -630,6 +630,269 @@ fn a_blob_lands_in_an_output_directory_under_the_package_name() {
         .unwrap();
     assert_eq!(paths, vec![dir.path().join("repo")]);
     assert_eq!(std::fs::read(&paths[0]).unwrap(), bytes);
+}
+
+fn check_preserved_blob(mode: OverwriteMode, local: &[u8]) {
+    let remote = b"blob";
+    let digest = format!("sha256:{}", sha256_hex(remote));
+    let (base, requests) = crate::test_server::serve_with(
+        vec![(format!("/v2/org/repo/blobs/{digest}"), remote.to_vec())],
+        Default::default(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    std::fs::write(&path, local).unwrap();
+    let result = OciDownload::new(format!("org/repo@{digest}").as_str())
+        .api(format!("{base}/v2"))
+        .output(dir.path().to_string_lossy())
+        .overwrite(mode)
+        .execute();
+
+    assert_eq!(std::fs::read(&path).unwrap(), local);
+    if local == remote {
+        assert_eq!(result.unwrap(), [path]);
+    } else {
+        assert!(
+            matches!(result, Err(DownloadError::DigestMismatch { .. })),
+            "{result:?}"
+        );
+    }
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn skipping_a_blob_checks_the_digest_without_replacing_different_bytes() {
+    check_preserved_blob(OverwriteMode::Skip, b"mine");
+}
+
+#[test]
+fn skipping_a_blob_keeps_a_file_of_another_size() {
+    check_preserved_blob(OverwriteMode::Skip, b"my file");
+}
+
+#[test]
+fn skipping_a_matching_blob_needs_no_remote_size_check() {
+    check_preserved_blob(OverwriteMode::Skip, b"blob");
+}
+
+#[test]
+fn refusing_blob_overwrite_preserves_the_file() {
+    use std::process::{Command, Stdio};
+
+    // Exercise both a negative answer and EOF without sharing stdin with other tests.
+    if std::env::var_os("SOAR_DL_TEST_BLOB_PROMPT").is_some() {
+        check_preserved_blob(OverwriteMode::Prompt, b"mine");
+        return;
+    }
+    for answer in ["n\n", ""] {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "oci::tests::refusing_blob_overwrite_preserves_the_file",
+                "--nocapture",
+            ])
+            .env("SOAR_DL_TEST_BLOB_PROMPT", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && out.contains("Overwrite "),
+            "{answer:?}: {out}"
+        );
+    }
+}
+
+fn check_cached_blob(existing: &[u8]) {
+    let bytes = b"complete";
+    let digest = format!("sha256:{}", sha256_hex(bytes));
+    let (base, requests) = crate::test_server::serve_with(
+        vec![(format!("/v2/org/repo/blobs/{digest}"), bytes.to_vec())],
+        Default::default(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    std::fs::write(&path, existing).unwrap();
+    let download = OciDownload::new(format!("org/repo@{digest}").as_str())
+        .api(format!("{base}/v2"))
+        .connections(1);
+
+    assert_eq!(
+        download.clone().execute_for_install(dir.path()).unwrap(),
+        std::slice::from_ref(&path)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    // The completed cache entry is reusable without a second transfer.
+    assert_eq!(download.execute_for_install(dir.path()).unwrap(), [path]);
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_cached_blob_without_a_resume_marker_recovers_from_an_interrupted_write() {
+    check_cached_blob(b"comp");
+}
+
+#[test]
+fn a_cached_blob_of_the_right_size_still_needs_the_right_digest() {
+    check_cached_blob(b"mismatch");
+}
+
+#[test]
+fn a_file_blocking_the_blob_cache_directory_is_not_a_cache_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let occupied = dir.path().join("occupied");
+    std::fs::write(&occupied, b"mine").unwrap();
+    let (base, requests) = crate::test_server::serve_with(vec![], Default::default());
+
+    let result = OciDownload::new("org/repo@sha256:deadbeef")
+        .api(format!("{base}/v2"))
+        .execute_for_install(&occupied);
+
+    assert_eq!(std::fs::read(&occupied).unwrap(), b"mine");
+    assert!(matches!(result, Err(DownloadError::Io(_))), "{result:?}");
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_lossy_alias_is_never_used_for_an_install_cache() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join(OsStr::from_bytes(b"cache-\xff"));
+    let other = dir.path().join("cache-\u{fffd}");
+    std::fs::write(&other, b"mine").unwrap();
+    let (base, requests) = crate::test_server::serve_with(vec![], Default::default());
+    let result = OciDownload::new("org/repo@sha256:deadbeef")
+        .api(format!("{base}/v2"))
+        .execute_for_install(&cache);
+
+    assert_eq!(std::fs::read(other).unwrap(), b"mine");
+    assert!(!cache.exists());
+    assert!(
+        matches!(result, Err(DownloadError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+    );
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_replaced_blob_cache_directory_is_not_a_download_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let target = cache.clone();
+    let (base, requests) = crate::test_server::serve_with(vec![], Default::default());
+    let result = OciDownload::new("org/repo@sha256:deadbeef")
+        .api(format!("{base}/v2"))
+        .progress(move |event| {
+            if matches!(event, Progress::Preparing) && target.is_dir() {
+                std::fs::remove_dir(&target).unwrap();
+                std::fs::write(&target, b"mine").unwrap();
+            }
+        })
+        .execute_for_install(&cache);
+
+    assert_eq!(std::fs::read(cache).unwrap(), b"mine");
+    assert!(matches!(result, Err(DownloadError::Io(_))), "{result:?}");
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+fn interrupted_blob(path: &Path, etag: Option<&str>) -> (OciDownload, Arc<Mutex<Vec<String>>>) {
+    let bytes = b"complete";
+    let digest = format!("sha256:{}", sha256_hex(bytes));
+    let (base, requests) = crate::test_server::serve_with(
+        vec![(format!("/v2/org/repo/blobs/{digest}"), bytes.to_vec())],
+        crate::test_server::ServeOptions {
+            etag: etag.map(String::from),
+            close_first_get_after: Some(3),
+            ..Default::default()
+        },
+    );
+    let dl = OciDownload::new(format!("org/repo@{digest}").as_str())
+        .api(format!("{base}/v2"))
+        .output(path.to_string_lossy())
+        .connections(1)
+        .overwrite(OverwriteMode::Skip);
+    (dl, requests)
+}
+
+#[test]
+fn an_early_blob_disconnect_can_be_retried_with_skip_existing() {
+    for etag in [Some("\"version\""), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blob");
+        let (dl, requests) = interrupted_blob(&path, etag);
+        assert!(dl.clone().execute().unwrap_err().is_transient());
+        if matches!(crate::xattr::resume_bytes(&File::open(&path).unwrap()), Err(e) if e.kind() == std::io::ErrorKind::Unsupported)
+        {
+            assert!(matches!(
+                dl.execute(),
+                Err(DownloadError::DigestMismatch { .. })
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), b"com");
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            continue;
+        }
+
+        dl.execute().unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"complete");
+        assert!(read_usable_resume(&path).is_none());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_eq!(
+            requests[1].contains("range=Some((3, None))"),
+            etag.is_some()
+        );
+    }
+}
+
+#[test]
+fn an_early_blob_disconnect_never_marks_a_replacement_file_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blob");
+    let partial = dir.path().join("moved");
+    let (dl, requests) = interrupted_blob(&path, Some("\"version\""));
+    let original = path.clone();
+    let moved = partial.clone();
+    let dl = dl.progress(move |event| {
+        if matches!(event, Progress::Chunk { .. }) && !moved.exists() {
+            std::fs::rename(&original, &moved).unwrap();
+            std::fs::write(&original, b"mine").unwrap();
+        }
+    });
+    assert!(dl.clone().execute().unwrap_err().is_transient());
+    assert!(read_usable_resume(&path).is_none());
+    assert!(matches!(
+        dl.execute(),
+        Err(DownloadError::DigestMismatch { .. })
+    ));
+    assert_eq!(std::fs::read(path).unwrap(), b"mine");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    if crate::xattr::resume_bytes(&File::open(&partial).unwrap()).is_ok() {
+        assert_eq!(read_usable_resume(&partial).unwrap().downloaded, 3);
+    }
+}
+
+#[test]
+fn a_blob_needing_verification_cannot_be_sent_to_stdout() {
+    let (base, requests) = crate::test_server::serve_with(vec![], Default::default());
+    let result = OciDownload::new("org/repo@sha256:deadbeef")
+        .api(format!("{base}/v2"))
+        .output("-")
+        .execute();
+    assert!(
+        matches!(result, Err(DownloadError::ChecksumOnStdout)),
+        "{result:?}"
+    );
+    assert!(requests.lock().unwrap().is_empty());
 }
 
 #[test]
