@@ -549,7 +549,56 @@ fn skip_keeps_existing_output_on_interrupted_replacement() {
 }
 
 #[test]
+fn force_restarts_without_destroying_a_checkpoint_on_failure() {
+    let (base, requests) = crate::test_server::serve_with(
+        vec![("/file".into(), body())],
+        crate::test_server::ServeOptions {
+            close_first_get_after: Some(100),
+            ..Default::default()
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("file");
+    fs::write(&out, b"old").unwrap();
+    let info = ResumeInfo {
+        downloaded: 3,
+        total: body().len() as u64,
+        etag: Some("\"test-etag\"".into()),
+        last_modified: None,
+        segments: None,
+    };
+    if write_resume(&out, &info).is_err() {
+        eprintln!("skipping: filesystem lacks user xattrs");
+        return;
+    }
+    let dl = Download::new(format!("{base}/file"))
+        .output(out.to_string_lossy())
+        .connections(1)
+        .overwrite(OverwriteMode::Force);
+
+    assert!(dl.clone().execute().is_err());
+    assert_eq!(fs::read(&out).unwrap(), b"old");
+    assert_eq!(read_usable_resume(&out).unwrap().downloaded, 3);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    dl.execute().unwrap();
+    assert_eq!(fs::read(&out).unwrap(), body());
+    assert!(read_usable_resume(&out).is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|r| r.ends_with("range=None")));
+}
+
+#[test]
 fn skip_keeps_existing_output_on_bad_replacement_checksum() {
+    check_bad_replacement_checksum(OverwriteMode::Skip);
+}
+
+#[test]
+fn force_keeps_existing_output_on_bad_replacement_checksum() {
+    check_bad_replacement_checksum(OverwriteMode::Force);
+}
+
+fn check_bad_replacement_checksum(mode: OverwriteMode) {
     let base = crate::test_server::serve(vec![("/file".into(), body())]);
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("file");
@@ -557,7 +606,7 @@ fn skip_keeps_existing_output_on_bad_replacement_checksum() {
 
     let result = Download::new(format!("{base}/file"))
         .output(out.to_string_lossy())
-        .overwrite(OverwriteMode::Skip)
+        .overwrite(mode)
         .checksum("bad checksum")
         .execute();
 
@@ -651,6 +700,67 @@ fn skip_extracts_replacements_by_original_name_without_overwriting_the_archive()
             assert_eq!(fs::read(&out).unwrap(), b"original");
         }
     }
+}
+
+fn force_extract(dir: &Path, name: &str) -> Result<PathBuf, DownloadError> {
+    let base = crate::test_server::serve(vec![("/file".into(), compressed_payload())]);
+    Download::new(format!("{base}/file"))
+        .output(dir.join(name).to_string_lossy())
+        .overwrite(OverwriteMode::Force)
+        .extract(true)
+        .execute()
+}
+
+#[test]
+fn force_extracts_over_members_from_an_earlier_run() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("tool.gz"), b"original").unwrap();
+    fs::write(dir.path().join("tool"), b"earlier").unwrap();
+
+    force_extract(dir.path(), "tool.gz").unwrap();
+
+    assert_eq!(
+        fs::read(dir.path().join("tool.gz")).unwrap(),
+        compressed_payload()
+    );
+    assert_eq!(fs::read(dir.path().join("tool")).unwrap(), b"expanded");
+}
+
+#[test]
+fn force_replaces_a_member_symlink_without_writing_through_it() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("tool.gz"), b"original").unwrap();
+    fs::write(dir.path().join("target"), b"keep").unwrap();
+    std::os::unix::fs::symlink("target", dir.path().join("tool")).unwrap();
+
+    force_extract(dir.path(), "tool.gz").unwrap();
+
+    assert!(!dir.path().join("tool").is_symlink());
+    assert_eq!(fs::read(dir.path().join("tool")).unwrap(), b"expanded");
+    assert_eq!(fs::read(dir.path().join("target")).unwrap(), b"keep");
+}
+
+#[test]
+fn force_never_extracts_over_its_own_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("tool"), b"original").unwrap();
+
+    assert!(force_extract(dir.path(), "tool").is_err());
+
+    assert_eq!(fs::read(dir.path().join("tool")).unwrap(), b"original");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn force_keeps_a_directory_where_a_member_file_would_go() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("tool.gz"), b"original").unwrap();
+    fs::create_dir(dir.path().join("tool")).unwrap();
+
+    assert!(force_extract(dir.path(), "tool.gz").is_err());
+
+    assert_eq!(fs::read(dir.path().join("tool.gz")).unwrap(), b"original");
+    assert!(dir.path().join("tool").is_dir());
 }
 
 #[test]

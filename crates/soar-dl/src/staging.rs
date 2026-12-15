@@ -65,6 +65,21 @@ impl StagedOutput {
         &self.path
     }
 
+    /// The destination as an extraction resolves it: a canonical parent,
+    /// without following a link at the final component.
+    pub(crate) fn canonical_destination(&self) -> io::Result<PathBuf> {
+        let parent = self
+            .destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let name = self
+            .destination
+            .file_name()
+            .ok_or_else(|| io::Error::other("destination has no file name"))?;
+        Ok(parent.canonicalize()?.join(name))
+    }
+
     /// Only inherit ordinary permission bits from a regular file, never a symlink.
     pub(crate) fn previous_permissions(&self) -> Option<Permissions> {
         self.previous?.mode.map(Permissions::from_mode)
@@ -105,6 +120,7 @@ impl StagedOutput {
 pub(crate) struct GuardedExtraction {
     dir: PathBuf,
     reserved: HashSet<PathBuf>,
+    replace: bool,
     publish: Mutex<()>,
 }
 
@@ -134,8 +150,16 @@ impl GuardedExtraction {
         Ok(Self {
             dir,
             reserved,
+            replace: false,
             publish: Mutex::new(()),
         })
+    }
+
+    /// An explicit overwrite lets members replace existing files and links.
+    /// Reserved paths and file and directory mismatches still collide.
+    pub(crate) fn replacing_files(mut self) -> Self {
+        self.replace = true;
+        self
     }
 
     pub(crate) fn unpack(&self, archive: &Path) -> Result<(), DownloadError> {
@@ -169,24 +193,28 @@ impl GuardedExtraction {
                 if self.reserved.contains(&path) {
                     return Err(collision(&path).into());
                 }
+                let is_dir = entry.file_type()?.is_dir();
                 match path.symlink_metadata() {
-                    Ok(meta) if meta.is_dir() && entry.file_type()?.is_dir() => {
-                        dirs.push((entry.path(), path))
+                    Ok(meta) if meta.is_dir() && is_dir => dirs.push((entry.path(), path)),
+                    Ok(meta) if self.replace && !meta.is_dir() && !is_dir => {
+                        pending.push((entry.path(), path, true))
                     }
                     Ok(_) => return Err(collision(&path).into()),
-                    Err(e) if e.kind() == ErrorKind::NotFound => pending.push((entry.path(), path)),
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        pending.push((entry.path(), path, false))
+                    }
                     Err(e) => return Err(e.into()),
                 }
             }
         }
-        for (src, dst) in pending {
-            publish_member(&src, &dst)?;
+        for (src, dst, replace) in pending {
+            publish_member(&src, &dst, replace)?;
         }
         Ok(())
     }
 }
 
-fn publish_member(src: &Path, dst: &Path) -> io::Result<()> {
+fn publish_member(src: &Path, dst: &Path, replace: bool) -> io::Result<()> {
     // Moving an entry needs write access to its staged parent. A directory
     // crossing parents also needs it on itself to update its `..` entry.
     let parent = src
@@ -194,9 +222,13 @@ fn publish_member(src: &Path, dst: &Path) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing staging parent"))?;
     with_directory_write(parent, || {
         with_directory_write(src, || {
-            tempfile::TempPath::try_from_path(src)?
-                .persist_noclobber(dst)
-                .map_err(|e| e.error)
+            let member = tempfile::TempPath::try_from_path(src)?;
+            if replace {
+                member.persist(dst)
+            } else {
+                member.persist_noclobber(dst)
+            }
+            .map_err(|e| e.error)
         })
     })
 }

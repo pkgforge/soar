@@ -17,7 +17,7 @@ fn publishing_read_only_directories_preserves_modes_and_never_replaces_an_existi
             fs::set_permissions(&dst, Permissions::from_mode(0o500)).unwrap();
         }
 
-        let result = publish_member(&src, &dst);
+        let result = publish_member(&src, &dst, false);
         let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o7777;
         if collision {
             assert_eq!(result.unwrap_err().kind(), ErrorKind::AlreadyExists);
@@ -40,7 +40,7 @@ fn merging_a_read_only_staged_directory_only_needs_write_on_the_staged_side() {
     fs::write(source.join("payload"), b"new").unwrap();
     fs::write(target.join("mine"), b"old").unwrap();
     fs::set_permissions(&source, Permissions::from_mode(0o555)).unwrap();
-    let result = publish_member(&source.join("payload"), &target.join("payload"));
+    let result = publish_member(&source.join("payload"), &target.join("payload"), false);
     assert_eq!(
         source.metadata().unwrap().permissions().mode() & 0o777,
         0o555

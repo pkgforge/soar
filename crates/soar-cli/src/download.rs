@@ -308,11 +308,12 @@ async fn handle_oci_download(ctx: &DownloadContext, reference: &str) -> SoarResu
         cb(p);
     });
 
+    let mut attempt = dl.into_attempts();
     let mut retries = 0;
     let max_retries = 5;
 
     loop {
-        match dl.clone().execute() {
+        match attempt() {
             Ok(_) => {
                 info!("Download completed successfully");
                 break;

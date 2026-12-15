@@ -19,7 +19,7 @@ use tracing::{debug, trace, warn};
 use ureq::http::header::{ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, ETAG, IF_RANGE, RANGE};
 
 use crate::{
-    download::{Download, DownloadTarget, Transfer, check_partial_response, prompt_overwrite},
+    download::{BlobApproval, Download, DownloadTarget, check_partial_response, prompt_overwrite},
     error::DownloadError,
     filter::Filter,
     http::strong_etag,
@@ -217,7 +217,7 @@ fn is_cached_layer(path: &Path, layer: &OciLayer) -> bool {
 }
 
 /// Remove a bad download or cache entry only on a proven digest mismatch.
-fn verify_or_remove_layer(path: &Path, digest: &str) -> Result<(), DownloadError> {
+pub(crate) fn verify_or_remove_layer(path: &Path, digest: &str) -> Result<(), DownloadError> {
     let result = verify_layer_digest(path, digest);
     if matches!(result, Err(DownloadError::DigestMismatch { .. })) {
         std::fs::remove_file(path).ok();
@@ -226,7 +226,7 @@ fn verify_or_remove_layer(path: &Path, digest: &str) -> Result<(), DownloadError
 }
 
 /// Check an OCI digest without modifying the file.
-fn verify_layer_digest(path: &Path, digest: &str) -> Result<(), DownloadError> {
+pub(crate) fn verify_layer_digest(path: &Path, digest: &str) -> Result<(), DownloadError> {
     let expected = digest.strip_prefix("sha256:").unwrap_or(digest);
 
     let got = layer_hash(File::open(path)?)?;
@@ -677,6 +677,25 @@ impl OciDownload {
     /// assert!(!paths.is_empty());
     /// ```
     pub fn execute(self) -> Result<Vec<PathBuf>, DownloadError> {
+        self.attempt(&mut None)
+    }
+
+    /// Return a callable for one operation with caller-paced retries.
+    /// After a transient failure, another call can reuse a direct blob's
+    /// overwrite confirmation only for the same unchanged file. A terminal
+    /// result clears that confirmation. Manifest layers keep their own policy.
+    pub fn into_attempts(self) -> impl FnMut() -> Result<Vec<PathBuf>, DownloadError> {
+        let mut approval = None;
+        move || {
+            let result = self.attempt(&mut approval);
+            if !result.as_ref().is_err_and(|err| err.is_transient()) {
+                approval = None;
+            }
+            result
+        }
+    }
+
+    fn attempt(&self, approval: &mut Option<BlobApproval>) -> Result<Vec<PathBuf>, DownloadError> {
         debug!(
             registry = self.reference.registry,
             package = self.reference.package,
@@ -690,7 +709,7 @@ impl OciDownload {
 
         if self.reference.tag.starts_with("sha256:") {
             trace!("tag is digest, downloading blob directly");
-            return self.download_blob();
+            return self.download_blob_attempt(approval);
         }
 
         let manifest = self.fetch_manifest()?;
@@ -987,8 +1006,9 @@ impl OciDownload {
     ///
     /// Returns a path only after checking the digest. A skipped file or a
     /// declined overwrite leaves the existing file intact, even on a digest
-    /// mismatch. A bad new download is removed. Output to stdout is rejected
-    /// because it cannot be verified.
+    /// mismatch. Forced and confirmed replacements are verified before they
+    /// take the place of the old file. A bad new download is removed. Output
+    /// to stdout is rejected because it cannot be verified.
     ///
     /// # Examples
     ///
@@ -1002,6 +1022,13 @@ impl OciDownload {
     /// println!("Downloaded to: {:?}", downloaded);
     /// ```
     pub fn download_blob(&self) -> Result<Vec<PathBuf>, DownloadError> {
+        self.download_blob_attempt(&mut None)
+    }
+
+    fn download_blob_attempt(
+        &self,
+        approval: &mut Option<BlobApproval>,
+    ) -> Result<Vec<PathBuf>, DownloadError> {
         let filename = self
             .reference
             .package
@@ -1027,12 +1054,13 @@ impl OciDownload {
             &self.reference.tag,
         );
 
+        let (target, mode) = match self.policy {
+            OutputPolicy::User(mode) => (DownloadTarget::User, mode),
+            OutputPolicy::InstallCache => (DownloadTarget::Install, OverwriteMode::Skip),
+        };
         let dl = Download::new(url)
             .output(output.to_string_lossy())
-            .overwrite(match self.policy {
-                OutputPolicy::User(mode) => mode,
-                OutputPolicy::InstallCache => OverwriteMode::Skip,
-            })
+            .overwrite(mode)
             .ghcr_blob();
 
         let dl = if let Some(connections) = self.connections {
@@ -1048,24 +1076,7 @@ impl OciDownload {
             dl
         };
 
-        let (path, transfer) = dl
-            .clone()
-            .execute_with_status(DownloadTarget::ExternalDigest)?;
-        let path = match transfer {
-            Transfer::Downloaded => path,
-            Transfer::Skipped | Transfer::Declined => {
-                match verify_layer_digest(&path, &self.reference.tag) {
-                    Ok(()) => return Ok(vec![path]),
-                    Err(DownloadError::DigestMismatch {
-                        ..
-                    }) if matches!(self.policy, OutputPolicy::InstallCache) => {
-                        dl.overwrite(OverwriteMode::Force).execute()?
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-        };
-        verify_or_remove_layer(&path, &self.reference.tag)?;
+        let path = dl.execute_to(target, Some(&self.reference.tag), approval)?;
         Ok(vec![path])
     }
 

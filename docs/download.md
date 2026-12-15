@@ -295,6 +295,12 @@ each replacement before publishing it, so a failed transfer or digest
 check leaves the original file intact. Replacements keep the file's
 ordinary permission bits. Completed ELF binaries get mode `0755`.
 
+With `--extract`, extracted files do not replace existing files unless you
+use `--force-overwrite`. With it, they replace existing files and symbolic
+links of the same name. Soar replaces a link itself and never writes
+through it. Extraction still stops if a file and a directory share a name
+or if a file would replace one of the image's layer files.
+
 Soar stages each layer in a private directory beside its destination.
 After a network interruption it can save a checkpoint at the destination
 for a new layer or extend a matching partial download. A checkpoint does
@@ -310,8 +316,12 @@ For a single blob named by digest (`owner/image@sha256:…`), Soar checks
 the file against that digest before reporting success. Answering `n`, closing
 stdin at the prompt, or using `--skip-existing` keeps an existing file
 in place. A mismatch reports an error without deleting that file. Soar removes
-a newly downloaded blob that fails its digest check. Use a file for this
-download, since `-o -` cannot be verified.
+a newly downloaded blob that fails its digest check. When you approve a
+replacement or force it, Soar checks the new blob's SHA-256 digest before
+replacing the old file. If a transfer fails temporarily, an automatic retry
+reuses your confirmation only for the same unchanged file. If that file
+changes, the retry stops. Use a file for this download, since `-o -` cannot
+be verified.
 
 Soar records interrupted transfers using extended attributes. Without a
 checkpoint, `--skip-existing` treats a partial blob as an existing file, even
@@ -483,10 +493,10 @@ binaries get mode `0755`. A failed transfer or checksum check leaves the
 original in place. With `--extract`, extracting that replacement stops on a
 file collision. OCI downloads use the digest rules described above.
 
-A staged HTTP replacement does not resume across attempts. If Soar is
-killed, its private `.tmp*` staging directory can remain beside the file.
-This does not affect ordinary HTTP downloads with a usable checkpoint
-at the output path.
+Staged HTTP and direct blob replacements do not resume across attempts.
+If Soar is killed, a private `.tmp*` staging directory can remain beside
+the file. A usable checkpoint at the output path still lets you resume
+in place without a prompt unless you force a fresh download.
 
 ```sh
 # Skip files that already exist
@@ -498,7 +508,19 @@ soar download --github pkgforge/soar --regex 'linux' --skip-existing
 
 ### Force Overwrite
 
-Use `--force-overwrite` to start over without prompting. It cannot be combined with `--skip-existing`.
+Use `--force-overwrite` to start over without prompting. It cannot be
+combined with `--skip-existing`.
+
+For HTTP and direct OCI blobs, answering `y`, using `--force-overwrite` or
+allowing replacement with `--yes` keeps the old file in place until the
+new download, required checks and any requested HTTP extraction succeed.
+This needs space for both files. The replacement keeps a regular file's
+ordinary permission bits, except that ELF binaries get mode `0755`.
+With `--extract`, extracted files replace existing files and symbolic links
+of the same name, so you can extract a new release over an old one. Soar
+replaces a link itself and never writes through it. Extraction stops if a
+file and a directory share a name or if a file would replace the downloaded
+archive itself.
 
 ```sh
 # Force overwrite

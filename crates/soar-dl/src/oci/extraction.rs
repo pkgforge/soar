@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{DownloadError, LayerOutput, OciDownload, OutputPolicy, PlannedLayer};
-use crate::staging::GuardedExtraction;
+use crate::{staging::GuardedExtraction, types::OverwriteMode};
 
 pub(super) enum Extraction {
     Install(PathBuf),
@@ -32,7 +32,14 @@ impl Extraction {
             .filter_map(|plan| plan.path.file_name())
             .map(|name| output.join(name))
             .collect();
-        Ok(Some(Self::User(GuardedExtraction::new(target, reserved)?)))
+        let extraction = GuardedExtraction::new(target, reserved)?;
+        Ok(Some(Self::User(
+            if matches!(dl.policy, OutputPolicy::User(OverwriteMode::Force)) {
+                extraction.replacing_files()
+            } else {
+                extraction
+            },
+        )))
     }
 
     pub(super) fn unpack(&self, archive: &Path) -> Result<(), DownloadError> {

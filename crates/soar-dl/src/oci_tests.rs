@@ -653,6 +653,34 @@ fn manifest_extraction_reserves_existing_and_planned_layer_names() {
 }
 
 #[test]
+fn manifest_extraction_replaces_earlier_members_only_when_forced() {
+    let archive = gzip(b"expanded");
+    let source = layer("tool.gz", &archive);
+    for parallel in [1, 3] {
+        for mode in [OverwriteMode::Force, OverwriteMode::Skip] {
+            let dir = tempfile::tempdir().unwrap();
+            let member = dir.path().join("tool");
+            std::fs::write(&member, b"earlier").unwrap();
+            let (dl, _) = manifest_download(
+                dir.path(),
+                &[&source],
+                &[(&source, &archive)],
+                parallel,
+                mode,
+            );
+            let result = dl.extract(true).execute();
+            if mode == OverwriteMode::Force {
+                result.unwrap();
+                assert_eq!(std::fs::read(&member).unwrap(), b"expanded");
+            } else {
+                assert!(result.is_err());
+                assert_eq!(std::fs::read(&member).unwrap(), b"earlier");
+            }
+        }
+    }
+}
+
+#[test]
 fn manifest_extraction_never_overwrites_its_own_layer() {
     let archive = gzip(b"expanded");
     let source = layer("tool", &archive);
@@ -730,7 +758,7 @@ fn manifest_extraction_checks_aliases_and_never_creates_a_reserved_directory() {
                 &[&source],
                 &[(&source, &archive)],
                 parallel,
-                OverwriteMode::Force,
+                OverwriteMode::Skip,
             );
             let dest = if nested {
                 alias.join("item.gz/subdir")
@@ -1301,23 +1329,98 @@ fn skipping_a_matching_blob_needs_no_remote_size_check() {
     check_preserved_blob(OverwriteMode::Skip, b"blob");
 }
 
+fn check_blob_replacement(mode: OverwriteMode) {
+    let expected = b"good";
+    let digest = format!("sha256:{}", sha256_hex(expected));
+    for remote in [b"bad!", expected] {
+        let base = crate::test_server::serve(vec![(
+            format!("/v2/org/repo/blobs/{digest}"),
+            remote.to_vec(),
+        )]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo");
+        std::fs::write(&path, b"mine").unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o750)).unwrap();
+        let result = OciDownload::new(format!("org/repo@{digest}").as_str())
+            .api(format!("{base}/v2"))
+            .output(path.to_string_lossy())
+            .connections(1)
+            .overwrite(mode)
+            .execute();
+
+        if remote == expected {
+            assert_eq!(result.unwrap(), std::slice::from_ref(&path));
+            assert_eq!(std::fs::read(&path).unwrap(), expected);
+        } else {
+            assert!(
+                matches!(result, Err(DownloadError::DigestMismatch { got, .. }) if got == sha256_hex(remote))
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+        }
+        assert_eq!(
+            path.metadata().unwrap().permissions().mode() & 0o7777,
+            0o750
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
 #[test]
-fn refusing_blob_overwrite_preserves_the_file() {
+fn forced_blob_overwrite_publishes_only_verified_bytes() {
+    check_blob_replacement(OverwriteMode::Force);
+}
+
+fn check_blob_retry(changed: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blob");
+    std::fs::write(&path, b"mine").unwrap();
+    let (dl, requests) = interrupted_blob(&path, None);
+    let mut attempt = dl.overwrite(OverwriteMode::Prompt).into_attempts();
+    assert!(attempt().unwrap_err().is_transient());
+    assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+
+    if changed {
+        let other = dir.path().join("other");
+        std::fs::write(&other, b"new owner").unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert!(matches!(attempt(), Err(DownloadError::Io(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), b"new owner");
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    } else {
+        attempt().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"complete");
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn prompted_blob_overwrite_preserves_the_file_until_verified() {
     use std::process::{Command, Stdio};
 
-    // Exercise both a negative answer and EOF without sharing stdin with other tests.
-    if std::env::var_os("SOAR_DL_TEST_BLOB_PROMPT").is_some() {
-        check_preserved_blob(OverwriteMode::Prompt, b"mine");
+    // Exercise both decisions and EOF without sharing stdin with other tests.
+    if let Ok(case) = std::env::var("SOAR_DL_TEST_BLOB_PROMPT") {
+        match case.as_str() {
+            "accept" => check_blob_replacement(OverwriteMode::Prompt),
+            "retry" => check_blob_retry(false),
+            "changed" => check_blob_retry(true),
+            _ => check_preserved_blob(OverwriteMode::Prompt, b"mine"),
+        }
         return;
     }
-    for answer in ["n\n", ""] {
+    for (case, answer) in [
+        ("decline", "n\n"),
+        ("eof", ""),
+        ("accept", "y\ny\n"),
+        ("retry", "y\n"),
+        ("changed", "y\n"),
+    ] {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "oci::tests::refusing_blob_overwrite_preserves_the_file",
+                "oci::tests::prompted_blob_overwrite_preserves_the_file_until_verified",
                 "--nocapture",
             ])
-            .env("SOAR_DL_TEST_BLOB_PROMPT", "1")
+            .env("SOAR_DL_TEST_BLOB_PROMPT", case)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -1331,8 +1434,9 @@ fn refusing_blob_overwrite_preserves_the_file() {
         let output = child.wait_with_output().unwrap();
         let out = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success() && out.contains("Overwrite "),
-            "{answer:?}: {out}"
+            output.status.success()
+                && out.matches("Overwrite ").count() == if case == "accept" { 2 } else { 1 },
+            "{case}: {out}"
         );
     }
 }

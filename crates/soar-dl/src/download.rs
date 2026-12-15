@@ -1,7 +1,8 @@
 use std::{
+    collections::HashSet,
     fs::{self, File, Permissions},
     io::{Read as _, Write as _},
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -19,6 +20,7 @@ use ureq::{
 use crate::{
     error::DownloadError,
     http::{Http, RemoteInfo, strong_etag},
+    oci::{verify_layer_digest, verify_or_remove_layer},
     segmented,
     staging::{FileIdentity, GuardedExtraction, StagedOutput},
     types::{OverwriteMode, Progress, ResumeInfo, SegmentProgress},
@@ -42,16 +44,27 @@ pub(crate) enum DownloadTarget {
     User,
     /// Both the download cache and extraction scratch belong to the installer.
     Install,
-    /// The caller checks a digest. A missing or different remote size
-    /// must not cause a skipped file to be replaced before that check.
-    ExternalDigest,
 }
 
-/// Only a completed transfer gives the caller a new file to clean up.
-pub(crate) enum Transfer {
-    Downloaded,
-    Skipped,
-    Declined,
+/// One confirmed direct blob replacement. An automatic retry must not
+/// inherit approval for a different destination or another writer's file.
+#[derive(PartialEq, Eq)]
+pub(crate) struct BlobApproval {
+    path: PathBuf,
+    directory: (u64, u64),
+    original: FileIdentity,
+}
+
+impl BlobApproval {
+    fn new(path: &Path, original: FileIdentity) -> std::io::Result<Self> {
+        let path = std::path::absolute(path)?;
+        let parent = path.parent().unwrap_or(&path).metadata()?;
+        Ok(Self {
+            path,
+            directory: (parent.dev(), parent.ino()),
+            original,
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -178,7 +191,9 @@ impl Download {
     /// [`OverwriteMode::Skip`] resumes a checkpointed download or reuses a
     /// matching file. When an existing file without a checkpoint cannot be
     /// verified by checksum or size, its replacement is staged until the
-    /// download and any requested extraction succeed.
+    /// download and any requested extraction succeed. The same applies to
+    /// confirmed and forced replacements. Force starts over even when a
+    /// checkpoint exists, leaving it in place until publication.
     ///
     /// # Examples
     ///
@@ -286,8 +301,7 @@ impl Download {
     /// assert!(path.ends_with("archive.tar.gz"));
     /// ```
     pub fn execute(self) -> Result<PathBuf, DownloadError> {
-        self.execute_with_status(DownloadTarget::User)
-            .map(|(path, _)| path)
+        self.execute_to(DownloadTarget::User, None, &mut None)
     }
 
     /// Download and extract into a managed installation's private scratch.
@@ -307,16 +321,17 @@ impl Download {
         self.overwrite(OverwriteMode::Skip)
             .extract(true)
             .extract_to(scratch)
-            .execute_with_status(DownloadTarget::Install)
-            .map(|(path, _)| path)
+            .execute_to(DownloadTarget::Install, None, &mut None)
     }
 
-    /// Return the overwrite decision alongside the path for callers that
-    /// need to verify the result without deleting a file they did not write.
-    pub(crate) fn execute_with_status(
+    /// Check a direct OCI blob's digest before publishing a replacement,
+    /// or in place without cleanup when reusing a file.
+    pub(crate) fn execute_to(
         self,
         target: DownloadTarget,
-    ) -> Result<(PathBuf, Transfer), DownloadError> {
+        blob_digest: Option<&str>,
+        approval: &mut Option<BlobApproval>,
+    ) -> Result<PathBuf, DownloadError> {
         debug!(url = self.url, "starting download");
 
         if let Some(ref cb) = self.on_progress {
@@ -339,12 +354,10 @@ impl Download {
 
         if self.output.as_deref() == Some("-") {
             trace!("output is stdout");
-            if self.expected_checksum.is_some() || target == DownloadTarget::ExternalDigest {
+            if self.expected_checksum.is_some() || blob_digest.is_some() {
                 return Err(DownloadError::ChecksumOnStdout);
             }
-            return self
-                .download_to_stdout()
-                .map(|path| (path, Transfer::Downloaded));
+            return self.download_to_stdout();
         }
 
         let needs_head = match self.output.as_deref() {
@@ -378,51 +391,69 @@ impl Download {
             resolve_output_path(self.output.as_deref(), url_filename, header_filename)?;
         debug!(path = %output_path.display(), "resolved output path");
 
-        let mut resume_info = read_usable_resume(&output_path);
+        // Recheck the original before even reading a checkpoint that
+        // might now belong to a different download.
+        let mut replacement = None;
+        let resume_info = if let Some(approved) = approval {
+            let original = FileIdentity::of(&output_path.symlink_metadata()?);
+            if *approved != BlobApproval::new(&output_path, original)? {
+                return Err(std::io::Error::other(format!(
+                    "{} changed during download",
+                    output_path.display()
+                ))
+                .into());
+            }
+            replacement = Some(StagedOutput::new(&output_path, Some(original))?);
+            None
+        } else if self.overwrite == OverwriteMode::Force {
+            None
+        } else {
+            read_usable_resume(&output_path)
+        };
         if resume_info.is_some() {
             trace!("found resume information from previous download");
-        }
-
-        let mut replacement = None;
-        if output_path.is_file() {
+        } else if replacement.is_none() && output_path.is_file() {
+            let original = FileIdentity::of(&output_path.symlink_metadata()?);
             match self.overwrite {
                 OverwriteMode::Skip => {
-                    if resume_info.is_none() {
-                        let original = FileIdentity::of(&output_path.symlink_metadata()?);
-                        if target == DownloadTarget::ExternalDigest
-                            || self.is_complete(&output_path, head_size)
-                        {
-                            debug!(path = %output_path.display(), "file exists, skipping download");
-                            return Ok((output_path, Transfer::Skipped));
-                        }
-                        warn!(path = %output_path.display(), "existing file could not be verified, retrying download");
-                        if target == DownloadTarget::Install {
-                            // The retry owns this cache entry. Write directly so a
-                            // new checkpoint survives another interruption.
-                            fs::remove_file(&output_path)?;
-                        } else {
-                            // Missing size evidence does not make a user file disposable.
-                            replacement = Some(StagedOutput::new(&output_path, Some(original))?);
+                    let complete = if let Some(digest) = blob_digest {
+                        match verify_layer_digest(&output_path, digest) {
+                            Ok(()) => true,
+                            Err(DownloadError::DigestMismatch {
+                                ..
+                            }) if target == DownloadTarget::Install => false,
+                            Err(err) => return Err(err),
                         }
                     } else {
-                        debug!(path = %output_path.display(), "file exists but is partial, resuming download");
+                        self.is_complete(&output_path, head_size)
+                    };
+                    if complete {
+                        debug!(path = %output_path.display(), "file exists, skipping download");
+                        return Ok(output_path);
                     }
-                }
-                OverwriteMode::Force => {
-                    debug!(path = %output_path.display(), "file exists, forcing overwrite");
-                    fs::remove_file(&output_path)?;
-                    resume_info = None;
+                    warn!(path = %output_path.display(), "existing file could not be verified, retrying download");
                 }
                 OverwriteMode::Prompt => {
-                    if resume_info.is_none() {
-                        if !prompt_overwrite(&output_path)? {
-                            debug!(path = %output_path.display(), "user declined overwrite");
-                            return Ok((output_path, Transfer::Declined));
+                    let candidate = blob_digest
+                        .map(|_| BlobApproval::new(&output_path, original))
+                        .transpose()?;
+                    if !prompt_overwrite(&output_path)? {
+                        debug!(path = %output_path.display(), "user declined overwrite");
+                        if let Some(digest) = blob_digest {
+                            verify_layer_digest(&output_path, digest)?;
                         }
-                        fs::remove_file(&output_path)?;
-                        resume_info = None;
+                        return Ok(output_path);
                     }
+                    *approval = candidate;
                 }
+                OverwriteMode::Force => {}
+            }
+            if target == DownloadTarget::Install {
+                // The installer owns this cache entry. Write directly so a
+                // new checkpoint survives another interruption.
+                fs::remove_file(&output_path)?;
+            } else {
+                replacement = Some(StagedOutput::new(&output_path, Some(original))?);
             }
         }
 
@@ -436,6 +467,9 @@ impl Download {
             .map_or(output_path.as_path(), StagedOutput::path);
         let file = self.download_to_file(path, resume_info, remote)?;
 
+        if let Some(digest) = blob_digest {
+            verify_or_remove_layer(path, digest)?;
+        }
         if let Err(e) = self.verify_checksum(path) {
             fs::remove_file(path).ok();
             return Err(e);
@@ -476,7 +510,15 @@ impl Download {
                     // broken, and swallowing that installs an empty package.
                     if let Some(stage) = &replacement {
                         stage.check_destination()?;
-                        GuardedExtraction::new(&extract_dir, Default::default())?.unpack(path)?;
+                        // A member must not replace the archive before it is published.
+                        let archive = stage.canonical_destination()?;
+                        let extraction =
+                            GuardedExtraction::new(&extract_dir, HashSet::from([archive]))?;
+                        if self.overwrite == OverwriteMode::Skip {
+                            extraction.unpack(path)?;
+                        } else {
+                            extraction.replacing_files().unpack(path)?;
+                        }
                     } else {
                         compak::extract_archive(path, &extract_dir)?;
                     }
@@ -495,7 +537,7 @@ impl Download {
             stage.publish()?;
         }
         debug!(path = %output_path.display(), "download completed successfully");
-        Ok((output_path, Transfer::Downloaded))
+        Ok(output_path)
     }
 
     /// Whether the file already at `path` is this download, finished: it
