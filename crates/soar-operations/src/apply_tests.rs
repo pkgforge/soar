@@ -20,8 +20,8 @@ use tempfile::TempDir;
 
 use super::*;
 
-/// Repository paths are read from the global configuration, so the tests that
-/// set it take turns.
+/// Repository paths are read from the global configuration, and the stav
+/// interfaces from the environment, so the tests that set them take turns.
 static GLOBAL_CONFIG: Mutex<()> = Mutex::new(());
 
 const REPO: &str = "main";
@@ -65,6 +65,9 @@ fn fixture(entries: &[String]) -> Fixture {
         },
     );
     *CONFIG.write().unwrap() = Some(config.clone());
+    // SAFETY: test-only, and taken in turns with the other fixtures by
+    // `GLOBAL_CONFIG`. Loading the metadata writes the stav interfaces there.
+    unsafe { std::env::set_var("XDG_DATA_HOME", path("data")) };
 
     fs::create_dir_all(root.path().join("bin")).unwrap();
     let repo_dir = root.path().join("repos").join(REPO);
