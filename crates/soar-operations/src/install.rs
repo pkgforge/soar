@@ -208,15 +208,26 @@ fn resolve_synthetic_target(
 ) -> SoarResult<ResolveResult> {
     // An install of this exact URL is this package, whatever soar would name
     // the URL now. Its name and family also name its portable directory. A
-    // name given with `--name` still decides.
-    let same_source = diesel_db
-        .with_conn(|conn| CoreRepository::find_by_download_url(conn, &package.download_url))?
-        .into_iter()
-        .map(Into::into)
-        .find(|ip: &InstalledPackage| ip.is_installed && ip.repo_name == "local");
-    if let Some(source) = same_source.filter(|_| options.name_override.is_none()) {
-        package.pkg_name = source.pkg_name;
-        package.pkg_family = source.pkg_family;
+    // name given with `--name` still decides. A GHCR package records no URL,
+    // so an empty one names nothing.
+    if !package.download_url.is_empty() && options.name_override.is_none() {
+        let same_source = diesel_db
+            .with_conn(|conn| CoreRepository::find_by_download_url(conn, &package.download_url))?
+            .into_iter()
+            .map(Into::into)
+            .find(|ip: &InstalledPackage| {
+                ip.is_installed
+                    && ip.repo_name == "local"
+                    && package.pkg_id.as_deref().is_none_or(|wanted| {
+                        ip.pkg_id
+                            .as_deref()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(wanted))
+                    })
+            });
+        if let Some(source) = same_source {
+            package.pkg_name = source.pkg_name;
+            package.pkg_family = source.pkg_family;
+        }
     }
 
     let installed_packages: Vec<InstalledPackage> = diesel_db

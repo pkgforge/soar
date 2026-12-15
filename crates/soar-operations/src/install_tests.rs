@@ -886,3 +886,80 @@ fn reinstalling_a_url_keeps_the_name_it_was_installed_under() {
     };
     assert_eq!(targets[0].package.pkg_name, "other");
 }
+
+#[test]
+fn an_empty_download_url_names_no_install() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: "alpha",
+                pkg_family: Some("org.alpha"),
+                version: "1.0",
+                download_url: Some(""),
+                installed_path: "/packages/alpha",
+                installed_date: "2026-06-05 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let package = Package {
+        pkg_name: "beta".to_owned(),
+        pkg_family: Some("org.beta".to_owned()),
+        repo_name: "local".to_owned(),
+        version: "1.0".to_owned(),
+        ..Default::default()
+    };
+
+    let result = resolve_synthetic_target(&db, package, &InstallOptions::default()).unwrap();
+
+    let ResolveResult::Resolved(targets) = result else {
+        panic!("another GHCR package was taken for the installed one");
+    };
+    assert_eq!(targets[0].package.pkg_name, "beta");
+}
+
+#[test]
+fn an_install_of_the_url_under_another_package_id_is_not_adopted() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let url = "https://cdn.example/download?file=/alpha/tool";
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: "tool",
+                pkg_id: Some("custom"),
+                version: "unknown",
+                download_url: Some(url),
+                installed_path: "/packages/tool",
+                installed_date: "2026-06-05 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let package = UrlPackage::from_url(url, None, None, None, Some("other"))
+        .unwrap()
+        .to_package();
+    let options = InstallOptions {
+        pkg_id_override: Some("other".to_owned()),
+        ..Default::default()
+    };
+
+    let ResolveResult::Resolved(targets) =
+        resolve_synthetic_target(&db, package, &options).unwrap()
+    else {
+        panic!("an install under another package id was adopted");
+    };
+    assert_eq!(targets[0].package.pkg_name, "download");
+}

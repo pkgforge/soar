@@ -2231,3 +2231,39 @@ async fn a_changed_install_that_apply_replaces_is_not_reported() {
     };
     assert!(kept_modified_names(&fx, pkg).await.is_empty());
 }
+
+#[tokio::test]
+async fn an_install_of_the_declared_url_under_an_older_family_is_in_sync() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/files/foo-1.0.AppImage";
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    pkg_family: Some("example.com.files.foo-1.0.appimage"),
+                    version: "1.0",
+                    download_url: Some(url),
+                    installed_path: "/packages/foo",
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let pkg = ResolvedPackage {
+        url: Some(url.to_owned()),
+        ..declared(None)
+    };
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(diff.to_install.is_empty() && diff.to_update.is_empty());
+    assert_eq!(diff.in_sync.len(), 1);
+}

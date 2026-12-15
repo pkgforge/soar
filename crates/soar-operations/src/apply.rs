@@ -1296,11 +1296,14 @@ fn check_url_package_status(
         .collect();
 
     // A name alone is not an identity: the family says which source this
-    // install came from, and only a matching one is the same package.
+    // install came from, and only a matching one is the same package. An
+    // install of this exact URL is too, under the family it was installed
+    // with, which can name its portable directory.
     let installed = preferred_install(
-        installed_packages
-            .iter()
-            .filter(|ip| ip.pkg_family == url_pkg.pkg_family),
+        installed_packages.iter().filter(|ip| {
+            ip.pkg_family == url_pkg.pkg_family
+                || (!url_pkg.url.is_empty() && ip.download_url.as_deref() == Some(&url_pkg.url))
+        }),
         Some(&url_pkg.version),
     )
     .cloned();
