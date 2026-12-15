@@ -2132,3 +2132,81 @@ async fn a_failed_install_cannot_hide_a_retiring_shared_owner() {
         root.join("foreign")
     );
 }
+
+/// Stamps `file` as the run file of every installed `foo`, as soar does at
+/// the end of an install.
+fn stamp_run_file(fx: &Fixture, file: &Path) {
+    let stamp = soar_db::models::types::FileStamp::of(file).unwrap();
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            let rows = CoreRepository::list_filtered(
+                conn, None, None, None, None, None, None, None, None,
+            )?;
+            for pkg in rows.iter().filter(|p| p.pkg_name == "foo") {
+                CoreRepository::set_file_stamps(conn, pkg.id, std::slice::from_ref(&stamp))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Replaces `file` as a self-updating AppImage does: a new file is renamed
+/// over it.
+fn replace_by_rename(file: &Path) {
+    let next = file.with_extension("next");
+    fs::write(&next, b"newer build").unwrap();
+    fs::rename(next, file).unwrap();
+}
+
+async fn kept_modified_names(fx: &Fixture, pkg: ResolvedPackage) -> Vec<String> {
+    let diff = compute_diff(&fx.ctx, std::slice::from_ref(&pkg), false)
+        .await
+        .unwrap();
+    let installed: Vec<InstalledPackage> = fx
+        .ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    kept_modified(&[pkg], &installed, &diff)
+        .iter()
+        .map(|p| format!("{}@{}", p.pkg_name, p.version))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_install_in_sync_that_changed_on_disk_is_reported() {
+    let fx = fixture(&[entry("1.0", "aa", "foo")]);
+    installed(&fx, REPO, "1.0", "aa", None);
+    let file = fx.root.path().join("foo");
+    fs::write(&file, b"build soar installed").unwrap();
+    stamp_run_file(&fx, &file);
+
+    assert!(kept_modified_names(&fx, declared(None)).await.is_empty());
+
+    replace_by_rename(&file);
+    assert_eq!(kept_modified_names(&fx, declared(None)).await, ["foo@1.0"]);
+}
+
+#[tokio::test]
+async fn a_changed_install_that_apply_replaces_is_not_reported() {
+    let fx = fixture(&[entry("1.0", "aa", "foo"), entry("2.0", "bb", "foo")]);
+    installed(&fx, REPO, "1.0", "aa", None);
+    let file = fx.root.path().join("foo");
+    fs::write(&file, b"build soar installed").unwrap();
+    stamp_run_file(&fx, &file);
+    replace_by_rename(&file);
+
+    let pkg = ResolvedPackage {
+        version: Some("2.0".to_owned()),
+        ..declared(None)
+    };
+    assert!(kept_modified_names(&fx, pkg).await.is_empty());
+}

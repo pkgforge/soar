@@ -902,6 +902,11 @@ with its reason and exits with status 1, so that scripts and CI can detect an
 incomplete apply. A dry run reports the packages it cannot find and exits with
 status 0.
 
+A declared package whose files changed after soar installed it, such as an
+AppImage that updated itself, stays as it is while its declaration does not
+change. Soar shows a warning for it. See
+[Modified Packages](./health.md#modified-packages).
+
 ### Apply Options
 
 | Option | Flag | Description |

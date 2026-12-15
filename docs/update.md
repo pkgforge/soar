@@ -244,6 +244,13 @@ it marks the package installed. A failure before that point leaves those
 links alone. A failed `post_install` hook does not undo a recorded install
 or its links.
 
+### Packages Changed Outside Soar
+
+Soar does not update a package whose files changed after Soar installed it,
+such as an AppImage that updated itself. An update could put an older build
+over the newer one. Soar shows a warning instead. See
+[Modified Packages](./health.md#modified-packages).
+
 ### Batch Updates
 
 Update multiple packages in one command, optionally with confirmation:

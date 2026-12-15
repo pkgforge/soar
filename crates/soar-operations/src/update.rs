@@ -328,6 +328,13 @@ async fn newest_declared(
         .collect())
 }
 
+/// What to do about a package that changed outside soar. A reinstall from
+/// the recorded source can put an older build over one the package updated
+/// itself to.
+pub(crate) const MODIFIED_HINT: &str = "Reinstalling it restores the build soar installed, which \
+                                        can be older. To keep a newer build, remove it and install \
+                                        that build.";
+
 /// Leaves a package alone once something other than soar has changed it.
 ///
 /// That is most often the package updating itself, and replacing it could
@@ -337,7 +344,7 @@ fn skip_modified(pkg: &InstalledPackage, ctx: &SoarContext) -> bool {
         return false;
     }
     warn!(
-        "{}: modified outside soar, not updating it; reinstall it to have soar manage it again",
+        "{}: modified outside soar, not updating it. {MODIFIED_HINT}",
         pkg.pkg_name
     );
     ctx.events().emit(SoarEvent::UpdateCheck {

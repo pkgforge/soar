@@ -38,6 +38,7 @@ use crate::{
     install::{InstallMode, install_targets, installs_into, newest_per_identity},
     progress::next_op_id,
     recipe,
+    update::MODIFIED_HINT,
     utils::{declared_hooks, installed_identity},
 };
 
@@ -280,26 +281,33 @@ async fn plan(
     }
 
     diff.not_found = diagnostics;
-    if prune {
-        let all_installed: Vec<InstalledPackage> = diesel_db
-            .with_conn(|conn| {
-                CoreRepository::list_filtered(
-                    conn,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(SortDirection::Asc),
-                )
-            })?
-            .into_iter()
-            .filter(|p| p.is_installed)
-            .map(Into::into)
-            .collect();
+    let all_installed: Vec<InstalledPackage> = diesel_db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(
+                conn,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(SortDirection::Asc),
+            )
+        })?
+        .into_iter()
+        .filter(|p| p.is_installed)
+        .map(Into::into)
+        .collect();
 
+    for pkg in kept_modified(resolved, &all_installed, &diff) {
+        warn!(
+            "{}@{}: modified outside soar, leaving it as it is. {MODIFIED_HINT}",
+            pkg.pkg_name, pkg.version
+        );
+    }
+
+    if prune {
         for installed in all_installed {
             if resolved.iter().any(|decl| declares(decl, &installed)) {
                 continue;
@@ -731,6 +739,27 @@ fn declares(pkg: &ResolvedPackage, installed: &InstalledPackage) -> bool {
             .repo
             .as_ref()
             .is_none_or(|repo| *repo == installed.repo_name)
+}
+
+/// The declared installs that changed on disk since soar installed them and
+/// that `diff` leaves in place. Their records still describe the build soar
+/// installed, so the plan cannot see the change.
+fn kept_modified<'a>(
+    resolved: &[ResolvedPackage],
+    installed: &'a [InstalledPackage],
+    diff: &ApplyDiff,
+) -> Vec<&'a InstalledPackage> {
+    let replaced: HashSet<u64> = diff
+        .to_update
+        .iter()
+        .filter_map(|(_, target)| target.existing_install.as_ref().map(|pkg| pkg.id))
+        .collect();
+    installed
+        .iter()
+        .filter(|pkg| !replaced.contains(&pkg.id))
+        .filter(|pkg| resolved.iter().any(|decl| declares(decl, pkg)))
+        .filter(|pkg| pkg.is_modified())
+        .collect()
 }
 
 fn warn_kept(pkg: &InstalledPackage, reason: &str) {

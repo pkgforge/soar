@@ -25,6 +25,8 @@ When executed, the command:
 - Lists **broken symlinks**, which are dangling symlinks created by Soar that no longer point to valid files.
   - **bin directory**: detects all broken symlinks.
   - **desktop and icons directories**: detects only broken symlinks whose filenames end with the `-soar` suffix.
+- Lists **modified packages**, whose files changed after Soar installed them.
+  See [Modified Packages](#modified-packages).
 
 ### Reading the Output
 
@@ -42,6 +44,8 @@ category.
 - **PATH**: checks whether Soar's binary directory is in your `PATH`.
 - **Broken Packages**: lists incomplete package installations.
 - **Broken Symlinks**: lists dangling symlinks created by Soar.
+- **Modified Packages**: lists packages whose files changed after Soar
+  installed them.
 
 When issues are detected, suggested commands to fix them are printed below the
 table.
@@ -91,6 +95,25 @@ Run soar clean --broken-symlinks to remove
 | Stale cache | `soar clean --cache` |
 
 See [Clean Command](#clean-command) for details on each operation.
+
+### Modified Packages
+
+Some applications replace their own files to update themselves, as many
+AppImages do. Soar then still records the version that it installed, but a
+different build runs. Soar finds this change. It does not read the new
+version from the files.
+
+`soar info` shows `Modified` for such a package, and `soar health` lists it.
+`soar update` does not update it, and `soar apply` leaves it as it is. Both
+show a warning.
+
+To have Soar manage the package again, select one of these steps:
+
+- Reinstall it, for example with `soar install --force` and the same URL.
+  This restores the build that Soar installed, which can be older than the
+  build on disk.
+- To keep a newer build, remove the package with `soar remove`, then install
+  that build.
 
 ## Environment Variables
 

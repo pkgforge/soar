@@ -944,3 +944,30 @@ recipe tool {{
     assert!(!bin.join("rebuilt").is_symlink());
     assert!(!apply_plan().await.has_changes());
 }
+
+#[tokio::test]
+async fn an_install_that_replaced_itself_is_not_updated() {
+    let Some(ctx) = update_fixture("an_install_that_replaced_itself_is_not_updated") else {
+        return;
+    };
+    let id = add(&ctx, "main", "a", "1", None);
+    let packages = ctx.config().get_packages_path(None).unwrap();
+    std::fs::create_dir_all(&packages).unwrap();
+    let run_file = packages.join("tool");
+    std::fs::write(&run_file, b"build soar installed").unwrap();
+    let stamp = soar_db::models::types::FileStamp::of(&run_file).unwrap();
+    ctx.diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| CoreRepository::set_file_stamps(conn, id as i32, &[stamp]))
+        .unwrap();
+    assert_eq!(targets(&ctx, "tool").await.len(), 1);
+
+    // A self-updating AppImage writes its new build beside itself and
+    // renames it over the file it runs from.
+    let next = run_file.with_extension("next");
+    std::fs::write(&next, b"build the package updated itself to").unwrap();
+    std::fs::rename(next, &run_file).unwrap();
+    assert!(targets(&ctx, "tool").await.is_empty());
+    let plan = check_updates(&ctx, None).await.unwrap();
+    assert!(plan.updates.is_empty());
+}

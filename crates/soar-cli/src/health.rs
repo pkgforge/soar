@@ -118,7 +118,11 @@ pub async fn display_health(ctx: &SoarContext) -> SoarResult<()> {
                 Colored(Yellow, &pkg.installed_path)
             );
         }
-        info!("These are skipped by update; reinstall one to have soar manage it again");
+        info!(
+            "Update and apply leave these as they are. Reinstalling one restores the build soar \
+             installed, which can be older. To keep a newer build, remove the package and install \
+             that build."
+        );
     }
 
     Ok(())
