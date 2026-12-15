@@ -340,3 +340,46 @@ async fn a_qualified_local_update_rejects_a_download_from_another_family() {
     }
     assert_eq!(available(), 2);
 }
+
+#[tokio::test]
+async fn an_unpublished_install_cannot_update_to_another_family() {
+    let Some(ctx) = update_fixture("an_unpublished_install_cannot_update_to_another_family") else {
+        return;
+    };
+    std::fs::write(
+        "catalog.json",
+        r#"[{"pkg_name":"tool","pkg_family":"a","version":"10","description":"a","download_url":"https://example.invalid/a"}]"#,
+    )
+    .unwrap();
+    let events = std::sync::Arc::new(soar_events::CollectorSink::default());
+    let ctx = SoarContext::new(ctx.config().clone(), events.clone());
+    add(&ctx, "main", "b", "1", None);
+    assert!(targets(&ctx, "b/tool@1:main").await.is_empty());
+    assert!(check_updates(&ctx, None).await.unwrap().updates.is_empty());
+    let checks: Vec<_> = events
+        .events()
+        .into_iter()
+        .filter_map(|event| {
+            match event {
+                SoarEvent::UpdateCheck {
+                    status, ..
+                } => Some(status),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(checks.len(), 2);
+    for status in checks {
+        assert!(matches!(
+            status,
+            UpdateCheckStatus::Skipped { reason } if reason.contains("family")
+        ));
+    }
+
+    let a = add(&ctx, "main", "a", "1", None);
+    let plan = check_updates(&ctx, None).await.unwrap();
+    assert_eq!(plan.updates.len(), 1);
+    let target = &plan.updates[0].target;
+    assert_eq!(target.existing_install.as_ref().unwrap().id, a);
+    assert_eq!(target.package.pkg_family.as_deref(), Some("a"));
+}

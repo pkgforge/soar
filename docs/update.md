@@ -96,6 +96,20 @@ soar update bat
 
 This updates `bat` to the latest version available in the repository it was installed from.
 
+Soar checks the installed family and package ID before comparing versions.
+If the repository drops one of those fields for every variant of that name,
+Soar can still update the package when the remaining information identifies
+a single variant. Several versions of that variant are fine. If the repository
+publishes only a different family or ID, or the match is ambiguous, Soar warns
+and skips the update. For example, an installed `b/tool` will not switch to
+`a/tool` when `b/tool` disappears.
+
+An older install may have a package ID and no recorded family. If the
+repository now lists several families without IDs, run `soar search tool`
+and check which project you want. Use `soar install --show tool` to select
+the intended variant. A `family/name` query cannot select an installed
+record with no family.
+
 ### Packages Installed From a URL
 
 A package installed from a URL records where it came from, so it can be checked

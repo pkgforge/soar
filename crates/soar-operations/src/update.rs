@@ -25,7 +25,7 @@ use soar_core::{
 };
 use soar_db::repository::{
     core::{CoreRepository, SortDirection},
-    metadata::MetadataRepository,
+    metadata::{MetadataRepository, UpdateLookup},
 };
 use soar_dl::zsync;
 use soar_events::{SoarEvent, UpdateCheckStatus, UpdateCleanupStage};
@@ -314,33 +314,46 @@ fn check_repo_update(
         return Ok(None);
     }
 
-    let new_pkg: Option<Package> = metadata_mgr
-        .query_repo(&pkg.repo_name, |conn| {
-            MetadataRepository::find_newer_version(
-                conn,
-                &pkg.pkg_name,
-                pkg.pkg_id.as_deref(),
-                pkg.pkg_family.as_deref(),
-                &pkg.version,
-                pkg.checksum.as_deref(),
-            )
-        })?
-        .flatten()
-        .map(|p| {
-            let package: Package = p.into();
+    let lookup = metadata_mgr.query_repo(&pkg.repo_name, |conn| {
+        MetadataRepository::check_for_update(
+            conn,
+            &pkg.pkg_name,
+            pkg.pkg_id.as_deref(),
+            pkg.pkg_family.as_deref(),
+            &pkg.version,
+            pkg.checksum.as_deref(),
+        )
+    })?;
+    let package = match lookup {
+        Some(UpdateLookup::Newer(p)) => {
+            let package: Package = (*p).into();
             let mut package = package.resolve(None);
             package.repo_name = pkg.repo_name.clone();
             package
-        });
-
-    let Some(package) = new_pkg else {
-        ctx.events().emit(SoarEvent::UpdateCheck {
-            pkg_name: pkg.pkg_name.clone(),
-            status: UpdateCheckStatus::UpToDate {
-                version: pkg.version.clone(),
-            },
-        });
-        return Ok(None);
+        }
+        Some(UpdateLookup::IdentityConflict) => {
+            let reason = "no unambiguous match for the installed family and package ID";
+            warn!(
+                "{}:{}: {reason}, skipping update. Check `soar search {}` and select the intended variant with `soar install --show {}`",
+                pkg.pkg_name, pkg.repo_name, pkg.pkg_name, pkg.pkg_name
+            );
+            ctx.events().emit(SoarEvent::UpdateCheck {
+                pkg_name: pkg.pkg_name.clone(),
+                status: UpdateCheckStatus::Skipped {
+                    reason: reason.into(),
+                },
+            });
+            return Ok(None);
+        }
+        Some(UpdateLookup::NoUpdate) | None => {
+            ctx.events().emit(SoarEvent::UpdateCheck {
+                pkg_name: pkg.pkg_name.clone(),
+                status: UpdateCheckStatus::UpToDate {
+                    version: pkg.version.clone(),
+                },
+            });
+            return Ok(None);
+        }
     };
 
     let new_version_installed = get_existing(&package, diesel_db)?;

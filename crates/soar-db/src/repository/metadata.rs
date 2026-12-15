@@ -38,13 +38,10 @@ struct PkgIdOnly {
     pkg_id: String,
 }
 
-/// Narrow candidates to those carrying `pkg_id`, unless none of them do.
+/// Prefer the requested ID, returning all candidates when none match.
 ///
-/// An id recorded at install time may have disappeared from the metadata,
-/// since a repository that moved to the declarative format publishes none.
-/// Demanding a match there would report the package as up to date forever,
-/// while ignoring the id altogether lets a different package of the same name
-/// pass as a newer build of this one.
+/// This is an affinity hint for installation. For a replacement that must
+/// respect the installed identity, use [`MetadataRepository::find_newer_version`].
 pub fn narrow_by_pkg_id(candidates: Vec<Package>, pkg_id: Option<&str>) -> Vec<Package> {
     let Some(id) = pkg_id else {
         return candidates;
@@ -56,22 +53,57 @@ pub fn narrow_by_pkg_id(candidates: Vec<Package>, pkg_id: Option<&str>) -> Vec<P
     candidates.into_iter().filter(matches_id).collect()
 }
 
-/// Narrow candidates to those carrying `pkg_family`, unless none of them do.
-///
-/// The same reasoning as [`narrow_by_pkg_id`]: a repository that stopped
-/// publishing families leaves every install recorded under one unable to match
-/// anything, which would report those packages as up to date for good. Where
-/// the repository still publishes families, one that differs is a different
-/// package and has to be excluded.
-pub fn narrow_by_pkg_family(candidates: Vec<Package>, pkg_family: Option<&str>) -> Vec<Package> {
-    let Some(family) = pkg_family else {
-        return candidates;
-    };
-    let matches_family = |p: &Package| p.pkg_family.as_deref() == Some(family);
-    if !candidates.iter().any(matches_family) {
-        return candidates;
+/// Outcome of checking an installed package against its catalog.
+#[derive(Debug)]
+pub enum UpdateLookup {
+    /// The selected identity has a newer build.
+    Newer(Box<Package>),
+    /// No newer build was found, including when the name is no longer listed.
+    NoUpdate,
+    /// The name is listed, but the installed identity conflicts or is ambiguous.
+    IdentityConflict,
+}
+
+/// Select one published identity before considering any of its versions.
+fn update_candidates(
+    mut rows: Vec<Package>,
+    pkg_id: Option<&str>,
+    pkg_family: Option<&str>,
+) -> Vec<Package> {
+    // Match the metadata schema's NOCASE collation and null identity keys.
+    fn same(a: Option<&str>, b: Option<&str>) -> bool {
+        a.unwrap_or_default()
+            .eq_ignore_ascii_case(b.unwrap_or_default())
     }
-    candidates.into_iter().filter(matches_family).collect()
+
+    let exact = |p: &Package| {
+        same(p.pkg_id.as_deref(), pkg_id) && same(p.pkg_family.as_deref(), pkg_family)
+    };
+    if rows.iter().any(exact) {
+        rows.retain(exact);
+        return rows;
+    }
+
+    // A repository can stop publishing IDs or families. Check both columns
+    // across the whole name before filtering: narrowing by one could hide a
+    // conflicting value in the other.
+    let require_id = !same(pkg_id, None) && rows.iter().any(|p| !same(p.pkg_id.as_deref(), None));
+    let require_family =
+        !same(pkg_family, None) && rows.iter().any(|p| !same(p.pkg_family.as_deref(), None));
+    rows.retain(|p| {
+        (!require_id || same(p.pkg_id.as_deref(), pkg_id))
+            && (!require_family || same(p.pkg_family.as_deref(), pkg_family))
+    });
+
+    if let Some(first) = rows.first()
+        && rows.iter().any(|p| {
+            !same(p.pkg_id.as_deref(), first.pkg_id.as_deref())
+                || !same(p.pkg_family.as_deref(), first.pkg_family.as_deref())
+        })
+    {
+        return Vec::new();
+    }
+    rows
 }
 
 /// Whether a candidate supersedes an installed copy whose versions cannot be
@@ -535,9 +567,11 @@ impl MetadataRepository {
         query.select(Package::as_select()).load(conn)
     }
 
-    /// Finds packages with a newer version than the given version.
-    /// Used for update checking.
-    /// Uses Diesel DSL with raw SQL filter for version comparison.
+    /// Finds the newest update for the installed package's identity.
+    ///
+    /// A missing identifier permits a unique match across metadata formats.
+    /// Conflicting identifiers or ambiguous variants yield no update. Use
+    /// [`Self::check_for_update`] to distinguish those from a current build.
     ///
     /// `current_checksum` is what the installed copy is, which settles the
     /// packages whose versions carry no order to compare.
@@ -549,6 +583,29 @@ impl MetadataRepository {
         current_version: &str,
         current_checksum: Option<&str>,
     ) -> QueryResult<Option<Package>> {
+        let lookup = Self::check_for_update(
+            conn,
+            pkg_name,
+            pkg_id,
+            pkg_family,
+            current_version,
+            current_checksum,
+        )?;
+        Ok(match lookup {
+            UpdateLookup::Newer(package) => Some(*package),
+            UpdateLookup::NoUpdate | UpdateLookup::IdentityConflict => None,
+        })
+    }
+
+    /// Checks for a newer version without treating an identity conflict as current.
+    pub fn check_for_update(
+        conn: &mut SqliteConnection,
+        pkg_name: &str,
+        pkg_id: Option<&str>,
+        pkg_family: Option<&str>,
+        current_version: &str,
+        current_checksum: Option<&str>,
+    ) -> QueryResult<UpdateLookup> {
         trace!(
             pkg_name = pkg_name,
             current_version = current_version,
@@ -561,9 +618,15 @@ impl MetadataRepository {
             .filter(packages::pkg_name.eq(pkg_name))
             .select(Package::as_select())
             .load(conn)?;
-        let candidates = narrow_by_pkg_family(narrow_by_pkg_id(candidates, pkg_id), pkg_family);
+        if candidates.is_empty() {
+            return Ok(UpdateLookup::NoUpdate);
+        }
+        let candidates = update_candidates(candidates, pkg_id, pkg_family);
+        if candidates.is_empty() {
+            return Ok(UpdateLookup::IdentityConflict);
+        }
 
-        let result: QueryResult<Option<Package>> = Ok(candidates
+        let newest = candidates
             .into_iter()
             .filter(|p| {
                 is_newer(&p.version, current_version)
@@ -574,11 +637,15 @@ impl MetadataRepository {
                         current_checksum,
                     )
             })
-            .max_by(|a, b| compare_versions(&a.version, &b.version)));
-        if let Ok(Some(ref p)) = result {
-            debug!("newer version available: {} -> {}", pkg_name, p.version);
-        }
-        result
+            .max_by(|a, b| compare_versions(&a.version, &b.version));
+        let Some(package) = newest else {
+            return Ok(UpdateLookup::NoUpdate);
+        };
+        debug!(
+            "newer version available: {} -> {}",
+            pkg_name, package.version
+        );
+        Ok(UpdateLookup::Newer(Box::new(package)))
     }
 
     /// Checks if a package with the given pkg_id exists.

@@ -1,7 +1,7 @@
 use diesel::{QueryDsl as _, RunQueryDsl as _};
 use soar_registry::RemotePackage;
 
-use super::{MetadataRepository, escape_like, supersedes_unordered};
+use super::{MetadataRepository, UpdateLookup, escape_like, supersedes_unordered};
 use crate::{connection::DbConnection, migration::DbType, schema::metadata::packages};
 
 const HELD: &str = "89c99d2a9";
@@ -147,5 +147,101 @@ fn search_wildcards_are_matched_literally() {
         MetadataRepository::search(conn, "%", None)
             .unwrap()
             .is_empty()
+    );
+}
+
+fn update_from(
+    catalog: &[(Option<&str>, Option<&str>, &str)],
+    family: Option<&str>,
+    id: Option<&str>,
+) -> Option<String> {
+    let entries: Vec<_> = catalog
+        .iter()
+        .map(|(family, id, version)| {
+            serde_json::json!({
+                "pkg_name": "tool", "pkg_family": family, "pkg_id": id, "version": version,
+                "description": "fixture", "download_url": "https://example.invalid/tool"
+            })
+        })
+        .collect();
+    let mut db = db_with(&serde_json::to_string(&entries).unwrap());
+    MetadataRepository::find_newer_version(db.conn(), "tool", id, family, "1", None)
+        .unwrap()
+        .map(|p| p.version)
+}
+
+#[test]
+fn an_ambiguous_legacy_install_is_not_reported_as_current() {
+    let mut db = db_with(
+        r#"[
+            {"pkg_name":"tool","pkg_family":"a","version":"2","description":"a","download_url":"https://example.invalid/a"},
+            {"pkg_name":"tool","pkg_family":"b","version":"3","description":"b","download_url":"https://example.invalid/b"}
+        ]"#,
+    );
+    let mut lookup = |name, family, version| {
+        MetadataRepository::check_for_update(db.conn(), name, Some("legacy"), family, version, None)
+            .unwrap()
+    };
+    assert!(matches!(
+        lookup("tool", None, "1"),
+        UpdateLookup::IdentityConflict
+    ));
+    assert!(matches!(lookup("gone", None, "1"), UpdateLookup::NoUpdate));
+    assert!(matches!(
+        lookup("tool", Some("a"), "2"),
+        UpdateLookup::NoUpdate
+    ));
+    assert!(matches!(
+        lookup("tool", Some("b"), "1"),
+        UpdateLookup::Newer(package) if package.version == "3"
+    ));
+}
+
+#[test]
+fn an_update_never_crosses_a_published_family_or_id() {
+    let b = Some("b");
+    let old = Some("old");
+    let other_family = (Some("a"), old, "9");
+    let other_id = (b, Some("different"), "10");
+    assert_eq!(update_from(&[other_family], b, old), None);
+    assert_eq!(update_from(&[other_id], b, old), None);
+    assert_eq!(update_from(&[other_family, other_id], b, old), None);
+    assert_eq!(update_from(&[other_family, (None, old, "3")], b, old), None);
+    assert_eq!(update_from(&[other_id, (b, None, "3")], b, old), None);
+}
+
+#[test]
+fn identity_is_chosen_before_version_ordering() {
+    let b = Some("b");
+    let c = Some("c");
+    let id = Some("legacy");
+    let variants = [(c, Some("other"), "10"), (Some("B"), Some("LEGACY"), "2")];
+    assert_eq!(update_from(&variants, b, id).as_deref(), Some("2"));
+    assert_eq!(update_from(&[(b, id, "1"), (c, id, "3")], b, id), None);
+    assert_eq!(
+        update_from(&[(None, None, "2"), (c, id, "10")], None, None).as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn dropped_identifiers_need_one_unambiguous_identity_across_versions() {
+    let b = Some("b");
+    let c = Some("c");
+    let id = Some("old");
+    let many = [(b, None, "1"), (c, None, "4")];
+    assert_eq!(update_from(&many, None, id), None);
+    assert_eq!(
+        update_from(&[(b, Some("other"), "2"), (b, id, "3")], b, None),
+        None
+    );
+    assert_eq!(
+        update_from(&[(None, None, "10"), (None, None, "9")], b, id).as_deref(),
+        Some("10")
+    );
+    assert_eq!(update_from(&many, c, id).as_deref(), Some("4"));
+    assert_eq!(
+        update_from(&[(None, id, "2"), (None, Some("other"), "9")], b, id).as_deref(),
+        Some("2")
     );
 }
