@@ -1373,6 +1373,12 @@ fn create_url_install_target(
 ) -> InstallTarget {
     let mut package = url_pkg.to_package();
     package.bsum = resolved.bsum.as_ref().map(|s| s.trim().to_lowercase());
+    if let Some(existing) = &existing
+        && !url_pkg.url.is_empty()
+        && existing.download_url.as_deref() == Some(&url_pkg.url)
+    {
+        package.pkg_family = existing.pkg_family.clone();
+    }
     InstallTarget {
         package,
         existing_install: existing,

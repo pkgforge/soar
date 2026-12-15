@@ -2362,3 +2362,42 @@ async fn an_install_of_the_declared_url_without_a_checksum_is_verified() {
     );
     assert_eq!(diff_of(&fx, declared_with(None)).await.in_sync.len(), 1);
 }
+
+#[tokio::test]
+async fn verifying_an_install_of_the_declared_url_keeps_its_family() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/files/foo-1.0.AppImage";
+    let legacy = "example.com.files.foo-1.0.appimage";
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    pkg_family: Some(legacy),
+                    version: "1.0",
+                    checksum: Some("bb"),
+                    download_url: Some(url),
+                    installed_path: "/packages/foo",
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let pkg = ResolvedPackage {
+        url: Some(url.to_owned()),
+        bsum: Some("aa".to_owned()),
+        ..declared(None)
+    };
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert_eq!(target(&diff.to_update).pkg_family.as_deref(), Some(legacy));
+    assert_eq!(target(&diff.to_update).bsum.as_deref(), Some("aa"));
+}
