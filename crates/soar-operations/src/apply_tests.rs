@@ -465,6 +465,174 @@ fn serve(body: Vec<u8>) -> u16 {
 }
 
 #[tokio::test]
+async fn a_failed_family_update_restores_the_active_command() {
+    use crate::update::{check_updates, perform_update};
+
+    // Update reads its declaration from the process-wide default path.
+    const CHILD: &str = "SOAR_FAMILY_UPDATE_PROBE";
+    if std::env::var_os(CHILD).is_none() {
+        let home = TempDir::new().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "apply::tests::a_failed_family_update_restores_the_active_command",
+            ])
+            .current_dir(home.path())
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("TMPDIR", std::env::temp_dir())
+            .env("TMPPREFIX", std::env::temp_dir().join("zsh"))
+            .env("SOAR_PACKAGES_CONFIG", home.path().join("packages.stav"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let body = b"\x7fELF\0\0\0\0family bytes";
+    let port = serve(body.to_vec());
+    let fx = fixture(&[serde_json::json!({
+        "pkg_name":"tool", "pkg_family":"b", "version":"1", "description":"fixture",
+        "download_url": format!("http://127.0.0.1:{port}/tool")
+    })
+    .to_string()]);
+    let old = fx.root.path().join("packages/a");
+    let link = fx.root.path().join("bin/tool");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("tool"), b"old").unwrap();
+    std::os::unix::fs::symlink(old.join("tool"), &link).unwrap();
+    let record = |fx: &Fixture, repo, family, path: &Path, unlinked| {
+        fx.ctx
+            .diesel_core_db()
+            .unwrap()
+            .with_conn(|conn| {
+                CoreRepository::insert(
+                    conn,
+                    &NewPackage {
+                        repo_name: repo,
+                        pkg_name: "tool",
+                        pkg_family: Some(family),
+                        version: "1",
+                        installed_path: path.to_str().unwrap(),
+                        installed_date: "2026-12-12 00:00:00",
+                        profile: "default",
+                        is_installed: true,
+                        unlinked,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+    };
+    record(&fx, REPO, "a", &old, false);
+
+    // The pathless URL derives its family from the package name. A local
+    // update uses the declaration's mappings even when it is already installed.
+    let inactive = fx.root.path().join("packages/inactive");
+    fs::create_dir_all(&inactive).unwrap();
+    fs::write(inactive.join("tool"), b"inactive").unwrap();
+    record(&fx, "local", "tool", &inactive, true);
+    let unrelated = fx.root.path().join("bin/unrelated");
+    fs::write(&unrelated, b"untouched").unwrap();
+    fs::write(
+        "packages.stav",
+        format!(
+            r#"package tool {{
+    version_command = "echo 2; echo http://127.0.0.1:{port}"
+    binaries = [{{ source = "tool" }}, {{ source = "missing" }}]
+}}"#
+        ),
+    )
+    .unwrap();
+    let local = check_updates(&fx.ctx, Some(&["tool/tool".to_owned()]))
+        .await
+        .unwrap();
+    assert_eq!(local.updates.len(), 1);
+    let existing = local.updates[0].target.existing_install.as_ref().unwrap();
+    assert_eq!(existing.pkg_family.as_deref(), Some("tool"));
+    assert!(existing.unlinked);
+    let failed = perform_update(&fx.ctx, local, false, true).await.unwrap();
+    assert_eq!(failed.failed.len(), 1);
+    assert!(failed.failed[0].error.contains("missing"));
+    assert_eq!(fs::read_link(&link).unwrap(), old.join("tool"));
+    assert_eq!(fs::read(inactive.join("tool")).unwrap(), b"inactive");
+    assert_eq!(fs::read(&unrelated).unwrap(), b"untouched");
+    assert!(!Path::new("packages.lock.stav").exists());
+
+    // A fresh family has no predecessor row to draw the active command from.
+    let plan = async || {
+        check_updates(&fx.ctx, Some(&["b/tool:main".to_owned()]))
+            .await
+            .unwrap()
+    };
+    fs::write(
+        "packages.stav",
+        r#"package tool {
+    repo = "main"
+    binaries = [{ source = "tool" }, { source = "missing" }]
+}"#,
+    )
+    .unwrap();
+    let first = plan().await;
+    assert_eq!(first.updates.len(), 1);
+    assert!(first.updates[0].target.existing_install.is_none());
+    let broken = first.updates[0].target.binaries.clone();
+    let failed = perform_update(&fx.ctx, first, false, true).await.unwrap();
+    assert_eq!(failed.failed.len(), 1);
+    assert!(failed.failed[0].error.contains("missing"));
+    assert_eq!(fs::read_link(&link).unwrap(), old.join("tool"));
+    assert!(!Path::new("packages.lock.stav").exists());
+
+    fs::write("packages.stav", "package tool { repo = \"main\" }\n").unwrap();
+    let retry = perform_update(&fx.ctx, plan().await, false, true)
+        .await
+        .unwrap();
+    assert_eq!(retry.updated.len(), 1, "{:?}", retry.failed);
+    assert_eq!(fs::read(&link).unwrap(), body);
+    assert_eq!(fs::read(old.join("tool")).unwrap(), b"old");
+    drop(fx);
+
+    // A catalog can drop families. Inject the same late failure on the
+    // selected target, without relying on a filesystem-specific name limit.
+    let fx = fixture(&[serde_json::json!({
+        "pkg_name":"tool", "version":"2", "description":"fixture",
+        "download_url":format!("http://127.0.0.1:{port}/tool")
+    })
+    .to_string()]);
+    let old = fx.root.path().join("packages/a");
+    let inactive = fx.root.path().join("packages/b");
+    let link = fx.root.path().join("bin/tool");
+    for dir in [&old, &inactive] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("tool"), b"old").unwrap();
+    }
+    std::os::unix::fs::symlink(old.join("tool"), &link).unwrap();
+    record(&fx, REPO, "a", &old, false);
+    record(&fx, REPO, "b", &inactive, true);
+    let mut dropped = check_updates(&fx.ctx, Some(&["b/tool:main".to_owned()]))
+        .await
+        .unwrap();
+    assert_eq!(dropped.updates.len(), 1);
+    let target = &mut dropped.updates[0].target;
+    assert!(target.package.pkg_family.is_none());
+    assert_eq!(
+        target
+            .existing_install
+            .as_ref()
+            .unwrap()
+            .pkg_family
+            .as_deref(),
+        Some("b")
+    );
+    target.binaries = broken;
+    let failed = perform_update(&fx.ctx, dropped, false, true).await.unwrap();
+    assert_eq!(failed.failed.len(), 1);
+    assert!(failed.failed[0].error.contains("missing"));
+    assert_eq!(fs::read_link(&link).unwrap(), old.join("tool"));
+}
+
+#[tokio::test]
 async fn an_apply_records_what_it_installs_and_installs_it_again_from_the_lock() {
     let fx = fixture(&[]);
     let program = Path::new("/usr/bin/true");

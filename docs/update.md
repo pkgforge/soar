@@ -27,6 +27,20 @@ For example, update `7z` and `bat` together:
 soar update 7z bat
 ```
 
+When several projects publish the same name, use `family/name` to choose
+the installed package. You can also specify its installed version and repository:
+
+```sh
+soar update busybox/cat
+soar update --check busybox/cat@1.36.1:main
+```
+
+Soar selects the first installation matching all the qualifiers. If none
+matches, a declaration in `soar.stav` can still supply a fresh install of
+the requested family. Soar does not select another installed family instead.
+For a local package, a family-qualified update also skips a download whose
+URL resolves to a different family.
+
 ## Update Options
 
 The `update` command supports the following options:

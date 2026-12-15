@@ -41,7 +41,9 @@ use crate::{
 
 /// Check for available updates.
 ///
-/// If `packages` is `Some`, only checks the specified packages.
+/// If `packages` is `Some`, only checks the specified packages. A family
+/// qualifier selects the first matching installed row, or a fresh update
+/// of that family if a declaration allows it.
 /// If `None`, checks all updatable packages.
 pub async fn check_updates(
     ctx: &SoarContext,
@@ -61,7 +63,9 @@ pub async fn check_updates(
             // as by the name derived from it.
             if UrlPackage::is_remote(package) || LocalPackage::is_local(package) {
                 for pkg in installed_from_source(&diesel_db, package)? {
-                    if let Some(update_info) = check_local_update(&pkg, &resolved_packages, ctx)? {
+                    if let Some(update_info) =
+                        check_local_update(&pkg, &resolved_packages, None, ctx)?
+                    {
                         updates.push(update_info);
                     }
                 }
@@ -70,7 +74,7 @@ pub async fn check_updates(
 
             let query = PackageQuery::try_from(package.as_str())?;
 
-            let installed_pkgs: Vec<InstalledPackage> = diesel_db
+            let installed: Option<InstalledPackage> = diesel_db
                 .with_conn(|conn| {
                     CoreRepository::list_filtered(
                         conn,
@@ -80,33 +84,27 @@ pub async fn check_updates(
                         query.version.as_deref(),
                         Some(true),
                         None,
-                        Some(1),
+                        // list_filtered has no family predicate. Match before limiting.
+                        query.family.is_none().then_some(1),
                         Some(SortDirection::Asc),
                     )
                 })?
                 .into_iter()
-                .map(Into::into)
-                .collect();
+                .find(|pkg| matches_family(query.family.as_deref(), pkg.pkg_family.as_deref()))
+                .map(Into::into);
 
-            if installed_pkgs.is_empty()
-                && let Some(declared) = resolved_packages.iter().find_map(|r| narrowed(r, &query))
-            {
-                updates.extend(newest_declared(ctx, &declared).await?);
+            let Some(pkg) = installed else {
+                if let Some(declared) = resolved_packages.iter().find_map(|r| narrowed(r, &query)) {
+                    updates.extend(newest_declared(ctx, &declared, query.family.as_deref()).await?);
+                }
                 continue;
-            }
-
-            for pkg in installed_pkgs {
-                if pkg.repo_name == "local" {
-                    if let Some(update_info) = check_local_update(&pkg, &resolved_packages, ctx)? {
-                        updates.push(update_info);
-                    }
-                    continue;
-                }
-
-                if let Some(update_info) = check_repo_update(&pkg, metadata_mgr, &diesel_db, ctx)? {
-                    updates.push(update_info);
-                }
-            }
+            };
+            let update = if pkg.repo_name == "local" {
+                check_local_update(&pkg, &resolved_packages, query.family.as_deref(), ctx)?
+            } else {
+                check_repo_update(&pkg, metadata_mgr, &diesel_db, ctx)?
+            };
+            updates.extend(update);
         }
     } else {
         let installed_packages: Vec<InstalledPackage> = diesel_db
@@ -134,7 +132,7 @@ pub async fn check_updates(
             .collect();
 
         for pkg in local_packages {
-            if let Some(update_info) = check_local_update(&pkg, &resolved_packages, ctx)? {
+            if let Some(update_info) = check_local_update(&pkg, &resolved_packages, None, ctx)? {
                 updates.push(update_info);
             }
         }
@@ -156,12 +154,12 @@ pub async fn check_updates(
     })
 }
 
-/// Installs the newest version of a declared package that is not installed,
-/// in place of what its lock records.
-///
-/// This is how a lock entry that can no longer be installed, because its
-/// repository dropped the version or its build changed, is moved forward. The
-/// package stays in the repository its lock names.
+// Match the installed database's NOCASE collation.
+fn matches_family(requested: Option<&str>, family: Option<&str>) -> bool {
+    requested
+        .is_none_or(|requested| family.is_some_and(|actual| actual.eq_ignore_ascii_case(requested)))
+}
+
 /// Returns `declared` narrowed to what `query` selects, or `None` when the
 /// query selects something the declaration does not: another name,
 /// repository, family, package id or version.
@@ -179,6 +177,16 @@ fn narrowed(declared: &ResolvedPackage, query: &PackageQuery) -> Option<Resolved
         }
     }
     if Some(&declared.name) != query.name.as_ref() {
+        return None;
+    }
+    // A URL, forge or recipe provides a local package even when the
+    // declaration names no repository.
+    if (tracks_own_version(declared) || declared.recipe.is_some())
+        && query
+            .repo_name
+            .as_deref()
+            .is_some_and(|repo| repo != "local")
+    {
         return None;
     }
     let mut declared = declared.clone();
@@ -207,9 +215,16 @@ fn declared_here() -> SoarResult<Vec<ResolvedPackage>> {
     Ok(declared)
 }
 
+/// Plans the newest version of a declared package that is not installed,
+/// in place of what its lock records.
+///
+/// This is how a lock entry that can no longer be installed, because its
+/// repository dropped the version or its build changed, is moved forward. The
+/// package stays in the repository its lock names.
 async fn newest_declared(
     ctx: &SoarContext,
     declared: &ResolvedPackage,
+    family: Option<&str>,
 ) -> SoarResult<Vec<UpdateInfo>> {
     let mut declared = declared.clone();
     if declared.version.is_none() {
@@ -241,7 +256,13 @@ async fn newest_declared(
     };
     Ok(targets
         .into_iter()
-        .map(|target| {
+        // A URL determines its own family and apply may attach a same-name
+        // install as a fallback. Neither may override a qualified update.
+        .filter(|target| matches_family(family, target.package.pkg_family.as_deref()))
+        .map(|mut target| {
+            target.existing_install = target
+                .existing_install
+                .filter(|pkg| matches_family(family, pkg.pkg_family.as_deref()));
             ctx.events().emit(SoarEvent::UpdateCheck {
                 pkg_name: target.package.pkg_name.clone(),
                 status: UpdateCheckStatus::Available {
@@ -360,6 +381,37 @@ fn check_repo_update(
 }
 
 fn check_local_update(
+    pkg: &InstalledPackage,
+    resolved_packages: &[ResolvedPackage],
+    family: Option<&str>,
+    ctx: &SoarContext,
+) -> SoarResult<Option<UpdateInfo>> {
+    let Some(update) = resolve_local_update(pkg, resolved_packages, ctx)? else {
+        return Ok(None);
+    };
+
+    // A declaration or feed can resolve to another project's URL. Check its
+    // derived family before advertising the update or replacing either install.
+    if !matches_family(family, update.target.package.pkg_family.as_deref()) {
+        ctx.events().emit(SoarEvent::UpdateCheck {
+            pkg_name: pkg.pkg_name.clone(),
+            status: UpdateCheckStatus::Skipped {
+                reason: "update does not match the requested family".into(),
+            },
+        });
+        return Ok(None);
+    }
+    ctx.events().emit(SoarEvent::UpdateCheck {
+        pkg_name: pkg.pkg_name.clone(),
+        status: UpdateCheckStatus::Available {
+            current_version: update.current_version.clone(),
+            new_version: update.new_version.clone(),
+        },
+    });
+    Ok(Some(update))
+}
+
+fn resolve_local_update(
     pkg: &InstalledPackage,
     resolved_packages: &[ResolvedPackage],
     ctx: &SoarContext,
@@ -538,14 +590,6 @@ fn check_local_update(
     )?;
     updated_url_pkg.size = size;
 
-    ctx.events().emit(SoarEvent::UpdateCheck {
-        pkg_name: pkg.pkg_name.clone(),
-        status: UpdateCheckStatus::Available {
-            current_version: pkg.version.clone(),
-            new_version: version.clone(),
-        },
-    });
-
     let target = InstallTarget {
         package: updated_url_pkg.to_package(),
         existing_install: Some(pkg.clone()),
@@ -655,14 +699,6 @@ fn check_release(
         return Ok(None);
     }
 
-    ctx.events().emit(SoarEvent::UpdateCheck {
-        pkg_name: pkg.pkg_name.clone(),
-        status: UpdateCheckStatus::Available {
-            current_version: pkg.version.clone(),
-            new_version: new_version.clone(),
-        },
-    });
-
     let mut updated = UrlPackage::from_remote(
         &release.download_url,
         Some(&pkg.pkg_name),
@@ -752,14 +788,6 @@ fn check_update_feed(pkg: &InstalledPackage, ctx: &SoarContext) -> SoarResult<Fe
     let new_version =
         update_info::version_from_feed(target.filename.as_deref(), target.mtime.as_deref())
             .unwrap_or_else(|| pkg.version.clone());
-
-    ctx.events().emit(SoarEvent::UpdateCheck {
-        pkg_name: pkg.pkg_name.clone(),
-        status: UpdateCheckStatus::Available {
-            current_version: pkg.version.clone(),
-            new_version: new_version.clone(),
-        },
-    });
 
     // The feed's own location is what the new artifact is fetched from, so a
     // release that renamed its file is still followed.
@@ -863,13 +891,6 @@ pub(crate) fn check_recipe_update(
         });
         return None;
     }
-    ctx.events().emit(SoarEvent::UpdateCheck {
-        pkg_name: pkg.pkg_name.clone(),
-        status: UpdateCheckStatus::Available {
-            current_version: pkg.version.clone(),
-            new_version: package.version.clone(),
-        },
-    });
     Some(UpdateInfo {
         pkg_name: pkg.pkg_name.clone(),
         repo_name: package.repo_name.clone(),

@@ -1304,6 +1304,15 @@ async fn install_single_package(
     // through `files`, not through a binary mapping.
     let binaries = target.binaries.clone().filter(|bins| !bins.is_empty());
 
+    // A fresh or inactive family can displace the active variant's commands.
+    // Preserve the original guard: SetAside restores files before their links.
+    let has_family =
+        pkg.pkg_family.is_some() || replaced.is_some_and(|row| row.pkg_family.is_some());
+    if has_family && (replaced.is_none() || unlinked) {
+        let kept =
+            kept_links.get_or_insert_with(|| KeptLinks::new(&bin_dir, &install_dir, &install_dir));
+        kept.remember_commands()?;
+    }
     let symlinks = mangle_package_symlinks(
         &install_dir,
         &bin_dir,
@@ -1506,6 +1515,7 @@ struct SetAside {
 struct KeptLinks {
     bin: PathBuf,
     links: Vec<(PathBuf, PathBuf)>,
+    before: std::collections::HashMap<PathBuf, PathBuf>,
     replacement: PathBuf,
     done: bool,
 }
@@ -1515,9 +1525,27 @@ impl KeptLinks {
         Self {
             bin: bin.to_path_buf(),
             links: links_into(bin, installed),
+            before: Default::default(),
             replacement: replacement.to_path_buf(),
             done: false,
         }
+    }
+
+    fn remember_commands(&mut self) -> SoarResult<()> {
+        let bin = &self.bin;
+        let entries = match fs::read_dir(bin) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => result.with_context(|| format!("reading {}", bin.display()))?,
+        };
+        for entry in entries {
+            let link = entry
+                .with_context(|| format!("reading {}", bin.display()))?
+                .path();
+            if let Ok(target) = fs::read_link(&link) {
+                self.before.insert(link, target);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1526,10 +1554,16 @@ impl Drop for KeptLinks {
         if self.done {
             return;
         }
-        for (link, _) in links_into(&self.bin, &self.replacement) {
-            let _ = fs::remove_file(link);
+        for (link, target) in links_into(&self.bin, &self.replacement) {
+            if fs::read_link(&link).is_ok_and(|current| current == target)
+                && fs::remove_file(&link).is_ok()
+                && let Some(previous) = self.before.remove(&link)
+            {
+                self.links.push((link, previous));
+            }
         }
-        for (link, target) in &self.links {
+        // The owner most recently displaced takes precedence over an older snapshot.
+        for (link, target) in self.links.iter().rev() {
             if link.is_symlink() || link.exists() {
                 continue;
             }

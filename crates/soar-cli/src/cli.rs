@@ -432,7 +432,7 @@ pub enum Commands {
     /// Update packages
     #[clap(name = "update", visible_alias = "u", visible_alias = "upgrade")]
     Update {
-        /// Packages to update
+        /// Packages to update, by name or family/name@version:repo
         #[arg(required = false)]
         packages: Option<Vec<String>>,
 
