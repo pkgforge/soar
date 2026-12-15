@@ -587,20 +587,23 @@ impl PackagesConfig {
 
     /// Load packages configuration from file.
     pub fn load(path: Option<&str>) -> Result<Self> {
-        let config_path = Self::resolve_path(path)?;
+        Self::load_from(&Self::resolve_path(path)?)
+    }
 
+    /// Load the selected packages file without looking up its path again.
+    pub fn load_from(config_path: &std::path::Path) -> Result<Self> {
         if !config_path.try_exists()? {
             return Err(ConfigError::PackagesConfigNotFound(
                 config_path.display().to_string(),
             ));
         }
 
-        if is_stav(&config_path) {
-            return packages_stav::load(&config_path);
+        if is_stav(config_path) {
+            return packages_stav::load(config_path);
         }
 
-        entry::warn_deprecated(&config_path);
-        let content = fs::read_to_string(&config_path)?;
+        entry::warn_deprecated(config_path);
+        let content = fs::read_to_string(config_path)?;
         let config: PackagesConfig = toml::from_str(&content)?;
         Ok(config)
     }

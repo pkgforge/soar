@@ -147,7 +147,7 @@ pub async fn apply_packages(
     }
 
     let packages_path = PackagesConfig::resolve_path(packages_config.as_deref())?;
-    let config = PackagesConfig::load(packages_config.as_deref())?;
+    let config = PackagesConfig::load_from(&packages_path)?;
 
     // A user's file reaches system mode only through the privileged pass, which
     // was sent for its marked packages and has no business with the rest.
@@ -194,7 +194,7 @@ pub async fn apply_packages(
         "resolving {} package declaration(s)",
         resolved.len()
     ));
-    let resolution = apply::compute_diff(ctx, &resolved, prune).await;
+    let resolution = apply::compute_diff_for_file(ctx, &resolved, prune, &packages_path).await;
     spinner.finish_and_clear();
     let mut diff = resolution?;
     // A stav file is never rewritten: what is installed goes to its lock.

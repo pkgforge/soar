@@ -532,9 +532,27 @@ The `version_command` runs BEFORE installation for custom URL packages to:
 
 This is primarily useful for custom URL packages where the download URL needs the version number substituted, but the version isn't embedded in the URL you configure.
 
+### Choosing a Version
+
+In `soar.stav`, a version written in the package block or in the package list
+wins even without `pinned = true`. If that version is installed, soar skips
+the command. Otherwise, when `soar apply` or `soar update` resolves
+the package, the command must report that version. A single leading `v` is
+optional: `v1.2` matches `1.2`. A different version stops the plan before
+soar downloads the package or rewrites the lock. A command that reports
+`2` cannot supply a download for a declaration of `1`. If the command
+fails or provides no usable URL and no `url` is configured, Soar reports
+the unresolved package and continues with the others. A failed command
+never falls back to downloading the configured URL.
+
+To follow the command instead, omit `version` or use `"*"`. The lock then
+records the selected version for the next apply. In the deprecated
+`packages.toml`, soar writes back the installed version, so the command can
+still return a newer version.
+
 ### Output Format
 
-The `version_command` must output exactly 3 lines:
+The `version_command` outputs up to three lines:
 
 ```
 <remote_version>

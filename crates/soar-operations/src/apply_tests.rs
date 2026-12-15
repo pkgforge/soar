@@ -377,6 +377,139 @@ async fn a_locked_version_command_package_does_not_run_its_command() {
 }
 
 #[tokio::test]
+async fn a_version_command_cannot_override_an_explicit_stav_version() {
+    let fx = fixture(&[]);
+    let path = fx.root.path().join("soar.stav");
+    let url = "https://a.example/foo-2";
+    fs::write(
+        &path,
+        format!(
+            r#"package foo {{
+    version = "1"
+    pinned = true
+    version_command = "echo 2; echo {url}"
+}}"#
+        ),
+    )
+    .unwrap();
+    let pkg = PackagesConfig::load_from(&path)
+        .unwrap()
+        .resolved_packages();
+    for already_installed in [false, true] {
+        if already_installed {
+            // The command reports what is installed, not what was requested.
+            installed(&fx, "local", "2", "aa", Some(url));
+        }
+        let err = compute_diff_for_file(&fx.ctx, &pkg, true, &path)
+            .await
+            .err()
+            .expect("a conflicting version must stop planning");
+        let message = err.to_string();
+        assert!(message.contains("foo") && message.contains("version_command"));
+        assert!(message.contains('1') && message.contains('2'));
+    }
+}
+
+#[tokio::test]
+async fn an_unavailable_explicit_command_keeps_its_predecessor_and_allows_other_work() {
+    let fx = replacement();
+    installed(&fx, "old", "1", "aa", None);
+    for command in ["exit 1", "echo 2"] {
+        let failed = ResolvedPackage {
+            name: "foo".into(),
+            repo: Some("local".into()),
+            version: Some("2".into()),
+            version_command: Some(command.into()),
+            ..Default::default()
+        };
+        let other = ResolvedPackage {
+            name: "extra".into(),
+            repo: Some(REPO.into()),
+            ..Default::default()
+        };
+        let diff = compute_diff(&fx.ctx, &[failed, other], true).await.unwrap();
+        assert_eq!(diff.not_found.len(), 1);
+        assert!(diff.not_found[0].contains("foo") && diff.not_found[0].contains("version_command"));
+        assert!(diff.to_remove.is_empty());
+        assert_eq!(target(&diff.to_install).pkg_name, "extra");
+    }
+}
+
+#[tokio::test]
+async fn an_installed_explicit_version_skips_the_command_even_with_an_older_copy() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1", "aa", None);
+    installed(&fx, "local", "2", "bb", None);
+    let pkg = ResolvedPackage {
+        version: Some("v2".to_owned()),
+        version_command: Some("echo 3".to_owned()),
+        ..declared(None)
+    };
+    let diff = diff_of(&fx, pkg).await;
+    assert_eq!(diff.in_sync.len(), 1);
+    assert!(diff.not_found.is_empty() && !diff.has_changes());
+}
+
+#[tokio::test]
+async fn a_matching_version_command_keeps_the_declared_source_and_checksum() {
+    let fx = fixture(&[]);
+    let mut pkg = commanded("https://a.example/foo-{version}");
+    pkg.version = Some("v1.0".to_owned());
+    pkg.bsum = Some("aa".to_owned());
+    pkg.locked = Some(Locked {
+        version: "2.0".to_owned(),
+        bsum: Some("bb".to_owned()),
+        ..url_lock("https://other.example/foo-2.0")
+    });
+    let diff = diff_of(&fx, pkg.clone()).await;
+    let package = target(&diff.to_install);
+    assert_eq!(package.version, "1.0");
+    assert_eq!(package.download_url, "https://a.example/foo-1.0");
+    assert_eq!(package.bsum.as_deref(), Some("aa"));
+
+    installed(&fx, "local", "1.0", "aa", Some(&package.download_url));
+    pkg.version_command = Some("exit 1".to_owned());
+    let diff = diff_of(&fx, pkg).await;
+    assert_eq!(diff.in_sync.len(), 1);
+    assert!(diff.not_found.is_empty() && !diff.has_changes());
+}
+
+#[tokio::test]
+async fn a_version_command_still_updates_the_version_recorded_in_toml() {
+    let fx = fixture(&[]);
+    let path = fx.root.path().join("packages.toml");
+    let url = "https://a.example/foo-2";
+    installed(&fx, "local", "2", "aa", Some(url));
+    fs::write(
+        &path,
+        format!(
+            r#"[packages.foo]
+version = "1"
+url = "{url}"
+version_command = "echo 2"
+"#,
+        ),
+    )
+    .unwrap();
+    let resolve = || {
+        PackagesConfig::load_from(&path)
+            .unwrap()
+            .resolved_packages()
+    };
+    let diff = compute_diff_for_file(&fx.ctx, &resolve(), false, &path)
+        .await
+        .unwrap();
+    assert_eq!(
+        diff.pending_version_updates,
+        [("foo".to_owned(), "2".to_owned())]
+    );
+    execute_apply(&fx.ctx, diff, false, path.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resolve()[0].version.as_deref(), Some("2"));
+}
+
+#[tokio::test]
 async fn a_version_command_without_a_url_resolves_through_the_command() {
     let fx = fixture(&[entry("2.0", "bb", "foo")]);
     let pkg = ResolvedPackage {

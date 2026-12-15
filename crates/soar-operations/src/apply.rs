@@ -1,8 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use soar_config::{
     config::Config,
-    packages::{Locked, PackagesConfig, ResolvedPackage},
+    packages::{Locked, PackagesConfig, ResolvedPackage, is_stav},
     recipe::Recipe,
 };
 use soar_core::{
@@ -11,9 +14,10 @@ use soar_core::{
         connection::{DieselDatabase, MetadataManager},
         models::{InstalledPackage, Package},
     },
+    error::SoarError,
     package::{
         install::InstallTarget,
-        release_source::{ReleaseSource, run_version_command},
+        release_source::{ReleaseSource, ResolvedRelease, run_version_command},
         remove::PackageRemover,
         url::UrlPackage,
     },
@@ -54,8 +58,9 @@ enum UrlPackageStatus {
     InSync(Box<InstalledPackage>),
 }
 
-/// Compute the difference between declared packages (from packages.toml) and
-/// installed packages.
+/// Compute the difference between declared and installed packages. Without
+/// a file path, an explicit version is authoritative, as in `soar.stav`.
+/// TOML callers should use [`compute_diff_for_file`] to retain version tracking.
 ///
 /// With `prune`, a missing replacement keeps its predecessors out of the
 /// removal plan. Planned replacements must also succeed at execution time.
@@ -63,6 +68,28 @@ pub async fn compute_diff(
     ctx: &SoarContext,
     resolved: &[ResolvedPackage],
     prune: bool,
+) -> SoarResult<ApplyDiff> {
+    plan(ctx, resolved, prune, true).await
+}
+
+/// Compute the difference for a selected file. Pass the same path used with
+/// [`PackagesConfig::load_from`]. A `.stav` file uses [`compute_diff`]'s rules.
+/// Other paths select legacy TOML behavior: soar itself records the last
+/// installed version alongside a command, which may return a newer version.
+pub async fn compute_diff_for_file(
+    ctx: &SoarContext,
+    resolved: &[ResolvedPackage],
+    prune: bool,
+    path: &Path,
+) -> SoarResult<ApplyDiff> {
+    plan(ctx, resolved, prune, is_stav(path)).await
+}
+
+async fn plan(
+    ctx: &SoarContext,
+    resolved: &[ResolvedPackage],
+    prune: bool,
+    stav: bool,
 ) -> SoarResult<ApplyDiff> {
     debug!(
         count = resolved.len(),
@@ -98,9 +125,8 @@ pub async fn compute_diff(
             continue;
         }
 
-        let has_forge_source = pkg.has_forge_source();
-        if has_forge_source || pkg.url.is_some() || pkg.version_command.is_some() {
-            handle_local_package(pkg, has_forge_source, &diesel_db, &mut diff, &mut not_found)?;
+        if tracks_own_version(pkg) {
+            handle_local_package(pkg, stav, &diesel_db, &mut diff, &mut not_found)?;
             continue;
         }
 
@@ -892,6 +918,50 @@ fn installed_local(
     Ok(preferred_install(installed.iter(), version).cloned())
 }
 
+/// A command's URL and size describe the version it reports. Never relabel
+/// that download. A mismatch invalidates the plan. An unavailable release
+/// is local to this package, just as for a command without a declared version.
+pub(crate) fn declared_release(
+    pkg: &ResolvedPackage,
+    command: &str,
+    version: &str,
+    unavailable: impl FnOnce(String),
+) -> SoarResult<Option<ResolvedRelease>> {
+    let result = match run_version_command(command) {
+        Ok(result) => result,
+        Err(e) => {
+            unavailable(format!("{} (version_command failed: {e})", pkg.name));
+            return Ok(None);
+        }
+    };
+    let reported = result.version.as_str();
+    if version.strip_prefix('v').unwrap_or(version)
+        != reported.strip_prefix('v').unwrap_or(reported)
+    {
+        return Err(SoarError::Custom(format!(
+            "{} declares version {version}, but version_command returned {reported}. \
+             Make the command return the declared version or omit version to follow the command.",
+            pkg.name
+        )));
+    }
+    let download_url = match (result.download_url, &pkg.url) {
+        (Some(url), _) => url,
+        (None, Some(url)) => substitute_placeholders(url, Some(version), pkg.arch_map.as_ref()),
+        (None, None) => {
+            unavailable(format!(
+                "{} (version_command returned no URL for {version} and no url field is configured)",
+                pkg.name
+            ));
+            return Ok(None);
+        }
+    };
+    Ok(Some(ResolvedRelease {
+        version: version.to_owned(),
+        download_url,
+        size: result.size,
+    }))
+}
+
 /// A command or lock can supply a download for a different project.
 /// That is an unresolved replacement, not permission to prune the old one.
 fn local_download(
@@ -919,7 +989,7 @@ fn local_download(
 
 fn handle_local_package(
     pkg: &ResolvedPackage,
-    has_forge_source: bool,
+    stav: bool,
     diesel_db: &DieselDatabase,
     diff: &mut ApplyDiff,
     not_found: &mut impl FnMut(String),
@@ -966,6 +1036,22 @@ fn handle_local_package(
             {
                 diff.in_sync.push(format!("{} (local)", pkg.name));
                 return Ok(());
+            }
+            if stav {
+                let Some(release) = declared_release(pkg, cmd, declared, &mut *not_found)? else {
+                    return Ok(());
+                };
+                let Some(mut url_pkg) = local_download(
+                    pkg,
+                    &release.download_url,
+                    Some(&release.version),
+                    not_found,
+                )?
+                else {
+                    return Ok(());
+                };
+                url_pkg.size = release.size;
+                return push_url_status(&url_pkg, pkg, diesel_db, diff);
             }
         }
 
@@ -1026,7 +1112,7 @@ fn handle_local_package(
         return Ok(());
     }
 
-    if has_forge_source {
+    if pkg.has_forge_source() {
         if let Some(ref declared) = pkg.version {
             let normalized = declared.strip_prefix('v').unwrap_or(declared);
             if let Some(ref existing) = installed

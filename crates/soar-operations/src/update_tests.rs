@@ -105,7 +105,7 @@ fn a_broken_packages_override_stops_the_update_but_a_missing_file_does_not() {
     const PROBE: &str = "SOAR_TEST_DECLARED_PROBE";
     if let Ok(expected) = std::env::var(PROBE) {
         match expected.as_str() {
-            "missing" => assert!(declared_here().unwrap().is_empty()),
+            "missing" => assert!(declared_here().unwrap().packages.is_empty()),
             "error" => assert!(declared_here().is_err()),
             _ => unreachable!(),
         }
@@ -347,6 +347,81 @@ async fn a_qualified_local_update_rejects_a_download_from_another_family() {
 }
 
 #[tokio::test]
+async fn update_respects_an_explicit_stav_version_with_a_version_command() {
+    let Some(ctx) =
+        update_fixture("update_respects_an_explicit_stav_version_with_a_version_command")
+    else {
+        return;
+    };
+    let declare = |version: &str| {
+        std::fs::write(
+            "packages.stav",
+            format!(
+                r#"packages = [tool@{version}]
+package tool {{
+    url = "https://example.invalid/a/tool"
+    version_command = "echo v2"
+    bsum = "aa"
+}}"#
+            ),
+        )
+        .unwrap();
+    };
+    declare("1");
+    let named = ["tool".to_owned()];
+    assert!(check_updates(&ctx, Some(&named)).await.is_err());
+    add(&ctx, "local", "example.invalid.a.tool", "0", None);
+    assert!(check_updates(&ctx, Some(&named)).await.is_err());
+    assert!(check_updates(&ctx, None).await.is_err());
+
+    declare("2");
+    let update = targets(&ctx, "tool").await;
+    assert_eq!(update.len(), 1);
+    assert_eq!(update[0].package.version, "2");
+    assert_eq!(update[0].package.bsum.as_deref(), Some("aa"));
+}
+
+#[tokio::test]
+async fn an_unavailable_explicit_command_does_not_block_other_updates() {
+    let Some(ctx) = update_fixture("an_unavailable_explicit_command_does_not_block_other_updates")
+    else {
+        return;
+    };
+    let declare = |cmd: &str| {
+        std::fs::write(
+            "packages.stav",
+            format!(
+                r#"package tool {{
+    version = "2"
+    version_command = "{cmd}"
+}}
+"#
+            ),
+        )
+        .unwrap();
+    };
+    declare("exit 1");
+    assert!(targets(&ctx, "tool").await.is_empty());
+    add(&ctx, "local", "example.invalid.a.tool", "1", None);
+    add(&ctx, "main", "a", "1", None);
+    for cmd in ["exit 1", "echo 2"] {
+        declare(cmd);
+        let plan = check_updates(&ctx, None).await.unwrap();
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].repo_name, "main");
+    }
+
+    // A switched-away release still satisfies the explicit declaration.
+    let retained = add(&ctx, "local", "example.invalid.a.tool", "2", None);
+    ctx.diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| CoreRepository::set_unlinked(conn, retained as i32, true))
+        .unwrap();
+    declare("echo 3");
+    assert!(targets(&ctx, "tool:local").await.is_empty());
+}
+
+#[tokio::test]
 async fn a_version_command_returning_a_retained_release_leaves_the_active_version_alone() {
     let Some(ctx) = update_fixture(
         "a_version_command_returning_a_retained_release_leaves_the_active_version_alone",
@@ -574,7 +649,11 @@ async fn upgrade(ctx: &SoarContext, keep: bool, from_retained: bool) {
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].package.version, "2");
     assert_eq!(
-        declared_here().unwrap()[0].locked.as_ref().unwrap().version,
+        declared_here().unwrap().packages[0]
+            .locked
+            .as_ref()
+            .unwrap()
+            .version,
         "2"
     );
     assert_eq!(old_dir.exists(), keep);

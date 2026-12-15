@@ -1,9 +1,12 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use soar_config::{
     config::is_system_mode,
     error::ConfigError,
-    packages::{PackagesConfig, ResolvedPackage},
+    packages::{PackagesConfig, ResolvedPackage, is_stav},
     recipe::Recipe,
 };
 use soar_core::{
@@ -32,7 +35,10 @@ use tracing::{debug, warn};
 
 use crate::{
     InstallOptions, SoarContext, UpdateInfo, UpdatePlan, UpdateReport, UrlUpdateInfo,
-    apply::{compute_diff, declared_pkg_id, installed_locks, is_same_build, tracks_own_version},
+    apply::{
+        compute_diff_for_file, declared_pkg_id, declared_release, installed_locks, is_same_build,
+        tracks_own_version,
+    },
     install::{InstallMode, install_targets, installs_into},
     utils::{installed_from_source, installed_identity},
 };
@@ -52,7 +58,7 @@ pub async fn check_updates(
     let metadata_mgr = ctx.metadata_manager().await?;
     let diesel_db = ctx.diesel_core_db()?.clone();
 
-    let resolved_packages = declared_here()?;
+    let declarations = declared_here()?;
 
     let mut updates = Vec::new();
 
@@ -62,9 +68,7 @@ pub async fn check_updates(
             // as by the name derived from it.
             if UrlPackage::is_remote(package) || LocalPackage::is_local(package) {
                 for pkg in update_sources(installed_from_source(&diesel_db, package)?) {
-                    if let Some(update_info) =
-                        check_local_update(&pkg, &resolved_packages, None, ctx)?
-                    {
+                    if let Some(update_info) = check_local_update(&pkg, &declarations, None, ctx)? {
                         updates.push(update_info);
                     }
                 }
@@ -93,13 +97,11 @@ pub async fn check_updates(
                 .collect();
 
             let Some(pkg) = update_sources(candidates).into_iter().next() else {
-                if let Some(declared) = resolved_packages.iter().find_map(|r| narrowed(r, &query)) {
-                    updates.extend(newest_declared(ctx, &declared, query.family.as_deref()).await?);
-                }
+                updates.extend(newest_declared(ctx, &declarations, &query).await?);
                 continue;
             };
             let update = if pkg.repo_name == "local" {
-                check_local_update(&pkg, &resolved_packages, query.family.as_deref(), ctx)?
+                check_local_update(&pkg, &declarations, query.family.as_deref(), ctx)?
             } else {
                 check_repo_update(&pkg, metadata_mgr, &diesel_db, ctx)?
             };
@@ -125,7 +127,7 @@ pub async fn check_updates(
             .collect();
         let sources = update_sources(installed);
         for pkg in sources.iter().filter(|p| p.repo_name == "local") {
-            if let Some(update_info) = check_local_update(pkg, &resolved_packages, None, ctx)? {
+            if let Some(update_info) = check_local_update(pkg, &declarations, None, ctx)? {
                 updates.push(update_info);
             }
         }
@@ -143,7 +145,7 @@ pub async fn check_updates(
 
     Ok(UpdatePlan {
         updates,
-        read: resolved_packages,
+        read: declarations.packages,
     })
 }
 
@@ -221,19 +223,28 @@ fn narrowed(declared: &ResolvedPackage, query: &PackageQuery) -> Option<Resolved
     .then_some(declared)
 }
 
+struct Declarations {
+    path: PathBuf,
+    packages: Vec<ResolvedPackage>,
+}
+
 /// The declared packages that belong to the tree soar runs on. A package
 /// marked `system` is the system-wide pass's, as it is for `soar apply`.
 ///
 /// A missing file declares none. Any other error is returned, so a broken
 /// declaration never sends a package back to its recorded download source.
-fn declared_here() -> SoarResult<Vec<ResolvedPackage>> {
-    let mut declared = match PackagesConfig::load(None) {
+fn declared_here() -> SoarResult<Declarations> {
+    let path = PackagesConfig::resolve_path(None)?;
+    let mut declared = match PackagesConfig::load_from(&path) {
         Ok(config) => config.resolved_packages(),
         Err(ConfigError::PackagesConfigNotFound(_)) => Vec::new(),
         Err(err) => return Err(err.into()),
     };
     declared.retain(|pkg| is_system_mode() || !pkg.system);
-    Ok(declared)
+    Ok(Declarations {
+        path,
+        packages: declared,
+    })
 }
 
 /// Plans the newest version of a declared package that is not installed,
@@ -244,10 +255,17 @@ fn declared_here() -> SoarResult<Vec<ResolvedPackage>> {
 /// package stays in the repository its lock names.
 async fn newest_declared(
     ctx: &SoarContext,
-    declared: &ResolvedPackage,
-    family: Option<&str>,
+    declarations: &Declarations,
+    query: &PackageQuery,
 ) -> SoarResult<Vec<UpdateInfo>> {
-    let mut declared = declared.clone();
+    let Some(mut declared) = declarations
+        .packages
+        .iter()
+        .find_map(|r| narrowed(r, query))
+    else {
+        return Ok(Vec::new());
+    };
+    let family = query.family.as_deref();
     if declared.version.is_none() {
         declared.repo = declared
             .repo
@@ -265,7 +283,13 @@ async fn newest_declared(
         }
     } else {
         declared.locked = None;
-        let diff = compute_diff(ctx, std::slice::from_ref(&declared), false).await?;
+        let diff = compute_diff_for_file(
+            ctx,
+            std::slice::from_ref(&declared),
+            false,
+            &declarations.path,
+        )
+        .await?;
         for missing in &diff.not_found {
             warn!("Cannot update {missing}");
         }
@@ -416,11 +440,11 @@ fn check_repo_update(
 
 fn check_local_update(
     pkg: &InstalledPackage,
-    resolved_packages: &[ResolvedPackage],
+    declarations: &Declarations,
     family: Option<&str>,
     ctx: &SoarContext,
 ) -> SoarResult<Option<UpdateInfo>> {
-    let Some(update) = resolve_local_update(pkg, resolved_packages, ctx)? else {
+    let Some(update) = resolve_local_update(pkg, declarations, ctx)? else {
         return Ok(None);
     };
 
@@ -447,7 +471,7 @@ fn check_local_update(
 
 fn resolve_local_update(
     pkg: &InstalledPackage,
-    resolved_packages: &[ResolvedPackage],
+    declarations: &Declarations,
     ctx: &SoarContext,
 ) -> SoarResult<Option<UpdateInfo>> {
     if skip_modified(pkg, ctx) {
@@ -462,6 +486,7 @@ fn resolve_local_update(
                 .as_deref()
                 .is_none_or(|f| Some(f) == pkg.pkg_family.as_deref())
     };
+    let resolved_packages = &declarations.packages;
     let resolved = resolved_packages
         .iter()
         .filter(declares)
@@ -514,10 +539,45 @@ fn resolve_local_update(
     }
 
     let has_forge_source = resolved.has_forge_source();
+    let explicit = resolved
+        .version_command
+        .as_deref()
+        .zip(resolved.version.as_deref())
+        .filter(|_| is_stav(&declarations.path));
 
-    let (version, download_url, size, update_toml_url) = if let Some(ref cmd) =
-        resolved.version_command
-    {
+    let (version, download_url, size, update_toml_url) = if let Some((cmd, version)) = explicit {
+        let normalized = version.strip_prefix('v').unwrap_or(version);
+        if normalized == pkg.version
+            || ctx
+                .diesel_core_db()?
+                .with_conn(|conn| {
+                    CoreRepository::find_exact(
+                        conn,
+                        &pkg.repo_name,
+                        &pkg.pkg_name,
+                        pkg.pkg_id.as_deref(),
+                        pkg.pkg_family.as_deref(),
+                        normalized,
+                    )
+                })?
+                .is_some_and(|row| row.is_installed)
+        {
+            ctx.events().emit(SoarEvent::UpdateCheck {
+                pkg_name: pkg.pkg_name.clone(),
+                status: UpdateCheckStatus::UpToDate {
+                    version: normalized.to_owned(),
+                },
+            });
+            return Ok(None);
+        }
+        let Some(release) = declared_release(resolved, cmd, version, |reason| {
+            warn!("Cannot update {reason}")
+        })?
+        else {
+            return Ok(None);
+        };
+        (release.version, release.download_url, release.size, None)
+    } else if let Some(ref cmd) = resolved.version_command {
         let result = match run_version_command(cmd) {
             Ok(r) => r,
             Err(e) => {
@@ -624,7 +684,16 @@ fn resolve_local_update(
     )?;
     updated_url_pkg.size = size;
 
-    let package = updated_url_pkg.to_package();
+    let mut package = updated_url_pkg.to_package();
+    let new_version = if explicit.is_some() {
+        package.bsum = resolved
+            .bsum
+            .as_ref()
+            .map(|sum| sum.trim().to_ascii_lowercase());
+        package.version.clone()
+    } else {
+        version
+    };
     let Some(existing) = local_replacement(pkg, &package, ctx, |_| true)? else {
         return Ok(None);
     };
@@ -655,7 +724,7 @@ fn resolve_local_update(
         pkg_name: pkg.pkg_name.clone(),
         repo_name: pkg.repo_name.clone(),
         current_version: pkg.version.clone(),
-        new_version: version,
+        new_version,
         target,
         update_toml_url,
         declared: true,
@@ -1041,7 +1110,7 @@ pub async fn perform_update(
 
     // The file is written as it is now, so only a declaration that has not
     // changed since it was read has its version recorded.
-    let current = declared_here()?;
+    let current = declared_here()?.packages;
     let unchanged = |r: &ResolvedPackage| {
         current
             .iter()
