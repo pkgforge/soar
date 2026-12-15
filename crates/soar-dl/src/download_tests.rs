@@ -829,3 +829,14 @@ fn managed_install_requires_an_explicit_output_file() {
     }
     assert!(requests.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_bare_output_name_extracts_into_the_current_directory() {
+    assert_eq!(output_directory(Path::new("pkg.tar.gz")), Path::new("."));
+    assert_eq!(output_directory(Path::new("./pkg.tar.gz")), Path::new("."));
+    assert_eq!(
+        output_directory(Path::new("dir/pkg.tar.gz")),
+        Path::new("dir")
+    );
+    assert_eq!(output_directory(Path::new("/pkg.tar.gz")), Path::new("/"));
+}

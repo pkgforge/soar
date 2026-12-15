@@ -495,12 +495,9 @@ impl Download {
                     },
                 ) => return Err(err.into()),
                 Ok(format) => {
-                    let extract_dir = self.extract_to.unwrap_or_else(|| {
-                        output_path
-                            .parent()
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| PathBuf::from("."))
-                    });
+                    let extract_dir = self
+                        .extract_to
+                        .unwrap_or_else(|| output_directory(&output_path));
                     debug!(archive = %output_path.display(), dest = %extract_dir.display(),
                            ?format, "extracting archive");
                     // A failure here fails the install. A bare .gz of a single
@@ -1025,6 +1022,15 @@ pub(crate) fn prompt_overwrite(path: &Path) -> std::io::Result<bool> {
     std::io::stdin().read_line(&mut line)?;
 
     Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+/// The directory holding `output`. A bare file name has an empty parent,
+/// which names no directory, so it maps to the current directory.
+fn output_directory(output: &Path) -> PathBuf {
+    output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
 #[cfg(test)]
