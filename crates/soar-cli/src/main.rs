@@ -632,6 +632,7 @@ async fn handle_cli() -> SoarResult<()> {
                 cli::Commands::Install {
                     packages,
                     force,
+                    keep,
                     yes,
                     portable,
                     portable_home,
@@ -659,6 +660,7 @@ async fn handle_cli() -> SoarResult<()> {
                         &ctx,
                         &packages,
                         force,
+                        keep,
                         yes,
                         portable,
                         portable_home,

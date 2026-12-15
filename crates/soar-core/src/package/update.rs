@@ -78,15 +78,17 @@ pub fn remove_old_versions_with(
 /// Removes only the superseded build identified by `old_id`. This keeps
 /// distinct older versions when a new layout or download replaces a build
 /// of the same version. As in [`remove_old_versions_with`], only removal
-/// of a distinct directory notifies the caller. Pinned builds are kept.
+/// of a distinct directory notifies the caller. A pinned build is kept
+/// unless `force` is set.
 pub fn remove_replaced_build(
     package: &Package,
     old_id: u64,
     db: &DieselDatabase,
+    force: bool,
     config: &Config,
     removed: impl FnMut(&Path),
 ) -> SoarResult<()> {
-    remove_versions(package, db, false, config, Some(old_id), removed)
+    remove_versions(package, db, force, config, Some(old_id), removed)
 }
 
 fn remove_versions(

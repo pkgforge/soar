@@ -288,6 +288,10 @@ pub enum Commands {
         #[arg(required = false, short, long)]
         force: bool,
 
+        /// Keep the other installed versions of the package
+        #[arg(required = false, short, long)]
+        keep: bool,
+
         /// Skip all prompts and use first
         #[arg(required = false, short, long)]
         yes: bool,

@@ -196,6 +196,14 @@ soar add https://example.com/releases/myapp-1.0.0.appimage
 soar add https://example.com/releases/myapp-1.1.0.appimage --force
 ```
 
+To keep the installed release, install the newer one with `--keep` instead.
+Both releases stay installed, the newer one runs, and
+[`soar use`](./use.md) switches between them:
+
+```sh
+soar add https://example.com/releases/myapp-1.1.0.appimage --keep
+```
+
 A query in the URL can select the file, as in `download?file=myapp.appimage`.
 Thus a URL with a query keeps its filename and its query in the identity, and
 each such URL is a different package. Soar keeps only a hash of the query, so a
@@ -296,6 +304,17 @@ Example: install the `bat` package even if it already exists.
 
 ```sh
 soar add bat --force
+```
+
+### Keep other versions
+
+`--keep` installs a package beside the versions that are already installed,
+instead of in their place. Without a version, it installs the newest version.
+The new install runs, and [`soar use`](./use.md) switches between the
+versions.
+
+```sh
+soar add bat --keep
 ```
 
 ### Binary-only installation

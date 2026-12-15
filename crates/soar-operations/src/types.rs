@@ -9,6 +9,9 @@ use soar_core::{
 #[derive(Debug, Default)]
 pub struct InstallOptions {
     pub force: bool,
+    /// Keep the other installed versions of a package. Another release of a
+    /// package installed from a URL is then installed beside it.
+    pub keep: bool,
     pub portable: Option<String>,
     pub portable_home: Option<String>,
     pub portable_config: Option<String>,
@@ -47,6 +50,9 @@ pub enum ResolveResult {
 pub struct AmbiguousPackage {
     pub query: String,
     pub candidates: Vec<Package>,
+    /// The version the query names. The chosen candidate is installed at it
+    /// and pinned.
+    pub version: Option<String>,
 }
 
 /// Report returned after installation completes.

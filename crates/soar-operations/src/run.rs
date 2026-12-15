@@ -123,6 +123,7 @@ pub async fn prepare_run(
                 return Ok(PrepareRunResult::Ambiguous(AmbiguousPackage {
                     query: package_name.to_string(),
                     candidates: packages,
+                    version: version.map(str::to_owned),
                 }));
             }
         }

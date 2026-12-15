@@ -61,16 +61,31 @@ use crate::{
     },
 };
 
-/// Build an install target for a package the caller has already chosen.
+/// Build an install target for a package the caller has already chosen, at
+/// the `version` its query names.
 ///
 /// Resolving it again by name would pose the same ambiguous question that the
 /// choice just answered.
 pub fn target_for(
     ctx: &SoarContext,
     package: Package,
+    version: Option<&str>,
     options: &InstallOptions,
-) -> SoarResult<InstallTarget> {
+) -> SoarResult<ResolveResult> {
+    if let Some(version) = version
+        && !package.has_version(version)
+    {
+        return Ok(ResolveResult::NotFound(format!(
+            "{}@{version}",
+            package.pkg_name
+        )));
+    }
     let diesel_db = ctx.diesel_core_db()?.clone();
+    let pinned = version.is_some();
+    // A named version is installed beside the others, as it is without a
+    // choice to make.
+    let keep_others = pinned || options.keep;
+    let package = package.resolve(version);
     let existing_install: Option<InstalledPackage> = diesel_db
         .with_conn(|conn| {
             CoreRepository::list_filtered(
@@ -89,17 +104,28 @@ pub fn target_for(
         // The query cannot narrow by family, and an uninstalled row of the
         // same name would otherwise stand in for the installed one.
         .filter(|ip| ip.pkg_family.as_deref() == package.pkg_family.as_deref())
-        .find(|ip| ip.is_installed)
+        // A kept version is not the install this one replaces.
+        .find(|ip| ip.is_installed && (!keep_others || ip.version == package.version))
         .map(Into::into);
-    let pinned = options.version_override.is_some();
-    let package = package.resolve(options.version_override.as_deref());
-    Ok(InstallTarget {
+    if let Some(installed) = existing_install
+        .as_ref()
+        .filter(|ip| ip.version == package.version && !options.force)
+    {
+        return Ok(ResolveResult::AlreadyInstalled {
+            pkg_name: installed.pkg_name.clone(),
+            repo_name: installed.repo_name.clone(),
+            version: installed.version.clone(),
+            requested: None,
+        });
+    }
+    Ok(ResolveResult::Resolved(vec![InstallTarget {
         package,
         existing_install,
         pinned,
+        keep_others,
         profile: None,
         ..Default::default()
-    })
+    }]))
 }
 
 /// Resolve package queries into install targets or ambiguity results.
@@ -264,32 +290,46 @@ fn resolve_synthetic_target(
             )
         });
 
-    if let Some(installed) = installed_pkg
-        && !options.force
-    {
-        let other_release = installed.pkg_family == package.pkg_family
-            && match (&installed.pkg_id, &package.pkg_id) {
+    let same_identity = |ip: &InstalledPackage| {
+        ip.pkg_family == package.pkg_family
+            && match (&ip.pkg_id, &package.pkg_id) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                 (a, b) => a == b,
             }
+    };
+
+    if let Some(installed) = installed_pkg
+        && !options.force
+    {
+        let other_release = same_identity(installed)
             && installed.version != package.version
             && package.version.starts_with(|c: char| c.is_ascii_digit());
-        return Ok(ResolveResult::AlreadyInstalled {
-            pkg_name: installed.pkg_name.clone(),
-            repo_name: installed.repo_name.clone(),
-            version: installed.version.clone(),
-            requested: other_release.then(|| package.version.clone()),
-        });
+        if !(options.keep && other_release) {
+            return Ok(ResolveResult::AlreadyInstalled {
+                pkg_name: installed.pkg_name.clone(),
+                repo_name: installed.repo_name.clone(),
+                version: installed.version.clone(),
+                requested: other_release.then(|| package.version.clone()),
+            });
+        }
     }
 
-    let existing_install = installed_pkg
-        .cloned()
-        .or_else(|| installed_packages.into_iter().next());
+    // A kept release is not replaced, so only an install of this release is.
+    let existing_install = if options.keep {
+        installed_pkg
+            .filter(|ip| same_identity(ip) && ip.version == package.version)
+            .cloned()
+    } else {
+        installed_pkg
+            .cloned()
+            .or_else(|| installed_packages.into_iter().next())
+    };
 
     Ok(ResolveResult::Resolved(vec![InstallTarget {
         package,
         existing_install,
         pinned: false,
+        keep_others: options.keep,
         profile: None,
         integrate: options.integrate,
         ..Default::default()
@@ -345,6 +385,17 @@ fn resolve_all_variants(
         })?
     };
 
+    let variants: Vec<Package> = match query.version.as_deref() {
+        Some(version) => {
+            variants
+                .into_iter()
+                .filter(|p| p.has_version(version))
+                .map(|p| p.resolve(Some(version)))
+                .collect()
+        }
+        None => variants,
+    };
+
     if variants.is_empty() {
         return Ok(ResolveResult::NotFound(
             query.name.clone().unwrap_or_default(),
@@ -358,6 +409,7 @@ fn resolve_all_variants(
             return Ok(ResolveResult::Ambiguous(crate::AmbiguousPackage {
                 query: query.name.clone().unwrap_or_default(),
                 candidates: variants,
+                version: query.version.clone(),
             }));
         }
     }
@@ -423,6 +475,22 @@ fn resolve_all_variants(
         })?
     };
 
+    // Without a version, each variant stands for its newest release.
+    let all_pkgs = if let Some(ref version) = query.version {
+        let offered: Vec<Package> = all_pkgs
+            .into_iter()
+            .filter(|p| p.has_version(version))
+            .collect();
+        if offered.is_empty() {
+            return Ok(ResolveResult::NotFound(
+                query.name.clone().unwrap_or_default(),
+            ));
+        }
+        offered
+    } else {
+        newest_per_identity(all_pkgs)
+    };
+
     let installed_packages: Vec<InstalledPackage> = diesel_db
         .with_conn(|conn| {
             CoreRepository::list_filtered(
@@ -445,7 +513,9 @@ fn resolve_all_variants(
     for pkg in all_pkgs {
         let existing_install = installed_packages
             .iter()
-            .find(|ip| ip.pkg_name == pkg.pkg_name && is_requested_version(ip, query))
+            .find(|ip| {
+                is_same_variant(ip, &pkg) && is_requested_version(&ip.version, query, options, &pkg)
+            })
             .cloned();
 
         if let Some(ref existing) = existing_install
@@ -461,7 +531,7 @@ fn resolve_all_variants(
             package: pkg,
             existing_install,
             pinned: query.version.is_some(),
-            keep_others: query.version.is_some(),
+            keep_others: query.version.is_some() || options.keep,
             profile: None,
             ..Default::default()
         });
@@ -543,7 +613,7 @@ fn resolve_by_pkg_id(
             .filter(|p| p.has_version(version))
             .collect()
     } else {
-        repo_pkgs
+        newest_per_identity(repo_pkgs)
     };
 
     let mut targets = Vec::new();
@@ -552,7 +622,9 @@ fn resolve_by_pkg_id(
 
         let existing_install = installed_packages
             .iter()
-            .find(|ip| ip.pkg_name == pkg.pkg_name && is_requested_version(ip, query))
+            .find(|ip| {
+                is_same_variant(ip, &pkg) && is_requested_version(&ip.version, query, options, &pkg)
+            })
             .cloned();
 
         if let Some(ref existing) = existing_install
@@ -566,7 +638,7 @@ fn resolve_by_pkg_id(
             package: pkg,
             existing_install,
             pinned: query.version.is_some(),
-            keep_others: query.version.is_some(),
+            keep_others: query.version.is_some() || options.keep,
             profile: None,
             ..Default::default()
         });
@@ -597,7 +669,16 @@ fn resolve_normal(
             )
         })?
         .into_iter()
-        .map(Into::into)
+        .map(Into::<InstalledPackage>::into)
+        // A named family is another package than the installed one of a
+        // different family, which must not stand in for it.
+        .filter(|ip| {
+            query.family.as_deref().is_none_or(|family| {
+                ip.pkg_family
+                    .as_deref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case(family))
+            })
+        })
         .collect();
 
     let maybe_existing = installed_packages.first().cloned();
@@ -626,7 +707,9 @@ fn resolve_normal(
             // Same name from another repository is a different package, so it
             // must not be mistaken for this one already being installed.
             let installed_pkg = installed_packages.iter().find(|ip| {
-                ip.is_installed && ip.repo_name == pkg.repo_name && is_requested_version(ip, query)
+                ip.is_installed
+                    && is_same_variant(ip, &pkg)
+                    && is_requested_version(&ip.version, query, options, &pkg)
             });
 
             if let Some(installed) = installed_pkg
@@ -657,7 +740,7 @@ fn resolve_normal(
                 package: pkg,
                 existing_install,
                 pinned: query.version.is_some(),
-                keep_others: query.version.is_some(),
+                keep_others: query.version.is_some() || options.keep,
                 profile: None,
                 ..Default::default()
             }]))
@@ -665,21 +748,49 @@ fn resolve_normal(
         _ => {
             Ok(ResolveResult::Ambiguous(crate::AmbiguousPackage {
                 query: package_name.to_string(),
-                candidates,
+                candidates: candidates
+                    .iter()
+                    .map(|p| p.resolve(query.version.as_deref()))
+                    .collect(),
+                version: query.version.clone(),
             }))
         }
     }
 }
 
+/// Whether `installed` is the variant `pkg` names: the same name from the
+/// same repository, with no other family or id. An install from before a
+/// repository dropped package ids keeps its id, so a missing one matches.
+fn is_same_variant(installed: &InstalledPackage, pkg: &Package) -> bool {
+    let agree = |a: &Option<String>, b: &Option<String>| {
+        match (a, b) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => true,
+        }
+    };
+    installed.pkg_name == pkg.pkg_name
+        && installed.repo_name == pkg.repo_name
+        && agree(&installed.pkg_family, &pkg.pkg_family)
+        && agree(&installed.pkg_id, &pkg.pkg_id)
+}
+
 /// Whether `installed` is what `query` asks for, as far as its version goes.
 ///
 /// Naming a version asks for that version, so another installed version does
-/// not satisfy the request. Without one, any installed version does.
-fn is_requested_version(installed: &InstalledPackage, query: &PackageQuery) -> bool {
+/// not satisfy the request. Without one, any installed version does, unless
+/// `--keep` asks for the version of `pkg` so that another version stays and
+/// this one is installed beside it.
+fn is_requested_version(
+    installed: &str,
+    query: &PackageQuery,
+    options: &InstallOptions,
+    pkg: &Package,
+) -> bool {
     query
         .version
         .as_deref()
-        .is_none_or(|version| installed.version == version)
+        .or(options.keep.then_some(pkg.version.as_str()))
+        .is_none_or(|version| installed == version)
 }
 
 /// The newest version of each distinct package among `packages`.
@@ -967,15 +1078,23 @@ fn cleanup(
     let pkg = &target.package;
     if target.keep_others {
         // Keeping versions does not keep two builds of the same version.
-        // A recipe can change its layout without changing its version.
-        if mode == InstallMode::Update
-            && let Some(old) = &target.existing_install
-            && old.version == pkg.version
-        {
+        // A recipe can change its layout without changing its version, and a
+        // URL install can move to another URL.
+        let same_version = target
+            .existing_install
+            .as_ref()
+            .filter(|old| old.version == pkg.version);
+        if let Some(old) = same_version {
             let bin = config.get_bin_path()?;
-            remove_replaced_build(pkg, old.id, db, config, |dir| retire_commands(&bin, dir))?;
+            // An install asks for this build in place of the old one, and its
+            // record carries the pin.
+            let force = mode == InstallMode::Install;
+            remove_replaced_build(pkg, old.id, db, force, config, |dir| {
+                retire_commands(&bin, dir)
+            })?;
             remove_stale_links(&bin, Path::new(&old.installed_path));
-        } else {
+        }
+        if mode == InstallMode::Install || same_version.is_none() {
             db.with_conn(|conn| {
                 CoreRepository::delete_replaced(
                     conn,
@@ -1284,8 +1403,11 @@ async fn install_single_package(
     let real_bin = install_dir.join(main_binary_name);
 
     let existing = target.existing_install.as_ref();
-    let unlinked = existing.is_some_and(|p| p.unlinked)
-        && (mode == InstallMode::Install || !has_linked_version(target, &core_db)?);
+    // An install publishes its commands, so it is the linked one. An update
+    // keeps a variant that was switched away from unlinked.
+    let unlinked = mode != InstallMode::Install
+        && existing.is_some_and(|p| p.unlinked)
+        && !has_linked_version(target, &core_db)?;
     let excludes = existing.and_then(|p| p.install_patterns.as_deref());
     let portable = portable_paths(target, cli_portable, config)?;
     target.validate_post_install_sandbox(config)?;
@@ -1305,8 +1427,11 @@ async fn install_single_package(
 
     let replaced = target.existing_install.as_ref().filter(|e| e.is_installed);
     // Every publisher in an apply or update batch shares the journal.
-    // Even a target without a family can retire a hidden command.
-    let mut pending_commands = (mode != InstallMode::Install).then(PendingCommands::default);
+    // Even a target without a family can retire a hidden command. An install
+    // beside kept versions replaces no install that would put back the
+    // command it takes.
+    let mut pending_commands =
+        (mode != InstallMode::Install || target.keep_others).then(PendingCommands::default);
     let mut kept_links = replaced
         .filter(|_| pending_commands.is_none())
         .map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
