@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     env, fs,
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::Command,
     thread::sleep,
@@ -25,9 +25,13 @@ use soar_dl::{
     filter::Filter,
     oci::OciDownload,
     types::{OverwriteMode, Progress},
+    xattr::read_usable_resume,
 };
 use soar_events::{BuildStage, EventSinkHandle, InstallStage, OperationId, SoarEvent};
-use soar_utils::{hash::calculate_checksum, path::is_safe_component};
+use soar_utils::{
+    hash::{calculate_checksum, hash_string},
+    path::is_safe_component,
+};
 use tracing::{debug, trace, warn};
 
 use crate::{
@@ -129,6 +133,63 @@ async fn install_extras(
         }
     }
     Ok(())
+}
+
+/// An archive can promote a directory into the place its download used.
+/// On a retry keep the original basename (also the name for a bare gzip),
+/// without writing into that directory or accepting a server-chosen name.
+struct RetryArchive {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl RetryArchive {
+    fn reserve(output: &Path, url: &str) -> SoarResult<Self> {
+        let name = output.file_name().ok_or(SoarError::InvalidPath)?;
+        let key = hash_string(url);
+        let mut slot = 0;
+        loop {
+            let dir = output.with_file_name(format!(".soar-download-{key}-{slot}"));
+            let path = dir.join(name);
+            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Other archive members and links are not ours. Only
+                    // reclaim a previous download with a live checkpoint.
+                    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                        || !path
+                            .symlink_metadata()
+                            .is_ok_and(|m| m.is_file() && m.nlink() == 1)
+                        || read_usable_resume(&path).is_none()
+                    {
+                        slot += 1;
+                        continue;
+                    }
+                }
+                Err(source) => {
+                    return Err(SoarError::IoError {
+                        action: format!("reserving {}", dir.display()),
+                        source,
+                    });
+                }
+            }
+            return Ok(Self {
+                dir,
+                path,
+            });
+        }
+    }
+}
+
+impl Drop for RetryArchive {
+    fn drop(&mut self) {
+        if self.dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && read_usable_resume(&self.path).is_none()
+        {
+            fs::remove_file(&self.path).ok();
+            fs::remove_dir(&self.dir).ok();
+        }
+    }
 }
 
 /// Clears `to` so an extracted entry can be renamed over it.
@@ -1363,6 +1424,7 @@ impl PackageInstaller {
             // as an unusable compressed file.
             let should_extract = true;
 
+            let mut retry = None;
             let file_path = if let Some(seed) = self.zsync.clone() {
                 trace!(
                     url = seed.url,
@@ -1396,11 +1458,12 @@ impl PackageInstaller {
                 }
             } else {
                 trace!(url = url.as_str(), "using direct download");
+                if output_path.is_dir() {
+                    retry = Some(RetryArchive::reserve(output_path, url)?);
+                }
+                let cache = retry.as_ref().map_or(output_path, |slot| &slot.path);
                 let mut dl = Download::new(url.as_str())
-                    .output(output_path.to_string_lossy())
-                    .overwrite(OverwriteMode::Skip)
-                    .extract(should_extract)
-                    .extract_to(&extract_dir)
+                    .output(cache.to_string_lossy())
                     .connections(self.config.download_concurrency.unwrap_or(8));
 
                 if let Some(ref bsum) = self.package.bsum {
@@ -1414,7 +1477,14 @@ impl PackageInstaller {
                     });
                 }
 
-                dl.execute()?
+                let artifact = dl.execute_for_install(&extract_dir)?;
+                if retry.is_some() && compak::detect_from_file(&artifact).is_err() {
+                    return Err(SoarError::Custom(format!(
+                        "cannot install a plain file over directory {}",
+                        output_path.display()
+                    )));
+                }
+                artifact
             };
 
             // Taken before the hook, which may change the file: the checksum
@@ -1430,7 +1500,11 @@ impl PackageInstaller {
             let extract_path = PathBuf::from(&extract_dir);
             let extracted = extract_path.exists();
             if extracted {
-                fs::remove_file(file_path).ok();
+                if retry.is_some() {
+                    drop(retry);
+                } else {
+                    fs::remove_file(file_path).ok();
+                }
 
                 for entry in fs::read_dir(&extract_path)
                     .with_context(|| format!("reading {} directory", extract_path.display()))?

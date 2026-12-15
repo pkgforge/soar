@@ -20,6 +20,7 @@ use crate::{
     error::DownloadError,
     http::{Http, RemoteInfo, strong_etag},
     segmented,
+    staging::{FileIdentity, GuardedExtraction, StagedOutput},
     types::{OverwriteMode, Progress, ResumeInfo, SegmentProgress},
     utils::{
         filename_from_header, filename_from_url, open_existing, open_output, open_untruncated,
@@ -35,10 +36,12 @@ const DEFAULT_CONNECTIONS: usize = 8;
 /// Bytes a single-stream read loop takes from the network per read.
 const READ_BUFFER: usize = 256 * 1024;
 
-/// Who checks whether a pre-existing file satisfies this download.
+/// Who owns the output and checks a pre-existing file.
 #[derive(PartialEq, Eq)]
-pub(crate) enum Verification {
-    Standard,
+pub(crate) enum DownloadTarget {
+    User,
+    /// Both the download cache and extraction scratch belong to the installer.
+    Install,
     /// The caller checks a digest. A missing or different remote size
     /// must not cause a skipped file to be replaced before that check.
     ExternalDigest,
@@ -172,7 +175,10 @@ impl Download {
 
     /// Sets how existing destination files are handled when performing the download.
     ///
-    /// Sets the overwrite mode that determines what to do if the resolved output path already exists. The method returns the modified `Download` builder to allow chaining.
+    /// [`OverwriteMode::Skip`] resumes a checkpointed download or reuses a
+    /// matching file. When an existing file without a checkpoint cannot be
+    /// verified by checksum or size, its replacement is staged until the
+    /// download and any requested extraction succeed.
     ///
     /// # Examples
     ///
@@ -280,7 +286,28 @@ impl Download {
     /// assert!(path.ends_with("archive.tar.gz"));
     /// ```
     pub fn execute(self) -> Result<PathBuf, DownloadError> {
-        self.execute_with_status(Verification::Standard)
+        self.execute_with_status(DownloadTarget::User)
+            .map(|(path, _)| path)
+    }
+
+    /// Download and extract into a managed installation's private scratch.
+    ///
+    /// Set [`Self::output`] to the installer's cache file. Matching files
+    /// are reused and partial downloads resume from their checkpoints.
+    /// A retry can replace an unverified file and extracted files left in
+    /// `scratch`. Never use this for user-selected outputs.
+    pub fn execute_for_install(self, scratch: &Path) -> Result<PathBuf, DownloadError> {
+        if scratch.as_os_str().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected an installation scratch directory",
+            )
+            .into());
+        }
+        self.overwrite(OverwriteMode::Skip)
+            .extract(true)
+            .extract_to(scratch)
+            .execute_with_status(DownloadTarget::Install)
             .map(|(path, _)| path)
     }
 
@@ -288,7 +315,7 @@ impl Download {
     /// need to verify the result without deleting a file they did not write.
     pub(crate) fn execute_with_status(
         self,
-        verification: Verification,
+        target: DownloadTarget,
     ) -> Result<(PathBuf, Transfer), DownloadError> {
         debug!(url = self.url, "starting download");
 
@@ -296,9 +323,23 @@ impl Download {
             cb(Progress::Preparing);
         }
 
+        // The installer may discard an unverified cache entry. Never infer
+        // that path from a server-provided filename or a URL.
+        if target == DownloadTarget::Install
+            && self.output.as_deref().is_none_or(|name| {
+                name.is_empty() || name == "-" || name.ends_with('/') || Path::new(name).is_dir()
+            })
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected an explicit installation cache file",
+            )
+            .into());
+        }
+
         if self.output.as_deref() == Some("-") {
             trace!("output is stdout");
-            if self.expected_checksum.is_some() || verification == Verification::ExternalDigest {
+            if self.expected_checksum.is_some() || target == DownloadTarget::ExternalDigest {
                 return Err(DownloadError::ChecksumOnStdout);
             }
             return self
@@ -342,20 +383,27 @@ impl Download {
             trace!("found resume information from previous download");
         }
 
+        let mut replacement = None;
         if output_path.is_file() {
             match self.overwrite {
                 OverwriteMode::Skip => {
-                    // Only skip if there's no resume info (complete download)
-                    // If resume info exists, it's a partial download that should continue
                     if resume_info.is_none() {
-                        if verification == Verification::ExternalDigest
+                        let original = FileIdentity::of(&output_path.symlink_metadata()?);
+                        if target == DownloadTarget::ExternalDigest
                             || self.is_complete(&output_path, head_size)
                         {
                             debug!(path = %output_path.display(), "file exists, skipping download");
                             return Ok((output_path, Transfer::Skipped));
                         }
-                        warn!(path = %output_path.display(), "existing file is not a complete download, re-downloading");
-                        fs::remove_file(&output_path)?;
+                        warn!(path = %output_path.display(), "existing file could not be verified, retrying download");
+                        if target == DownloadTarget::Install {
+                            // The retry owns this cache entry. Write directly so a
+                            // new checkpoint survives another interruption.
+                            fs::remove_file(&output_path)?;
+                        } else {
+                            // Missing size evidence does not make a user file disposable.
+                            replacement = Some(StagedOutput::new(&output_path, Some(original))?);
+                        }
                     } else {
                         debug!(path = %output_path.display(), "file exists but is partial, resuming download");
                     }
@@ -383,14 +431,18 @@ impl Download {
             std::fs::create_dir_all(parent)?;
         }
 
-        let file = self.download_to_file(&output_path, resume_info, remote)?;
+        let path = replacement
+            .as_ref()
+            .map_or(output_path.as_path(), StagedOutput::path);
+        let file = self.download_to_file(path, resume_info, remote)?;
 
-        if let Err(e) = self.verify_checksum(&output_path) {
-            fs::remove_file(&output_path).ok();
+        if let Err(e) = self.verify_checksum(path) {
+            fs::remove_file(path).ok();
             return Err(e);
         }
 
-        if is_elf(&output_path) {
+        let elf = is_elf(path);
+        if elf {
             trace!(path = %output_path.display(), "detected ELF binary, setting executable permissions");
             file.set_permissions(Permissions::from_mode(0o755))?;
         }
@@ -402,7 +454,7 @@ impl Download {
         // ELF (an AppImage, say) is never mistaken for an archive even when
         // extraction was requested.
         if self.extract {
-            match compak::detect_from_file(&output_path) {
+            match compak::detect_from_file(path) {
                 Err(
                     err @ compak::error::ArchiveError::Io {
                         ..
@@ -422,7 +474,12 @@ impl Download {
                     // but detection decompresses far enough to tell the two
                     // apart, so what is left is a download that really is
                     // broken, and swallowing that installs an empty package.
-                    compak::extract_archive(&output_path, &extract_dir)?;
+                    if let Some(stage) = &replacement {
+                        stage.check_destination()?;
+                        GuardedExtraction::new(&extract_dir, Default::default())?.unpack(path)?;
+                    } else {
+                        compak::extract_archive(path, &extract_dir)?;
+                    }
                 }
                 Err(_) => {
                     trace!(path = %output_path.display(),
@@ -431,6 +488,12 @@ impl Download {
             }
         }
 
+        if let Some(stage) = replacement {
+            if !elf && let Some(permissions) = stage.previous_permissions() {
+                file.set_permissions(permissions)?;
+            }
+            stage.publish()?;
+        }
         debug!(path = %output_path.display(), "download completed successfully");
         Ok((output_path, Transfer::Downloaded))
     }

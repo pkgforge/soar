@@ -1,8 +1,8 @@
 use std::{
     collections::HashSet,
-    fs::{File, Metadata, Permissions},
+    fs::{File, Permissions},
     io::{Read as _, Write as _},
-    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -19,11 +19,12 @@ use tracing::{debug, trace, warn};
 use ureq::http::header::{ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, ETAG, IF_RANGE, RANGE};
 
 use crate::{
-    download::{Download, Transfer, Verification, check_partial_response, prompt_overwrite},
+    download::{Download, DownloadTarget, Transfer, check_partial_response, prompt_overwrite},
     error::DownloadError,
     filter::Filter,
     http::strong_etag,
     http_client::SHARED_AGENT,
+    staging::{FileIdentity, StagedOutput},
     types::{OverwriteMode, Progress, ResumeInfo},
     utils::{open_existing, open_output},
     xattr::{read_resume, read_usable_resume, remove_resume, write_resume},
@@ -345,38 +346,17 @@ impl OutputPolicy {
             }
         }
         Ok(LayerOutput::Stage(Some(Original {
-            identity: identity(&meta),
+            identity: FileIdentity::of(&meta),
             len: meta.len(),
-            mode: meta.permissions().mode() & 0o777,
             checkpoint,
         })))
     }
 }
 
 struct Original {
-    identity: (u64, u64, i64, i64),
+    identity: FileIdentity,
     len: u64,
-    mode: u32,
     checkpoint: Option<ResumeInfo>,
-}
-
-fn identity(meta: &Metadata) -> (u64, u64, i64, i64) {
-    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
-}
-
-fn check_destination(path: &Path, previous: Option<&Original>) -> std::io::Result<()> {
-    let current = match path.symlink_metadata() {
-        Ok(meta) => Some(identity(&meta)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(err),
-    };
-    if current != previous.map(|old| old.identity) {
-        return Err(std::io::Error::other(format!(
-            "{} changed during download",
-            path.display()
-        )));
-    }
-    Ok(())
 }
 
 /// Keep a private sibling with the original basename for format detection
@@ -387,31 +367,22 @@ fn stage_layer(
     extract: Option<&Extraction>,
     download: impl FnOnce(&Path) -> Result<(), DownloadError>,
 ) -> Result<(), DownloadError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let dir = tempfile::Builder::new()
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(parent)?;
-    let staged = tempfile::TempPath::try_from_path(
-        dir.path()
-            .join(path.file_name().ok_or(DownloadError::NoFilename)?),
-    )?;
+    let stage = StagedOutput::new(path, previous.map(|old| old.identity))?;
+    let staged = stage.path();
     if let Some(info) = previous.and_then(|old| old.checkpoint.as_ref())
         && info.etag.as_deref().and_then(strong_etag).is_some()
     {
         let mut prefix = File::open(path)?.take(info.downloaded);
-        if std::io::copy(&mut prefix, &mut File::create_new(&staged)?)? != info.downloaded {
+        if std::io::copy(&mut prefix, &mut File::create_new(staged)?)? != info.downloaded {
             return Err(DownloadError::ResumeMismatch);
         }
-        write_resume(&staged, info)?;
+        write_resume(staged, info)?;
     }
-    let result = download(&staged);
+    let result = download(staged);
     if let Err(err) = &result
         && (!err.is_transient()
             || previous.is_some_and(|old| old.checkpoint.is_none())
-            || read_usable_resume(&staged).is_none())
+            || read_usable_resume(staged).is_none())
     {
         return result;
     }
@@ -420,27 +391,24 @@ fn stage_layer(
     if let Some(old) = previous
         && old.checkpoint.is_some()
         && (staged.metadata()?.len() <= old.len
-            || layer_hash(File::open(path)?)? != layer_hash(File::open(&staged)?.take(old.len))?)
+            || layer_hash(File::open(path)?)? != layer_hash(File::open(staged)?.take(old.len))?)
     {
         return result.and(Err(DownloadError::ResumeMismatch));
     }
     if result.is_ok()
         && let Some(extraction) = extract
     {
-        check_destination(path, previous)?;
-        extraction.unpack(&staged)?;
+        stage.check_destination()?;
+        extraction.unpack(staged)?;
     }
-    if let Some(old) = previous {
-        // A partial ELF is still a checkpoint. Only completed ELF files
-        // have an explicit executable mode from the download.
-        if result.is_err() || !is_elf(&staged) {
-            open_existing(&staged)?.set_permissions(Permissions::from_mode(old.mode))?;
-        }
-        check_destination(path, previous)?;
-        staged.persist(path).map_err(|e| e.error)?;
-    } else {
-        staged.persist_noclobber(path).map_err(|e| e.error)?;
+    // A partial ELF is still a checkpoint. Only completed ELF files
+    // have an explicit executable mode from the download.
+    if let Some(permissions) = stage.previous_permissions()
+        && (result.is_err() || !is_elf(staged))
+    {
+        open_existing(staged)?.set_permissions(permissions)?;
     }
+    stage.publish()?;
     result
 }
 
@@ -1082,7 +1050,7 @@ impl OciDownload {
 
         let (path, transfer) = dl
             .clone()
-            .execute_with_status(Verification::ExternalDigest)?;
+            .execute_with_status(DownloadTarget::ExternalDigest)?;
         let path = match transfer {
             Transfer::Downloaded => path,
             Transfer::Skipped | Transfer::Declined => {

@@ -47,3 +47,19 @@ fn a_config_value_may_start_with_a_hyphen() {
 
     assert!(Args::try_parse_from(["soar", "config", "set", "repository.x.priority", "-2"]).is_ok());
 }
+
+#[test]
+fn download_rejects_conflicting_overwrite_flags() {
+    for flags in [
+        ["--skip-existing", "--force-overwrite"],
+        ["--force-overwrite", "--skip-existing"],
+    ] {
+        let args = ["soar", "download", "https://example.com/file"]
+            .into_iter()
+            .chain(flags);
+        assert!(matches!(
+            Args::try_parse_from(args),
+            Err(e) if e.kind() == clap::error::ErrorKind::ArgumentConflict
+        ));
+    }
+}

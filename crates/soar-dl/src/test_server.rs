@@ -16,6 +16,8 @@ pub struct ServeOptions {
     /// Send no `Accept-Ranges` header and answer range requests with the
     /// whole body, as a server without range support would.
     pub ignore_ranges: bool,
+    /// Answer a range request only when If-Range matches the strong ETag.
+    pub require_if_range: bool,
     /// Send `Accept-Ranges: bytes` but still answer range requests with the
     /// whole body, as a misbehaving server would.
     pub lie_about_ranges: bool,
@@ -45,6 +47,7 @@ impl Default for ServeOptions {
         Self {
             etag: Some("\"test-etag\"".into()),
             ignore_ranges: false,
+            require_if_range: false,
             lie_about_ranges: false,
             close_after_bytes: None,
             close_first_get_after: None,
@@ -132,7 +135,8 @@ fn respond(
         return;
     }
 
-    let range_honored = !options.ignore_ranges
+    let range_honored = (!options.require_if_range || if_range.is_some())
+        && !options.ignore_ranges
         && !options.lie_about_ranges
         && if_range
             .as_deref()

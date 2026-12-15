@@ -434,6 +434,10 @@ async fn only_the_install_that_succeeded_is_recorded() {
 
 /// Serves `body` over HTTP at every path.
 fn serve(body: Vec<u8>) -> u16 {
+    serve_with_head(body, true)
+}
+
+fn serve_with_head(body: Vec<u8>, allow_head: bool) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
@@ -449,6 +453,10 @@ fn serve(body: Vec<u8>) -> u16 {
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
                         break;
                     }
+                }
+                if !allow_head && request.starts_with("HEAD") {
+                    stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").ok();
+                    return;
                 }
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -817,6 +825,91 @@ async fn retrying_apply_without_portable_paths_leaves_no_failed_home_link() {
     );
     assert_eq!(fs::read_to_string(data.join("saved")).unwrap(), "keep");
     assert_eq!(fs::read_to_string(blocked).unwrap(), "mine");
+}
+
+#[tokio::test]
+async fn retrying_apply_can_replace_its_own_extraction_scratch() {
+    if rerun_with_fixture_paths("retrying_apply_can_replace_its_own_extraction_scratch") {
+        return;
+    }
+    retry_archive("post_download").await;
+}
+
+#[tokio::test]
+async fn retrying_apply_can_download_after_promoting_a_directory_with_the_package_name() {
+    if rerun_with_fixture_paths(
+        "retrying_apply_can_download_after_promoting_a_directory_with_the_package_name",
+    ) {
+        return;
+    }
+    retry_archive("post_extract").await;
+}
+
+async fn retry_archive(hook: &str) {
+    let fx = fixture(&[]);
+    // A gzip stream containing a synthetic ELF header, never executed.
+    let program = b"\x7fELF\0\0\0\0\0\0\0\0";
+    let gzip = b"\x1f\x8b\x08\0\0\0\0\0\x02\xff\xabw\xf5qc\x80\x02\0\xe4\xf0\x1a\xa3\x0c\0\0\0";
+    let port = serve_with_head(gzip.to_vec(), false);
+    let entry = fx.root.path().join("soar.stav");
+    let entry = entry.to_str().unwrap();
+    fs::write(
+        entry,
+        format!(
+            r#"package hello {{
+  url = "http://127.0.0.1:{port}/hello.gz"
+  version = "1"
+  hooks {{ {hook} = "test -f .retry || {{ : > .retry && exit 13; }}" }}
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let resolve = || {
+        PackagesConfig::load(Some(entry))
+            .unwrap()
+            .resolved_packages()
+    };
+
+    let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
+    let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
+    assert_eq!(report.failed_count, 1);
+    let db = fx.ctx.diesel_core_db().unwrap();
+    let pending = db
+        .with_conn(CoreRepository::list_broken)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let dir = Path::new(&pending.installed_path);
+    assert!(dir.join(".retry").is_file());
+    let cache = dir.join("hello");
+    let extracted = dir.join("SOAR_AUTOEXTRACT/hello");
+    if hook == "post_download" {
+        assert_eq!(fs::read(&cache).unwrap(), gzip);
+        assert_eq!(fs::read(&extracted).unwrap(), program);
+        fs::write(&extracted, b"stale").unwrap();
+    } else {
+        // Model a post-extraction layout that has taken the archive's
+        // former place. A retry must still use "hello" as the gzip basename.
+        assert_eq!(fs::read(&cache).unwrap(), program);
+        fs::rename(&cache, dir.join("runner")).unwrap();
+        fs::create_dir(&cache).unwrap();
+        fs::rename(dir.join("runner"), cache.join("runner")).unwrap();
+    }
+
+    let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
+    let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
+    assert_eq!(report.installed_count, 1);
+    let installed = installed_local(db, "hello").unwrap().unwrap();
+    assert_eq!(installed.id, pending.id as u64);
+    assert_eq!(fs::read(fx.root.path().join("bin/hello")).unwrap(), program);
+    assert_eq!(fs::read(cache).unwrap(), program);
+    assert!(!extracted.exists());
+    assert!(
+        !fs::read_dir(dir)
+            .unwrap()
+            .any(|item| item.unwrap().path().is_dir())
+    );
 }
 
 fn commanded(url: &str) -> ResolvedPackage {

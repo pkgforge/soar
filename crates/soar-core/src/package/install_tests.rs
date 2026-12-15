@@ -36,6 +36,68 @@ fn with_side_file(to: &str, blake3: Option<String>) -> Package {
 }
 
 #[test]
+fn a_retry_archive_skips_existing_members_and_keeps_only_its_checkpoint() {
+    use std::os::unix::fs::symlink;
+
+    use soar_dl::{
+        types::ResumeInfo,
+        xattr::{remove_resume, write_resume},
+    };
+
+    let root = tempdir().unwrap();
+    let output = root.path().join("hello");
+    fs::create_dir(&output).unwrap();
+    let url = "https://example.invalid/pkg.zip";
+    let reserve = || super::RetryArchive::reserve(&output, url).unwrap();
+    let slot = |i| {
+        root.path()
+            .join(format!(".soar-download-{}-{i}", super::hash_string(url)))
+    };
+    let member = output.join("hello");
+    fs::write(&member, b"keep").unwrap();
+    let progress = ResumeInfo {
+        downloaded: 4,
+        total: 10,
+        etag: Some("\"v1\"".into()),
+        last_modified: None,
+        segments: None,
+    };
+    if write_resume(&member, &progress).is_err() {
+        eprintln!("skipping: filesystem lacks user xattrs");
+        return;
+    }
+    symlink(&output, slot(0)).unwrap();
+    for i in 1..=3 {
+        fs::create_dir(slot(i)).unwrap();
+    }
+    symlink(&member, slot(1).join("hello")).unwrap();
+    let linked = output.join("linked");
+    fs::write(&linked, b"also").unwrap();
+    write_resume(&linked, &progress).unwrap();
+    fs::hard_link(&linked, slot(2).join("hello")).unwrap();
+    fs::write(slot(3).join("hello"), b"ship").unwrap();
+
+    let first = reserve();
+    assert_eq!(first.dir, slot(4));
+    fs::write(&first.path, b"cut").unwrap();
+    drop(first);
+    assert!(!slot(4).exists());
+
+    let second = reserve();
+    fs::write(&second.path, b"part").unwrap();
+    write_resume(&second.path, &progress).unwrap();
+    drop(second);
+    let third = reserve();
+    assert_eq!(fs::read(&third.path).unwrap(), b"part");
+    remove_resume(&third.path).unwrap();
+    drop(third);
+    assert!(!slot(4).exists());
+    assert_eq!(fs::read(member).unwrap(), b"keep");
+    assert_eq!(fs::read(linked).unwrap(), b"also");
+    assert_eq!(fs::read(slot(3).join("hello")).unwrap(), b"ship");
+}
+
+#[test]
 fn a_leftover_program_without_a_hash_is_removed() {
     let dir = tempdir().unwrap();
     let program = dir.path().join("helper");

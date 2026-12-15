@@ -10,6 +10,7 @@ pub mod oci;
 pub mod platform;
 pub mod release;
 mod segmented;
+mod staging;
 #[cfg(test)]
 mod test_server;
 pub mod types;

@@ -42,10 +42,10 @@ pub struct DownloadContext {
 
 impl DownloadContext {
     fn get_overwrite_mode(&self) -> OverwriteMode {
-        if self.force_overwrite || self.yes {
-            OverwriteMode::Force
-        } else if self.skip_existing {
+        if self.skip_existing {
             OverwriteMode::Skip
+        } else if self.force_overwrite || self.yes {
+            OverwriteMode::Force
         } else {
             OverwriteMode::Prompt
         }
@@ -466,3 +466,7 @@ fn select_asset_interactively(assets: Vec<&Asset>) -> SoarResult<Asset> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "download_tests.rs"]
+mod tests;

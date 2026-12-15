@@ -573,11 +573,11 @@ pub enum Commands {
         #[arg(required = false, long)]
         extract_dir: Option<String>,
 
-        /// Skip existing download with same file
-        #[arg(required = false, long)]
+        /// Reuse matching files and resume partial downloads, even with --yes
+        #[arg(long, conflicts_with = "force_overwrite")]
         skip_existing: bool,
 
-        /// Overwrite existing download with same file
+        /// Replace existing downloads without prompting
         #[arg(required = false, long)]
         force_overwrite: bool,
 
