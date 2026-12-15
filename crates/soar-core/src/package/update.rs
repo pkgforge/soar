@@ -59,6 +59,28 @@ pub fn remove_old_versions(
     force: bool,
     config: &Config,
 ) -> SoarResult<()> {
+    remove_versions(package, db, force, config, None)
+}
+
+/// Removes only the superseded build identified by `old_id`. This keeps
+/// distinct older versions when a new layout or download replaces a build
+/// of the same version. The normal pin and directory protections apply.
+pub fn remove_replaced_build(
+    package: &Package,
+    old_id: u64,
+    db: &DieselDatabase,
+    config: &Config,
+) -> SoarResult<()> {
+    remove_versions(package, db, false, config, Some(old_id))
+}
+
+fn remove_versions(
+    package: &Package,
+    db: &DieselDatabase,
+    force: bool,
+    config: &Config,
+    only: Option<u64>,
+) -> SoarResult<()> {
     let Package {
         pkg_id,
         pkg_family,
@@ -67,7 +89,7 @@ pub fn remove_old_versions(
         ..
     } = package;
 
-    let (latest, old_packages) = db.with_conn(|conn| {
+    let (latest, mut old_packages) = db.with_conn(|conn| {
         CoreRepository::get_old_package_paths(
             conn,
             pkg_id.as_deref(),
@@ -78,6 +100,9 @@ pub fn remove_old_versions(
         )
     })?;
 
+    if let Some(id) = only {
+        old_packages.retain(|(old, ..)| u64::try_from(*old) == Ok(id));
+    }
     let packages_root = |profile: &str| -> SoarResult<PathBuf> {
         Ok(config.get_packages_path(Some(profile.to_string()))?)
     };

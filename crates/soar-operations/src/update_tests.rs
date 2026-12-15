@@ -190,6 +190,11 @@ fn update_fixture(test: &str) -> Option<SoarContext> {
 }
 
 fn add(ctx: &SoarContext, repo: &str, family: &str, version: &str, id: Option<&str>) -> u64 {
+    let dir = ctx
+        .config()
+        .get_packages_path(None)
+        .unwrap()
+        .join(format!("{repo}-{family}-{version}"));
     ctx.diesel_core_db()
         .unwrap()
         .with_conn(|conn| {
@@ -201,7 +206,7 @@ fn add(ctx: &SoarContext, repo: &str, family: &str, version: &str, id: Option<&s
                     pkg_name: "tool",
                     pkg_id: id,
                     version,
-                    installed_path: &format!("/packages/{repo}-{family}-{version}"),
+                    installed_path: dir.to_str().unwrap(),
                     installed_date: "2026-01-01 00:00:00",
                     profile: "default",
                     is_installed: true,
@@ -342,6 +347,112 @@ async fn a_qualified_local_update_rejects_a_download_from_another_family() {
 }
 
 #[tokio::test]
+async fn a_version_command_returning_a_retained_release_leaves_the_active_version_alone() {
+    let Some(ctx) = update_fixture(
+        "a_version_command_returning_a_retained_release_leaves_the_active_version_alone",
+    ) else {
+        return;
+    };
+    let old = add(&ctx, "local", "example.invalid.a.tool", "1", None);
+    add(&ctx, "local", "example.invalid.a.tool", "2", None);
+    ctx.diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| CoreRepository::set_unlinked(conn, old as i32, true))
+        .unwrap();
+    std::fs::write(
+        "packages.stav",
+        r#"package tool { version_command = "echo 1; echo https://example.invalid/a/tool" }"#,
+    )
+    .unwrap();
+    assert!(targets(&ctx, "tool").await.is_empty());
+    assert!(check_updates(&ctx, None).await.unwrap().updates.is_empty());
+}
+
+#[tokio::test]
+async fn a_recorded_release_already_retained_is_not_an_update() {
+    let Some(ctx) = update_fixture("a_recorded_release_already_retained_is_not_an_update") else {
+        return;
+    };
+    let port = crate::test_http::serve_response(true, |port| {
+        let url = format!("http://127.0.0.1:{port}/org/tool/releases/download/v2/tool");
+        serde_json::to_vec(&serde_json::json!([{
+            "tag_name":"v2", "published_at":"2026-01-01T00:00:00Z",
+            "assets":[{"name":"tool","size":1,"browser_download_url":url}]
+        }]))
+        .unwrap()
+    });
+    let family = format!("127.0.0.1:{port}.org.tool");
+    let url = format!("http://127.0.0.1:{port}/org/tool/releases/download/v1/tool");
+    let first = add(&ctx, "local", &family, "1", None);
+    let db = ctx.diesel_core_db().unwrap();
+    db.with_conn(|conn| CoreRepository::set_install_source(conn, first as i32, Some(&url), None))
+        .unwrap();
+    assert_eq!(targets(&ctx, "tool").await[0].package.version, "2");
+    let second = add(&ctx, "local", &family, "2", None);
+    db.with_conn(|conn| CoreRepository::set_unlinked(conn, second as i32, true))
+        .unwrap();
+    assert!(targets(&ctx, "tool").await.is_empty());
+    assert!(check_updates(&ctx, None).await.unwrap().updates.is_empty());
+}
+
+#[test]
+fn a_recorded_feed_compares_the_retained_build_by_checksum() {
+    use std::fs;
+
+    let Some(ctx) = update_fixture("a_recorded_feed_compares_the_retained_build_by_checksum")
+    else {
+        return;
+    };
+    let db = ctx.diesel_core_db().unwrap();
+    let install = |version: &str| {
+        let id = add(&ctx, "local", "example.invalid.org.tool", version, None);
+        let row: InstalledPackage = db
+            .with_conn(|conn| CoreRepository::find_by_id_with_portable(conn, id as i32))
+            .unwrap()
+            .unwrap()
+            .into();
+        fs::create_dir_all(&row.installed_path).unwrap();
+        fs::write(Path::new(&row.installed_path).join("tool"), version).unwrap();
+        row
+    };
+    let source = install("1");
+    let plan = |sha1| {
+        let target = zsync::ZsyncTarget {
+            filename: Some("tool-2.0".into()),
+            urls: vec!["tool-2.0".into()],
+            sha1: Some(sha1),
+            length: 3,
+            mtime: None,
+        };
+        plan_feed_update(
+            &source,
+            &ctx,
+            "https://example.invalid/org/tool/feed".into(),
+            target,
+        )
+        .unwrap()
+    };
+    fs::write("published", "2.0").unwrap();
+    let same = zsync::file_sha1("published").unwrap();
+    assert!(matches!(plan(same.clone()), FeedOutcome::Update(_)));
+    let retained = install("2.0");
+    db.with_conn(|conn| CoreRepository::set_unlinked(conn, retained.id as i32, true))
+        .unwrap();
+    assert!(matches!(plan(same), FeedOutcome::NoUpdate));
+    fs::write("rebuilt", b"2.1").unwrap();
+    let FeedOutcome::Update(update) = plan(zsync::file_sha1("rebuilt").unwrap()) else {
+        panic!("changed feed was ignored")
+    };
+    assert_eq!(update.target.existing_install.unwrap().id, retained.id);
+    db.with_conn(|conn| CoreRepository::set_pinned(conn, retained.id as i32, true))
+        .unwrap();
+    assert!(matches!(
+        plan(zsync::file_sha1("rebuilt").unwrap()),
+        FeedOutcome::NoUpdate
+    ));
+}
+
+#[tokio::test]
 async fn an_unpublished_install_cannot_update_to_another_family() {
     let Some(ctx) = update_fixture("an_unpublished_install_cannot_update_to_another_family") else {
         return;
@@ -382,4 +493,375 @@ async fn an_unpublished_install_cannot_update_to_another_family() {
     let target = &plan.updates[0].target;
     assert_eq!(target.existing_install.as_ref().unwrap().id, a);
     assert_eq!(target.package.pkg_family.as_deref(), Some("a"));
+}
+
+#[tokio::test]
+async fn keep_upgrades_and_leaves_the_old_version_switchable() {
+    if let Some(ctx) = update_fixture("keep_upgrades_and_leaves_the_old_version_switchable") {
+        upgrade(&ctx, true, false).await;
+    }
+}
+
+#[tokio::test]
+async fn a_normal_upgrade_removes_the_superseded_version() {
+    if let Some(ctx) = update_fixture("a_normal_upgrade_removes_the_superseded_version") {
+        upgrade(&ctx, false, false).await;
+    }
+}
+
+#[tokio::test]
+async fn updating_a_retained_version_links_only_the_new_version() {
+    if let Some(ctx) = update_fixture("updating_a_retained_version_links_only_the_new_version") {
+        upgrade(&ctx, true, true).await;
+    }
+}
+
+async fn upgrade(ctx: &SoarContext, keep: bool, from_retained: bool) {
+    use std::fs;
+
+    use crate::{
+        install::perform_installation,
+        switch::{list_variants, switch_variant},
+    };
+
+    let bin = ctx.config().get_bin_path().unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let program = crate::test_http::PROGRAM;
+    let checksum = soar_utils::hash::hash_string(program);
+    let port = crate::test_http::serve(program.as_bytes().to_vec());
+    let url = format!("http://127.0.0.1:{port}/tool");
+    let publish = |version: &str| {
+        let entries = serde_json::json!([{
+            "pkg_name": "tool", "pkg_family": "a", "version": version,
+            "description": "fixture", "download_url": url, "bsum": checksum,
+        }]);
+        fs::write("catalog.json", entries.to_string()).unwrap();
+    };
+    publish("2");
+    fs::write("packages.stav", "package tool { repo = \"main\" }\n").unwrap();
+    let old = InstallTarget {
+        package: Package {
+            pkg_name: "tool".to_owned(),
+            repo_name: "main".to_owned(),
+            pkg_family: Some("a".to_owned()),
+            version: "1".to_owned(),
+            download_url: url.clone(),
+            bsum: Some(checksum.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let initial = perform_installation(ctx, vec![old], &InstallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(initial.installed.len(), 1, "{:?}", initial.failed);
+    let old_dir = &initial.installed[0].install_dir;
+    let old_id = list_variants(ctx, "tool").unwrap()[0].package.id;
+    let command = bin.join("tool");
+    assert_eq!(command.canonicalize().unwrap(), old_dir.join("tool"));
+
+    let plan = check_updates(ctx, Some(&["tool".to_owned()]))
+        .await
+        .unwrap();
+    assert_eq!(plan.updates.len(), 1);
+    let report = perform_update(ctx, plan, keep, false).await.unwrap();
+    assert_eq!(report.updated.len(), 1, "{:?}", report.failed);
+    let new_dir = &report.updated[0].install_dir;
+    assert_ne!(new_dir, old_dir);
+    assert_eq!(command.canonicalize().unwrap(), new_dir.join("tool"));
+    let versions = list_variants(ctx, "tool").unwrap();
+    let active = versions.iter().filter(|v| v.is_active).collect::<Vec<_>>();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].package.version, "2");
+    assert_eq!(
+        declared_here().unwrap()[0].locked.as_ref().unwrap().version,
+        "2"
+    );
+    assert_eq!(old_dir.exists(), keep);
+    assert_eq!(versions.len(), if keep { 2 } else { 1 });
+    if keep {
+        assert_eq!(versions[0].package.id, old_id);
+        assert_eq!(fs::read(old_dir.join("tool")).unwrap(), program.as_bytes());
+        // Retaining version 1 must not make it the source of every update.
+        publish("3");
+        let next = SoarContext::new(ctx.config().clone(), ctx.events().clone());
+        next.sync().await.unwrap();
+        let explicit = check_updates(&next, Some(&["a/tool@1:main".to_owned()]))
+            .await
+            .unwrap();
+        assert_eq!(explicit.updates.len(), 1);
+        assert_eq!(
+            explicit.updates[0]
+                .target
+                .existing_install
+                .as_ref()
+                .unwrap()
+                .id,
+            old_id
+        );
+        let named = targets(&next, "tool").await;
+        assert_eq!(named[0].existing_install.as_ref().unwrap().version, "2");
+        let plan = check_updates(&next, None).await.unwrap();
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].current_version, "2");
+        // One update names the retained version explicitly. The other
+        // starts at the active version, then the user switches while the
+        // confirmation is open. Both must restore the links in use when
+        // installation starts, even after moving the first one.
+        let selector = if from_retained {
+            "a/tool@1:main"
+        } else {
+            "tool"
+        };
+        let check = async || {
+            check_updates(&next, Some(&[selector.to_owned()]))
+                .await
+                .unwrap()
+        };
+        // Apply has the same source/owner distinction, including if the
+        // user switches versions after seeing the plan.
+        let declaration = ResolvedPackage {
+            name: "tool".into(),
+            repo: Some("main".into()),
+            version: Some("3".into()),
+            binaries: Some(
+                ["tool", "missing"]
+                    .map(|source| {
+                        soar_config::packages::BinaryMapping {
+                            source: source.into(),
+                            link_as: None,
+                        }
+                    })
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let apply = crate::apply::compute_diff(&next, &[declaration], false)
+            .await
+            .unwrap();
+        assert_eq!(
+            apply.to_update[0]
+                .1
+                .existing_install
+                .as_ref()
+                .unwrap()
+                .version,
+            "2"
+        );
+        let failures = [(false, check().await), (true, check().await)];
+        let owner = if from_retained {
+            new_dir
+        } else {
+            switch_variant(ctx, old_id).await.unwrap();
+            old_dir
+        };
+        let failed = crate::apply::execute_apply(&next, apply, false, "packages.stav")
+            .await
+            .unwrap();
+        assert_eq!(failed.failed_count, 1);
+        assert_eq!(command.canonicalize().unwrap(), owner.join("tool"));
+        for (keep_previous, mut broken) in failures {
+            broken.updates[0].target.binaries = Some(
+                ["tool", "missing"]
+                    .map(|name| {
+                        soar_config::packages::BinaryMapping {
+                            source: name.into(),
+                            link_as: None,
+                        }
+                    })
+                    .into(),
+            );
+            let failed = perform_update(&next, broken, keep_previous, false)
+                .await
+                .unwrap();
+            assert_eq!(failed.failed.len(), 1);
+            assert!(failed.failed[0].error.contains("missing"));
+            assert_eq!(command.canonicalize().unwrap(), owner.join("tool"));
+            assert!(old_dir.join("tool").is_file() && new_dir.join("tool").is_file());
+            let after_failure = list_variants(ctx, "tool").unwrap();
+            assert_eq!(after_failure.len(), 2);
+            assert_eq!(after_failure[0].is_active, !from_retained);
+            assert_eq!(after_failure[1].is_active, from_retained);
+        }
+        let plan = if from_retained { explicit } else { plan };
+        let report = perform_update(&next, plan, true, false).await.unwrap();
+        assert_eq!(report.updated.len(), 1, "{:?}", report.failed);
+        assert_eq!(
+            command.canonicalize().unwrap(),
+            report.updated[0].install_dir.join("tool")
+        );
+        assert!(new_dir.join("tool").is_file());
+        let versions = list_variants(ctx, "tool").unwrap();
+        assert_eq!(versions.len(), 3);
+        assert!(versions[2].is_active && !versions[1].is_active && !versions[0].is_active);
+        switch_variant(ctx, old_id).await.unwrap();
+        assert_eq!(command.canonicalize().unwrap(), old_dir.join("tool"));
+        let switched = list_variants(ctx, "tool").unwrap();
+        assert!(switched[0].is_active && !switched[1].is_active && !switched[2].is_active);
+    }
+}
+
+#[tokio::test]
+async fn keep_replaces_the_same_recipe_version_but_retains_older_versions() {
+    use std::fs;
+
+    use crate::switch::{list_variants, switch_variant};
+
+    let Some(ctx) =
+        update_fixture("keep_replaces_the_same_recipe_version_but_retains_older_versions")
+    else {
+        return;
+    };
+    let bin = ctx.config().get_bin_path().unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let program = crate::test_http::PROGRAM;
+    let port = crate::test_http::serve(program.as_bytes().to_vec());
+    let checksum = soar_utils::hash::hash_string(program);
+    let declare = |version: &str, command: &str| {
+        fs::write(
+            "packages.stav",
+            format!(
+                r#"import "soar/host" as host
+recipe tool {{
+    version = "{version}"
+    update = github(repo = "fixture/tool")
+    artifact main {{
+        arch = host.arch
+        url = "http://127.0.0.1:{port}/tool"
+        blake3 = "{checksum}"
+        install_as = "bin/{command}"
+    }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+    };
+    let query = ["tool".to_owned()];
+    let update = async || {
+        let plan = check_updates(&ctx, Some(&query)).await.unwrap();
+        assert_eq!(plan.updates.len(), 1);
+        let report = perform_update(&ctx, plan, true, false).await.unwrap();
+        assert_eq!(report.updated.len(), 1, "{:?}", report.failed);
+        report.updated.into_iter().next().unwrap().install_dir
+    };
+
+    declare("1", "tool");
+    let first = update().await;
+    let first_id = list_variants(&ctx, "tool").unwrap()[0].package.id;
+    declare("2", "tool");
+    let second = update().await;
+    let apply_plan = async || {
+        let packages = PackagesConfig::load(None).unwrap().resolved_packages();
+        crate::apply::compute_diff(&ctx, &packages, false)
+            .await
+            .unwrap()
+    };
+    assert!(!apply_plan().await.has_changes());
+    declare("2", "moved");
+    let changed = apply_plan().await;
+    assert_eq!(
+        Path::new(
+            &changed.to_update[0]
+                .1
+                .existing_install
+                .as_ref()
+                .unwrap()
+                .installed_path
+        ),
+        second
+    );
+    let mut broken = check_updates(&ctx, Some(&query)).await.unwrap();
+    let package = broken.updates[0].target.package.clone();
+    broken.updates[0].target.package.bsum = Some("00".repeat(32));
+    let failed = perform_update(&ctx, broken, true, false).await.unwrap();
+    assert_eq!(failed.failed.len(), 1);
+    assert_eq!(
+        bin.join("tool").canonicalize().unwrap(),
+        second.join("bin/tool")
+    );
+    let replacement = update().await;
+
+    let variants = list_variants(&ctx, "tool").unwrap();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0].package.id, first_id);
+    assert!(!variants[0].is_active && variants[1].is_active);
+    let current = get_existing(&package, ctx.diesel_core_db().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(Path::new(&current.installed_path), replacement);
+    assert!(!second.exists());
+    assert!(!bin.join("tool").is_symlink());
+    assert_eq!(
+        bin.join("moved").canonicalize().unwrap(),
+        replacement.join("bin/moved")
+    );
+    assert!(targets(&ctx, "tool").await.is_empty());
+    switch_variant(&ctx, first_id).await.unwrap();
+    assert_eq!(
+        bin.join("tool").canonicalize().unwrap(),
+        first.join("bin/tool")
+    );
+    assert!(!bin.join("moved").is_symlink());
+
+    // An identical retained build is not a reason to undo a switch.
+    assert!(targets(&ctx, "tool").await.is_empty());
+    assert!(check_updates(&ctx, None).await.unwrap().updates.is_empty());
+
+    // The selected source and replacement can be different rows. A bare
+    // update starts at 1 but replaces the retained build of 2.
+    declare("2", "rebuilt");
+    let retained_id = current.id;
+    let pin = |value| {
+        ctx.diesel_core_db()
+            .unwrap()
+            .with_conn(|conn| CoreRepository::set_pinned(conn, retained_id as i32, value))
+            .unwrap();
+    };
+    pin(true);
+    assert!(targets(&ctx, "tool").await.is_empty());
+    pin(false);
+    let explicit = ["tool@2".to_owned()];
+    for (selector, source) in [
+        (None, "1"),
+        (Some(&query[..]), "1"),
+        (Some(&explicit[..]), "2"),
+    ] {
+        let plan = check_updates(&ctx, selector).await.unwrap();
+        assert_eq!(plan.updates.len(), 1);
+        let update = &plan.updates[0];
+        assert_eq!(update.current_version, source);
+        assert_eq!(
+            update.target.existing_install.as_ref().unwrap().id,
+            retained_id
+        );
+    }
+    let stale = check_updates(&ctx, None).await.unwrap();
+    let plan = check_updates(&ctx, Some(&query)).await.unwrap();
+    let report = perform_update(&ctx, plan, true, false).await.unwrap();
+    assert_eq!(report.updated.len(), 1, "{:?}", report.failed);
+    let variants = list_variants(&ctx, "tool").unwrap();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0].package.id, first_id);
+    assert!(!variants[0].is_active && variants[1].is_active);
+    assert!(first.join("bin/tool").is_file());
+    assert!(!replacement.exists());
+    assert!(!bin.join("tool").is_symlink());
+    assert_eq!(
+        bin.join("rebuilt").canonicalize().unwrap(),
+        report.updated[0].install_dir.join("bin/rebuilt")
+    );
+    assert!(targets(&ctx, "tool").await.is_empty());
+    let skipped = perform_update(&ctx, stale, false, false).await.unwrap();
+    assert!(skipped.updated.is_empty() && skipped.failed.is_empty());
+    assert_eq!(list_variants(&ctx, "tool").unwrap().len(), 2);
+
+    declare("2", "applied");
+    let report = crate::apply::execute_apply(&ctx, apply_plan().await, false, "packages.stav")
+        .await
+        .unwrap();
+    assert_eq!((report.updated_count, report.failed_count), (1, 0));
+    assert!(bin.join("applied").is_file());
+    assert!(!bin.join("rebuilt").is_symlink());
+    assert!(!apply_plan().await.has_changes());
 }

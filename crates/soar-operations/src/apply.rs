@@ -31,10 +31,10 @@ use tracing::{debug, warn};
 
 use crate::{
     ApplyDiff, ApplyReport, InstallOptions, InstalledInfo, SoarContext,
-    install::{installs_into, newest_per_identity, perform_installation},
+    install::{InstallMode, install_targets, installs_into, newest_per_identity},
     progress::next_op_id,
     recipe,
-    utils::declared_hooks,
+    utils::{declared_hooks, installed_identity},
 };
 
 /// Whether a declaration carries its own version rather than a registry's.
@@ -198,9 +198,13 @@ pub async fn compute_diff(
             .collect();
 
         // The query cannot narrow by family, so it is compared here.
-        let existing_install = installed_packages.into_iter().find(|ip| {
-            ip.is_installed && ip.pkg_family.as_deref() == metadata_pkg.pkg_family.as_deref()
-        });
+        let existing_install = preferred_install(
+            installed_packages
+                .iter()
+                .filter(|ip| ip.pkg_family == metadata_pkg.pkg_family),
+            Some(&metadata_pkg.version),
+        )
+        .cloned();
 
         if let Some(ref existing) = existing_install {
             let version_matches = version.is_none_or(|v| existing.version == v);
@@ -262,9 +266,8 @@ pub async fn compute_diff(
                 let pkg_id_matches = pkg_id
                     .as_deref()
                     .is_none_or(|id| Some(id) == installed.pkg_id.as_deref());
-                let family_matches = family
-                    .as_deref()
-                    .is_none_or(|f| Some(f) == installed.pkg_family.as_deref());
+                let family_matches =
+                    matches_selector(family.as_deref(), installed.pkg_family.as_deref());
                 let repo_matches = repo.as_ref().is_none_or(|r| *r == installed.repo_name);
                 name_matches && pkg_id_matches && family_matches && repo_matches
             });
@@ -339,7 +342,7 @@ pub async fn execute_apply(
             ..Default::default()
         };
 
-        let report = perform_installation(ctx, targets, &options).await?;
+        let report = install_targets(ctx, targets, &options, InstallMode::Apply).await?;
         installed_count = report.installed.len();
         failed_count += report.failed.len();
 
@@ -397,7 +400,7 @@ pub async fn execute_apply(
             ..Default::default()
         };
 
-        let report = perform_installation(ctx, targets, &options).await?;
+        let report = install_targets(ctx, targets, &options, InstallMode::Apply).await?;
         updated_count = report.installed.len();
         failed_count += report.failed.len();
 
@@ -776,8 +779,12 @@ fn handle_recipe(
     config: &Config,
     diff: &mut ApplyDiff,
 ) -> SoarResult<()> {
-    let installed = installed_local(diesel_db, &pkg.name)?;
     let planned = recipe::plan(pkg, recipe, false);
+    let version = planned
+        .as_ref()
+        .ok()
+        .map(|(package, _)| package.version.as_str());
+    let installed = installed_local(diesel_db, &pkg.name, None, version)?;
     if let (Some(existing), Ok((package, at))) = (&installed, &planned)
         && let Ok(packages) = config.get_packages_path(recipe::at_version(pkg, at).profile)
         && installs_into(&existing.installed_path, package, &packages)
@@ -840,28 +847,52 @@ pub(crate) fn is_same_build(existing: &InstalledPackage, package: &Package) -> b
             .is_some_and(|(want, have)| want.eq_ignore_ascii_case(have))
 }
 
-/// The install of `name` from outside the repositories, if there is one.
-pub(crate) fn installed_local(
+/// Keep the first matching identity, but compare against its requested
+/// version when retained. Otherwise a new release replaces the linked row.
+fn preferred_install<'a>(
+    rows: impl Iterator<Item = &'a InstalledPackage>,
+    version: Option<&str>,
+) -> Option<&'a InstalledPackage> {
+    let mut installed = rows.filter(|row| row.is_installed);
+    let first = installed.next()?;
+    let key = installed_identity(first);
+    std::iter::once(first)
+        .chain(installed.filter(|row| installed_identity(*row) == key))
+        .min_by_key(|row| (Some(row.version.as_str()) != version, row.unlinked))
+}
+
+// Match the installed database's NOCASE columns. Only the declaration
+// can narrow the initial search, before a URL or command is resolved.
+fn matches_selector(want: Option<&str>, have: Option<&str>) -> bool {
+    want.is_none_or(|want| have.is_some_and(|have| want.eq_ignore_ascii_case(have)))
+}
+
+fn installed_local(
     diesel_db: &DieselDatabase,
     name: &str,
+    selector: Option<&ResolvedPackage>,
+    version: Option<&str>,
 ) -> SoarResult<Option<InstalledPackage>> {
-    Ok(diesel_db
+    let family = selector.and_then(|pkg| pkg.family.as_deref());
+    let installed: Vec<InstalledPackage> = diesel_db
         .with_conn(|conn| {
             CoreRepository::list_filtered(
                 conn,
                 Some("local"),
                 Some(name),
-                None,
+                selector.and_then(declared_pkg_id),
                 None,
                 Some(true),
                 None,
-                Some(1),
                 None,
+                Some(SortDirection::Asc),
             )
         })?
         .into_iter()
-        .next()
-        .map(Into::into))
+        .filter(|ip| matches_selector(family, ip.pkg_family.as_deref()))
+        .map(Into::into)
+        .collect();
+    Ok(preferred_install(installed.iter(), version).cloned())
 }
 
 fn handle_local_package(
@@ -874,23 +905,12 @@ fn handle_local_package(
     // which identifies the source just as well without minting an id.
     let local_pkg_id = declared_pkg_id(pkg).map(str::to_string);
 
-    let installed: Option<InstalledPackage> = diesel_db
-        .with_conn(|conn| {
-            CoreRepository::list_filtered(
-                conn,
-                Some("local"),
-                Some(&pkg.name),
-                local_pkg_id.as_deref(),
-                None,
-                Some(true),
-                None,
-                Some(1),
-                None,
-            )
-        })?
-        .into_iter()
-        .next()
-        .map(Into::into);
+    let version = pkg
+        .version
+        .as_deref()
+        .map(|v| v.strip_prefix('v').unwrap_or(v))
+        .or_else(|| pkg.locked.as_ref().map(|l| l.version.as_str()));
+    let installed = installed_local(diesel_db, &pkg.name, Some(pkg), version)?;
 
     // What the lock records is installed as it was, without asking the
     // source again.
@@ -1131,15 +1151,19 @@ fn check_url_package_status(
             )
         })?
         .into_iter()
+        .filter(|ip| matches_selector(pkg.family.as_deref(), ip.pkg_family.as_deref()))
         .map(Into::into)
         .collect();
 
     // A name alone is not an identity: the family says which source this
     // install came from, and only a matching one is the same package.
-    let installed = installed_packages
-        .iter()
-        .find(|ip| ip.is_installed && ip.pkg_family == url_pkg.pkg_family)
-        .cloned();
+    let installed = preferred_install(
+        installed_packages
+            .iter()
+            .filter(|ip| ip.pkg_family == url_pkg.pkg_family),
+        Some(&url_pkg.version),
+    )
+    .cloned();
 
     if let Some(existing) = installed {
         if url_pkg.version != existing.version || is_other_download(&existing, &url_pkg.url) {

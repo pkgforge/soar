@@ -16,5 +16,8 @@ pub mod switch;
 pub mod sync;
 pub mod update;
 
+#[cfg(test)]
+mod test_http;
+
 pub use context::SoarContext;
 pub use types::*;

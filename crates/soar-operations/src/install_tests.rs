@@ -603,6 +603,7 @@ async fn invalid_post_install_grants_leave_no_files_or_database_record_on_retry(
             false,
             false,
             PortableConfig::default(),
+            InstallMode::Install,
         )
         .await
         .unwrap_err();

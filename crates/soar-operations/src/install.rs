@@ -29,7 +29,7 @@ use soar_core::{
         onelf_sets,
         query::PackageQuery,
         remove::make_tree_writable,
-        update::remove_old_versions,
+        update::{remove_old_versions, remove_replaced_build},
         url::UrlPackage,
     },
 };
@@ -40,7 +40,7 @@ use soar_db::{
         metadata::{MetadataRepository, narrow_by_pkg_id},
     },
 };
-use soar_events::{InstallStage, SoarEvent, VerifyStage};
+use soar_events::{InstallStage, SoarEvent, UpdateCleanupStage, VerifyStage};
 use soar_package::formats::common::{PendingPortableLinks, integrate_pending_package};
 use soar_utils::{
     hash::{calculate_checksum, hash_string},
@@ -56,7 +56,8 @@ use crate::{
     FailedInfo, InstallOptions, InstallReport, InstalledInfo, ResolveResult, SoarContext,
     progress::{create_progress_bridge, next_op_id},
     utils::{
-        has_desktop_integration, link_shared_files, mangle_package_symlinks, remove_stale_links,
+        has_desktop_integration, installed_identity, link_shared_files, mangle_package_symlinks,
+        remove_stale_links,
     },
 };
 
@@ -752,6 +753,25 @@ pub async fn perform_installation(
     targets: Vec<InstallTarget>,
     options: &InstallOptions,
 ) -> SoarResult<InstallReport> {
+    install_targets(ctx, targets, options, InstallMode::Install).await
+}
+
+/// Update and apply can replace a retained version. Ordinary installs
+/// keep their own activation rules even when installing alongside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallMode {
+    Install,
+    Apply,
+    Update,
+}
+
+/// Run cleanup for the exact target that finished, before reporting it done.
+pub(crate) async fn install_targets(
+    ctx: &SoarContext,
+    targets: Vec<InstallTarget>,
+    options: &InstallOptions,
+    mode: InstallMode,
+) -> SoarResult<InstallReport> {
     debug!(count = targets.len(), "performing installation");
     let diesel_db = ctx.diesel_core_db()?.clone();
     let parallel_limit = ctx.config().parallel_limit.unwrap_or(4);
@@ -803,6 +823,7 @@ pub async fn perform_installation(
                 binary_only,
                 no_verify,
                 cli_portable,
+                mode,
             )
             .await;
 
@@ -819,17 +840,16 @@ pub async fn perform_installation(
                             shared,
                             notes: target.package.notes.clone(),
                         });
-                    }
-                    let cleaned = clear_superseded(&target, &db, ctx.config());
-                    if let Err(err) = cleaned {
-                        warn!(error = %err, "could not remove the superseded version");
+                        if let Err(err) = cleanup(mode, &target, &db, &ctx) {
+                            warn!(error = %err, "could not remove the superseded version");
+                        }
                     }
                 }
                 Err(err) => {
                     match err {
                         SoarError::Warning(msg) => {
                             warnings.lock().unwrap().push(msg);
-                            let cleaned = clear_superseded(&target, &db, ctx.config());
+                            let cleaned = cleanup(mode, &target, &db, &ctx);
                             if let Err(err) = cleaned {
                                 warn!(error = %err, "could not remove the superseded version");
                             }
@@ -888,34 +908,67 @@ fn source_skips_integrity_gate(pkg: &Package) -> bool {
     pkg.repo_name == "local" || pkg.ghcr_pkg.is_some()
 }
 
-/// Clears what a finished install of `target` replaces, with the links of the
-/// install it replaced that point at nothing now.
-///
-/// An install beside other versions replaces none of them, only an older
-/// record for its own directory.
-fn clear_superseded(
+/// Clear superseded installs after recording the replacement. Only a
+/// pruning update reports a version cleanup to the user.
+fn cleanup(
+    mode: InstallMode,
     target: &InstallTarget,
     db: &DieselDatabase,
-    config: &Config,
+    ctx: &SoarContext,
 ) -> SoarResult<()> {
-    if !target.keep_others {
-        remove_old_versions(&target.package, db, false, config)?;
-        if let Some(existing) = &target.existing_install {
-            remove_stale_links(&config.get_bin_path()?, Path::new(&existing.installed_path));
+    let config = ctx.config();
+    let pkg = &target.package;
+    if target.keep_others {
+        // Keeping versions does not keep two builds of the same version.
+        // A recipe can change its layout without changing its version.
+        if mode == InstallMode::Update
+            && let Some(old) = &target.existing_install
+            && old.version == pkg.version
+        {
+            remove_replaced_build(pkg, old.id, db, config)?;
+            remove_stale_links(&config.get_bin_path()?, Path::new(&old.installed_path));
+        } else {
+            db.with_conn(|conn| {
+                CoreRepository::delete_replaced(
+                    conn,
+                    pkg.pkg_id.as_deref(),
+                    pkg.pkg_family.as_deref(),
+                    &pkg.pkg_name,
+                    &pkg.repo_name,
+                )
+            })?;
         }
         return Ok(());
     }
-    let pkg = &target.package;
-    db.with_conn(|conn| {
-        CoreRepository::delete_replaced(
-            conn,
-            pkg.pkg_id.as_deref(),
-            pkg.pkg_family.as_deref(),
-            &pkg.pkg_name,
-            &pkg.repo_name,
-        )
-    })?;
-    Ok(())
+    let clean = || {
+        remove_old_versions(pkg, db, false, config)?;
+        if let Some(existing) = &target.existing_install {
+            remove_stale_links(&config.get_bin_path()?, Path::new(&existing.installed_path));
+        }
+        Ok(())
+    };
+    if mode != InstallMode::Update {
+        return clean();
+    }
+    let op_id = next_op_id();
+    let emit = |stage| {
+        ctx.events().emit(SoarEvent::UpdateCleanup {
+            op_id,
+            pkg_name: target.package.pkg_name.clone(),
+            old_version: target
+                .existing_install
+                .as_ref()
+                .map(|e| e.version.clone())
+                .unwrap_or_default(),
+            stage,
+        });
+    };
+    emit(UpdateCleanupStage::Removing);
+    let result = clean();
+    emit(UpdateCleanupStage::Complete {
+        size_freed: None,
+    });
+    result
 }
 
 /// Stamps the files a package runs from: its main binary and whatever its
@@ -1004,6 +1057,39 @@ fn portable_paths(
     })
 }
 
+/// A retained version can be selected explicitly or become active while
+/// confirmation is pending. Rollback must snapshot the current owner's
+/// links under the package lock, regardless of the planned active flag.
+fn linked_update_owner(target: &InstallTarget, db: &DieselDatabase) -> SoarResult<Option<String>> {
+    let pkg = &target.package;
+    let Some(old) = &target.existing_install else {
+        return Ok(None);
+    };
+    let key = installed_identity(pkg);
+    if installed_identity(old) != key {
+        return Ok(None);
+    }
+    let linked = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(
+                conn,
+                Some(&pkg.repo_name),
+                Some(&pkg.pkg_name),
+                pkg.pkg_id.as_deref(),
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+            )
+        })?
+        .into_iter()
+        .filter(|p| !p.unlinked)
+        .map(InstalledPackage::from)
+        .find(|p| installed_identity(p) == key);
+    Ok(linked.map(|p| p.installed_path))
+}
+
 // Reads install_patterns while the OCI path exists; see the field's deprecation.
 #[allow(deprecated)]
 async fn install_single_package(
@@ -1013,6 +1099,7 @@ async fn install_single_package(
     binary_only: bool,
     no_verify: bool,
     cli_portable: PortableConfig,
+    mode: InstallMode,
 ) -> SoarResult<(PathBuf, Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, PathBuf)>)> {
     let op_id = next_op_id();
     let events = ctx.events().clone();
@@ -1142,7 +1229,11 @@ async fn install_single_package(
     let real_bin = install_dir.join(main_binary_name);
 
     let existing = target.existing_install.as_ref();
-    let unlinked = existing.is_some_and(|p| p.unlinked);
+    let linked = match mode {
+        InstallMode::Install => None,
+        InstallMode::Apply | InstallMode::Update => linked_update_owner(target, &core_db)?,
+    };
+    let unlinked = existing.is_some_and(|p| p.unlinked) && linked.is_none();
     let excludes = existing.and_then(|p| p.install_patterns.as_deref());
     let portable = portable_paths(target, cli_portable, config)?;
     target.validate_post_install_sandbox(config)?;
@@ -1161,8 +1252,10 @@ async fn install_single_package(
     };
 
     let replaced = target.existing_install.as_ref().filter(|e| e.is_installed);
-    let mut kept_links =
-        replaced.map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
+    let mut kept_links = replaced.map(|e| {
+        let owner = linked.as_deref().unwrap_or(&e.installed_path);
+        KeptLinks::new(&bin_dir, Path::new(owner), &install_dir)
+    });
     let mut set_aside = None;
     if replaced.is_some() {
         set_aside = SetAside::new(&install_dir, core_db.clone())?;
@@ -1306,9 +1399,7 @@ async fn install_single_package(
 
     // A fresh or inactive family can displace the active variant's commands.
     // Preserve the original guard: SetAside restores files before their links.
-    let has_family =
-        pkg.pkg_family.is_some() || replaced.is_some_and(|row| row.pkg_family.is_some());
-    if has_family && (replaced.is_none() || unlinked) {
+    if mode == InstallMode::Update {
         let kept =
             kept_links.get_or_insert_with(|| KeptLinks::new(&bin_dir, &install_dir, &install_dir));
         kept.remember_commands()?;

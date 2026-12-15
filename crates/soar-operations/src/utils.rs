@@ -746,6 +746,17 @@ fn find_matching_executable(
 /// family. Two entries sharing this are two versions of one package.
 pub type PackageKey = (String, String, Option<String>, Option<String>);
 
+/// Group versions using the installed database's collation. Repository
+/// names are exact, the other three identifiers use SQLite NOCASE.
+pub(crate) fn installed_identity(pkg: &impl soar_package::PackageExt) -> PackageKey {
+    (
+        pkg.repo_name().to_owned(),
+        pkg.pkg_name().to_ascii_lowercase(),
+        pkg.pkg_id().map(str::to_ascii_lowercase),
+        pkg.pkg_family().map(str::to_ascii_lowercase),
+    )
+}
+
 /// Installed packages by repository and name, each with the family it was
 /// installed under, so a package sharing a name is not mistaken for it.
 pub type InstalledIndex = HashMap<(String, String), Vec<(Option<String>, bool)>>;

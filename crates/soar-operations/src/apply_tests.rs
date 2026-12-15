@@ -1,10 +1,7 @@
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
-    net::TcpListener,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
-    thread,
 };
 
 use soar_config::{
@@ -19,6 +16,7 @@ use soar_utils::hash::calculate_checksum;
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_http::{serve, serve_with_head};
 
 /// Repository paths are read from the global configuration, and the stav
 /// interfaces from the environment, so the tests that set them take turns.
@@ -432,46 +430,6 @@ async fn only_the_install_that_succeeded_is_recorded() {
     assert_eq!(records[0].1.bsum.as_deref(), Some("bb"));
 }
 
-/// Serves `body` over HTTP at every path.
-fn serve(body: Vec<u8>) -> u16 {
-    serve_with_head(body, true)
-}
-
-fn serve_with_head(body: Vec<u8>, allow_head: bool) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let body = body.clone();
-            thread::spawn(move || {
-                let mut stream = stream;
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut request = String::new();
-                reader.read_line(&mut request).ok();
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
-                        break;
-                    }
-                }
-                if !allow_head && request.starts_with("HEAD") {
-                    stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").ok();
-                    return;
-                }
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                stream.write_all(head.as_bytes()).ok();
-                if !request.starts_with("HEAD") {
-                    stream.write_all(&body).ok();
-                }
-            });
-        }
-    });
-    port
-}
-
 #[tokio::test]
 async fn a_failed_family_update_restores_the_active_command() {
     use crate::update::{check_updates, perform_update};
@@ -744,7 +702,7 @@ async fn a_fresh_apply_links_and_records_expanded_and_default_portable_paths() {
         .await
         .unwrap();
     assert_eq!(report.installed_count, 1);
-    let installed = installed_local(fx.ctx.diesel_core_db().unwrap(), "hello")
+    let installed = installed_local(fx.ctx.diesel_core_db().unwrap(), "hello", None, None)
         .unwrap()
         .unwrap();
     let expected = format!("{root}/data{}", home.display());
@@ -810,7 +768,7 @@ async fn retrying_apply_without_portable_paths_leaves_no_failed_home_link() {
     let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
     let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
     assert_eq!(report.installed_count, 1);
-    let installed = installed_local(db, "hello").unwrap().unwrap();
+    let installed = installed_local(db, "hello", None, None).unwrap().unwrap();
     assert_eq!(installed.id, pending.id as u64);
     assert_eq!(installed.installed_path, pending.installed_path);
     assert!(
@@ -900,7 +858,7 @@ async fn retry_archive(hook: &str) {
     let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
     let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
     assert_eq!(report.installed_count, 1);
-    let installed = installed_local(db, "hello").unwrap().unwrap();
+    let installed = installed_local(db, "hello", None, None).unwrap().unwrap();
     assert_eq!(installed.id, pending.id as u64);
     assert_eq!(fs::read(fx.root.path().join("bin/hello")).unwrap(), program);
     assert_eq!(fs::read(cache).unwrap(), program);
@@ -917,6 +875,60 @@ fn commanded(url: &str) -> ResolvedPackage {
         url: Some(url.to_owned()),
         version_command: Some("echo 1.0".to_owned()),
         ..declared(None)
+    }
+}
+
+#[tokio::test]
+async fn a_retained_version_cannot_satisfy_another_local_family() {
+    let fx = fixture(&[]);
+    for version in ["1", "2"] {
+        fx.ctx
+            .diesel_core_db()
+            .unwrap()
+            .with_conn(|conn| {
+                CoreRepository::insert(
+                    conn,
+                    &NewPackage {
+                        repo_name: "local",
+                        pkg_name: "foo",
+                        pkg_family: Some("example.invalid.a.foo"),
+                        version,
+                        installed_path: &format!("/packages/foo-{version}"),
+                        installed_date: "2026-12-12 00:00:00",
+                        profile: "default",
+                        is_installed: true,
+                        unlinked: version == "1",
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+    }
+    let select = |family: Option<&str>| {
+        ResolvedPackage {
+            family: family.map(str::to_owned),
+            version: Some("2".to_owned()),
+            url: Some("https://example.invalid/b/foo".to_owned()),
+            ..declared(None)
+        }
+    };
+    let other = select(Some("EXAMPLE.invalid.b.foo"));
+    let diff = compute_diff(&fx.ctx, std::slice::from_ref(&other), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        target(&diff.to_install).pkg_family.as_deref(),
+        Some("example.invalid.b.foo")
+    );
+    assert!(diff.to_install[0].1.existing_install.is_none());
+    assert_eq!(diff.to_remove.len(), 2);
+
+    for family in [None, Some("EXAMPLE.invalid.a.foo")] {
+        let diff = compute_diff(&fx.ctx, &[select(family)], true)
+            .await
+            .unwrap();
+        assert_eq!(diff.in_sync.len(), 1);
+        assert!(!diff.has_changes());
     }
 }
 
@@ -1149,15 +1161,21 @@ async fn an_update_keeps_a_recipe_moved_to_another_mirror() {
     let packages = fx.ctx.config().get_packages_path(None).unwrap();
     recipe_installed_from_a(&fx, &pkg, &packages);
     let db = fx.ctx.diesel_core_db().unwrap().clone();
-    let existing = installed_local(&db, "foo").unwrap().unwrap();
+    let existing = installed_local(&db, "foo", None, None).unwrap().unwrap();
     let recipe = pkg.recipe.as_deref().unwrap();
 
-    assert!(crate::update::check_recipe_update(&existing, &pkg, recipe, &fx.ctx).is_none());
+    assert!(
+        crate::update::check_recipe_update(&existing, &pkg, recipe, &fx.ctx)
+            .unwrap()
+            .is_none()
+    );
 
     let rebuilt = recipe_at(&dir, "https://b.example/foo", "bb");
     let rebuilt_recipe = rebuilt.recipe.as_deref().unwrap();
     assert!(
-        crate::update::check_recipe_update(&existing, &rebuilt, rebuilt_recipe, &fx.ctx).is_some()
+        crate::update::check_recipe_update(&existing, &rebuilt, rebuilt_recipe, &fx.ctx)
+            .unwrap()
+            .is_some()
     );
 }
 
@@ -1169,8 +1187,12 @@ async fn an_update_does_not_take_the_url_for_a_changed_checksum() {
     let packages = fx.ctx.config().get_packages_path(None).unwrap();
     recipe_installed_from_a(&fx, &pkg, &packages);
     let db = fx.ctx.diesel_core_db().unwrap().clone();
-    let existing = installed_local(&db, "foo").unwrap().unwrap();
+    let existing = installed_local(&db, "foo", None, None).unwrap().unwrap();
     let recipe = pkg.recipe.as_deref().unwrap();
 
-    assert!(crate::update::check_recipe_update(&existing, &pkg, recipe, &fx.ctx).is_some());
+    assert!(
+        crate::update::check_recipe_update(&existing, &pkg, recipe, &fx.ctx)
+            .unwrap()
+            .is_some()
+    );
 }
