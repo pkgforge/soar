@@ -272,6 +272,18 @@ Perform these tasks manually every one to three months.
 
 ## Troubleshooting Maintenance Issues
 
+### Interrupted Database Upgrade
+
+Soar upgrades the installed package database automatically. If an upgrade
+is interrupted during the package table rebuild, retry the command. Soar
+commits the rebuilt table and the migration record together.
+
+If Soar reports that `packages_new` already exists, an older upgrade may
+have stopped before renaming that table. It may hold the only copy of your
+installation records. Stop all Soar processes, back up the database
+directory (including `soar.db` and any SQLite sidecar files), and ask for
+help with recovery. Do not delete the database or either package table.
+
 ### Sync Failures
 
 If `soar sync` fails:

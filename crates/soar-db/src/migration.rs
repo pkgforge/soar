@@ -40,7 +40,65 @@ pub(crate) fn has_pending(conn: &mut SqliteConnection, db_type: &DbType) -> bool
 /// used Diesel. A database from then already holds those tables.
 const PRE_DIESEL_BASELINE: &str = "20251019";
 
+/// The core migration that replaces `packages` to make `pkg_id` nullable.
+const PACKAGE_REBUILD: &str = "202607280000000000";
+
+/// Apply outstanding migrations, including on a copy of a read-only database.
 pub fn apply_migrations(
+    conn: &mut SqliteConnection,
+    db_type: &DbType,
+) -> Result<(), Box<dyn Error + Send + Sync + 'static>> {
+    if matches!(db_type, DbType::Core) {
+        let pending = conn.pending_migrations(CORE_MIGRATIONS)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        if pending
+            .iter()
+            .any(|m| m.name().version() == PACKAGE_REBUILD.into())
+        {
+            return upgrade_through_rebuild(conn);
+        }
+    }
+    run_pending(conn, db_type)
+}
+
+/// The rebuild opts out of Diesel's transaction because SQLite only changes
+/// foreign-key enforcement outside a transaction. Disable it here instead:
+/// otherwise dropping `packages` cascades into `portable_package`. The outer
+/// transaction covers both the rebuild and Diesel's migration record.
+fn upgrade_through_rebuild(
+    conn: &mut SqliteConnection,
+) -> Result<(), Box<dyn Error + Send + Sync + 'static>> {
+    let enabled = sql_query("SELECT foreign_keys AS n FROM pragma_foreign_keys")
+        .get_result::<Count>(conn)?
+        .n
+        != 0;
+    sql_query("PRAGMA foreign_keys = OFF").execute(conn)?;
+    let result = conn.immediate_transaction(|conn| {
+        let staged = sql_query(
+            "SELECT count(*) AS n FROM sqlite_schema
+             WHERE type = 'table' AND name = 'packages_new' COLLATE NOCASE",
+        )
+        .get_result::<Count>(conn)?;
+        if staged.n != 0 {
+            return Err(
+                "packages_new already exists, possibly from an interrupted upgrade. \
+                        Back up the installed database before recovery. Do not drop this table."
+                    .into(),
+            );
+        }
+        // Check pending versions again under the write lock. Another process
+        // may have finished upgrading while this one waited.
+        run_pending(conn, &DbType::Core)
+    });
+    if enabled {
+        sql_query("PRAGMA foreign_keys = ON").execute(conn)?;
+    }
+    result
+}
+
+fn run_pending(
     conn: &mut SqliteConnection,
     db_type: &DbType,
 ) -> Result<(), Box<dyn Error + Send + Sync + 'static>> {
