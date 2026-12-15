@@ -1576,7 +1576,7 @@ async fn a_retained_version_cannot_satisfy_another_local_family() {
                     &NewPackage {
                         repo_name: "local",
                         pkg_name: "foo",
-                        pkg_family: Some("example.invalid.a.foo"),
+                        pkg_family: Some("example.invalid.a"),
                         version,
                         installed_path: &format!("/packages/foo-{version}"),
                         installed_date: "2026-12-12 00:00:00",
@@ -1597,13 +1597,13 @@ async fn a_retained_version_cannot_satisfy_another_local_family() {
             ..declared(None)
         }
     };
-    let other = select(Some("EXAMPLE.invalid.b.foo"));
+    let other = select(Some("EXAMPLE.invalid.b"));
     let diff = compute_diff(&fx.ctx, std::slice::from_ref(&other), true)
         .await
         .unwrap();
     assert_eq!(
         target(&diff.to_install).pkg_family.as_deref(),
-        Some("example.invalid.b.foo")
+        Some("example.invalid.b")
     );
     assert!(diff.to_install[0].1.existing_install.is_none());
     assert_eq!(diff.to_remove.len(), 2);
@@ -1619,7 +1619,7 @@ async fn a_retained_version_cannot_satisfy_another_local_family() {
         assert!(diff.in_sync.is_empty() && !diff.has_changes());
     }
 
-    for family in [None, Some("EXAMPLE.invalid.a.foo")] {
+    for family in [None, Some("EXAMPLE.invalid.a")] {
         let diff = compute_diff(&fx.ctx, &[select(family)], true)
             .await
             .unwrap();

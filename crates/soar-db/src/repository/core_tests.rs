@@ -45,6 +45,18 @@ fn unlinking_others_keeps_only_the_named_version() {
 }
 
 #[test]
+fn unlinking_all_but_a_row_unlinks_another_row_of_its_version() {
+    let mut db = DbConnection::open(":memory:", DbType::Core).unwrap();
+    let conn = db.conn();
+    add(conn, "1", "/packages/demo-1-appimage");
+    let kept = add(conn, "1", "/packages/demo-1-archive");
+
+    let stale = CoreRepository::unlink_all_but(conn, "demo", kept).unwrap();
+
+    assert_eq!(stale, ["/packages/demo-1-appimage"]);
+}
+
+#[test]
 fn a_reinstall_replaces_the_record_for_its_directory() {
     let mut db = DbConnection::open(":memory:", DbType::Core).unwrap();
     let conn = db.conn();

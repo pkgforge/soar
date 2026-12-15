@@ -37,6 +37,9 @@ pub enum ResolveResult {
         pkg_name: String,
         repo_name: String,
         version: String,
+        /// The version the request names, when it is another release of the
+        /// installed package. `--force` replaces the install with it.
+        requested: Option<String>,
     },
 }
 

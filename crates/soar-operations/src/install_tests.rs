@@ -571,3 +571,176 @@ async fn invalid_post_install_grants_leave_no_files_or_database_record_on_retry(
         assert_eq!(fs::read_dir(&bin).unwrap().count(), 0);
     }
 }
+
+/// Records `url` as installed, under the family it is installed as now.
+fn installed_from(db: &DieselDatabase, url: &str) {
+    retained_from(db, url, false);
+}
+
+fn retained_from(db: &DieselDatabase, url: &str, unlinked: bool) {
+    let pkg = UrlPackage::from_url(url, None, None, None, None).unwrap();
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: &pkg.pkg_name,
+                pkg_family: pkg.pkg_family.as_deref(),
+                version: &pkg.version,
+                download_url: Some(url),
+                installed_path: "/packages/beeper",
+                installed_date: "2026-06-05 00:00:00",
+                profile: "default",
+                is_installed: true,
+                unlinked,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+}
+
+fn requested_by(db: &DieselDatabase, url: &str) -> Option<String> {
+    let package = UrlPackage::from_url(url, None, None, None, None)
+        .unwrap()
+        .to_package();
+    match resolve_synthetic_target(db, package, &InstallOptions::default()).unwrap() {
+        ResolveResult::AlreadyInstalled {
+            requested, ..
+        } => requested,
+        _ => panic!("{url} was not reported as installed"),
+    }
+}
+
+#[test]
+fn a_new_release_url_is_offered_as_a_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    installed_from(
+        &db,
+        "https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage",
+    );
+
+    assert_eq!(
+        requested_by(
+            &db,
+            "https://dl.example.com/builds/beeper-4.3.340-x86_64.AppImage"
+        )
+        .as_deref(),
+        Some("4.3.340")
+    );
+    assert_eq!(
+        requested_by(
+            &db,
+            "https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage"
+        ),
+        None
+    );
+    assert_eq!(
+        requested_by(
+            &db,
+            "https://other.example.com/beeper-4.3.340-x86_64.AppImage"
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_forced_new_release_url_replaces_the_install() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    installed_from(
+        &db,
+        "https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage",
+    );
+    let package = UrlPackage::from_url(
+        "https://dl.example.com/builds/beeper-4.3.340-x86_64.AppImage",
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .to_package();
+    let options = InstallOptions {
+        force: true,
+        ..Default::default()
+    };
+
+    let ResolveResult::Resolved(targets) =
+        resolve_synthetic_target(&db, package, &options).unwrap()
+    else {
+        panic!("a forced install was not resolved");
+    };
+    let existing = targets[0].existing_install.as_ref().unwrap();
+    assert_eq!(existing.version, "4.2.892");
+    assert_eq!(existing.pkg_family, targets[0].package.pkg_family);
+}
+
+#[test]
+fn a_kept_older_release_does_not_hide_the_requested_one() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    retained_from(
+        &db,
+        "https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage",
+        true,
+    );
+    installed_from(
+        &db,
+        "https://dl.example.com/builds/beeper-4.3.340-x86_64.AppImage",
+    );
+
+    assert_eq!(
+        requested_by(
+            &db,
+            "https://dl.example.com/builds/beeper-4.3.340-x86_64.AppImage"
+        ),
+        None
+    );
+    assert_eq!(
+        requested_by(
+            &db,
+            "https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage"
+        ),
+        None
+    );
+
+    let package = UrlPackage::from_url(
+        "https://dl.example.com/builds/beeper-4.4.0-x86_64.AppImage",
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .to_package();
+    let options = InstallOptions {
+        force: true,
+        ..Default::default()
+    };
+    let ResolveResult::Resolved(targets) =
+        resolve_synthetic_target(&db, package, &options).unwrap()
+    else {
+        panic!("a forced install was not resolved");
+    };
+    assert_eq!(
+        targets[0].existing_install.as_ref().unwrap().version,
+        "4.3.340"
+    );
+}
+
+#[test]
+fn a_url_without_a_version_is_not_offered_as_a_release() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    installed_from(
+        &db,
+        "https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage",
+    );
+
+    assert_eq!(
+        requested_by(&db, "https://dl.example.com/builds/beeper-x86_64.AppImage"),
+        None
+    );
+}

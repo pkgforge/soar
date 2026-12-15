@@ -176,3 +176,22 @@ fn a_family_combines_with_repository_version_and_legacy_id() {
     assert_eq!(resolved_ids(&ctx, "b/tool@1:main", true), [b, other]);
     assert!(resolve_removals(&ctx, &["b/tool#all".into()], true).is_err());
 }
+
+#[test]
+fn a_url_naming_several_kept_releases_asks_which_to_remove() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let family = Some("dl.example.com.builds");
+    let old = variant(&ctx, family, "local", "1.0", None);
+    let new = variant(&ctx, family, "local", "2.0", None);
+    let url = "https://dl.example.com/builds/tool-3.0-x86_64.AppImage";
+
+    let RemoveResolveResult::Ambiguous {
+        candidates, ..
+    } = resolve(&ctx, url, false)
+    else {
+        panic!("{url} did not ask which release to remove");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(resolved_ids(&ctx, url, true), [old, new]);
+}

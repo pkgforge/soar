@@ -275,7 +275,7 @@ async fn a_missing_family_can_resolve_fresh_without_replacing_another_install() 
     assert_eq!(fresh[0].package.pkg_family.as_deref(), Some("a"));
     assert!(fresh[0].existing_install.is_none());
 
-    add(&ctx, "local", "example.invalid.a.tool", "1", None);
+    add(&ctx, "local", "example.invalid.a", "1", None);
     std::fs::write(
         "packages.stav",
         "package tool {\n version = \"3\"\n url = \"https://example.invalid/b/tool\"\n}\n",
@@ -283,15 +283,15 @@ async fn a_missing_family_can_resolve_fresh_without_replacing_another_install() 
     .unwrap();
     assert!(targets(&ctx, "other/tool:local").await.is_empty());
     assert!(
-        targets(&ctx, "example.invalid.b.tool/tool:main")
+        targets(&ctx, "example.invalid.b/tool:main")
             .await
             .is_empty()
     );
-    let fresh = targets(&ctx, "example.invalid.b.tool/tool:local").await;
+    let fresh = targets(&ctx, "example.invalid.b/tool:local").await;
     assert_eq!(fresh.len(), 1);
     assert_eq!(
         fresh[0].package.pkg_family.as_deref(),
-        Some("example.invalid.b.tool")
+        Some("example.invalid.b")
     );
     assert!(fresh[0].existing_install.is_none());
 }
@@ -305,8 +305,8 @@ async fn a_qualified_local_update_rejects_a_download_from_another_family() {
     };
     let events = std::sync::Arc::new(soar_events::CollectorSink::default());
     let ctx = SoarContext::new(ctx.config().clone(), events.clone());
-    let a = add(&ctx, "local", "example.invalid.a.tool", "1", None);
-    add(&ctx, "local", "example.invalid.b.tool", "2", None);
+    let a = add(&ctx, "local", "example.invalid.a", "1", None);
+    add(&ctx, "local", "example.invalid.b", "2", None);
     std::fs::write(
         "packages.stav",
         r#"package tool { version_command = "echo 3; echo https://example.invalid/a/tool" }"#,
@@ -314,7 +314,7 @@ async fn a_qualified_local_update_rejects_a_download_from_another_family() {
     .unwrap();
 
     assert!(
-        targets(&ctx, "example.invalid.b.tool/tool:local")
+        targets(&ctx, "example.invalid.b/tool:local")
             .await
             .is_empty()
     );
@@ -334,13 +334,13 @@ async fn a_qualified_local_update_rejects_a_download_from_another_family() {
             .count()
     };
     assert_eq!(available(), 0);
-    for query in ["example.invalid.a.tool/tool", "tool"] {
+    for query in ["example.invalid.a/tool", "tool"] {
         let updates = targets(&ctx, query).await;
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].existing_install.as_ref().unwrap().id, a);
         assert_eq!(
             updates[0].package.pkg_family.as_deref(),
-            Some("example.invalid.a.tool")
+            Some("example.invalid.a")
         );
     }
     assert_eq!(available(), 2);
@@ -370,7 +370,7 @@ package tool {{
     declare("1");
     let named = ["tool".to_owned()];
     assert!(check_updates(&ctx, Some(&named)).await.is_err());
-    add(&ctx, "local", "example.invalid.a.tool", "0", None);
+    add(&ctx, "local", "example.invalid.a", "0", None);
     assert!(check_updates(&ctx, Some(&named)).await.is_err());
     assert!(check_updates(&ctx, None).await.is_err());
 
@@ -402,7 +402,7 @@ async fn an_unavailable_explicit_command_does_not_block_other_updates() {
     };
     declare("exit 1");
     assert!(targets(&ctx, "tool").await.is_empty());
-    add(&ctx, "local", "example.invalid.a.tool", "1", None);
+    add(&ctx, "local", "example.invalid.a", "1", None);
     add(&ctx, "main", "a", "1", None);
     for cmd in ["exit 1", "echo 2"] {
         declare(cmd);
@@ -412,7 +412,7 @@ async fn an_unavailable_explicit_command_does_not_block_other_updates() {
     }
 
     // A switched-away release still satisfies the explicit declaration.
-    let retained = add(&ctx, "local", "example.invalid.a.tool", "2", None);
+    let retained = add(&ctx, "local", "example.invalid.a", "2", None);
     ctx.diesel_core_db()
         .unwrap()
         .with_conn(|conn| CoreRepository::set_unlinked(conn, retained as i32, true))
@@ -428,8 +428,8 @@ async fn a_version_command_returning_a_retained_release_leaves_the_active_versio
     ) else {
         return;
     };
-    let old = add(&ctx, "local", "example.invalid.a.tool", "1", None);
-    add(&ctx, "local", "example.invalid.a.tool", "2", None);
+    let old = add(&ctx, "local", "example.invalid.a", "1", None);
+    add(&ctx, "local", "example.invalid.a", "2", None);
     ctx.diesel_core_db()
         .unwrap()
         .with_conn(|conn| CoreRepository::set_unlinked(conn, old as i32, true))

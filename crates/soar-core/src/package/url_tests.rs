@@ -19,27 +19,7 @@ fn test_parse_with_pkg_type_override() {
     assert_eq!(pkg.pkg_name, "myapp");
     assert_eq!(pkg.version, "1.0.0");
     assert_eq!(pkg.pkg_type, Some("appimage".to_string()));
-    assert_eq!(pkg.pkg_family.as_deref(), Some("example.com.downloads.app"));
-}
-
-#[test]
-fn test_extract_family_from_url() {
-    assert_eq!(
-        extract_family_from_url("https://github.com/pkgforge/soar/releases/file"),
-        Some("github.com.pkgforge.soar".to_string())
-    );
-    assert_eq!(
-        extract_family_from_url("https://gitlab.com/user/project/-/releases"),
-        Some("gitlab.com.user.project".to_string())
-    );
-    assert_eq!(
-        extract_family_from_url("https://example.com/foo/bar/baz"),
-        Some("example.com.foo.bar".to_string())
-    );
-    assert_eq!(
-        extract_family_from_url("https://example.com/app"),
-        Some("example.com.app".to_string())
-    );
+    assert_eq!(pkg.pkg_family.as_deref(), Some("example.com.downloads"));
 }
 
 #[test]

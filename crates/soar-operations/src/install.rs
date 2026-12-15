@@ -224,15 +224,32 @@ fn resolve_synthetic_target(
         .map(Into::into)
         .collect();
 
-    let installed_pkg = installed_packages.iter().find(|ip| ip.is_installed);
+    // Releases of one URL share a family, and old ones can stay installed.
+    // The requested release is the install it means, and the active one is
+    // what a new release replaces.
+    let installed_pkg = installed_packages
+        .iter()
+        .filter(|ip| ip.is_installed)
+        .min_by_key(|ip| {
+            let same_family = ip.pkg_family == package.pkg_family;
+            (
+                !(same_family && ip.version == package.version),
+                !same_family,
+                ip.unlinked,
+            )
+        });
 
     if let Some(installed) = installed_pkg
         && !options.force
     {
+        let other_release = installed.pkg_family == package.pkg_family
+            && installed.version != package.version
+            && package.version.starts_with(|c: char| c.is_ascii_digit());
         return Ok(ResolveResult::AlreadyInstalled {
             pkg_name: installed.pkg_name.clone(),
             repo_name: installed.repo_name.clone(),
             version: installed.version.clone(),
+            requested: other_release.then(|| package.version.clone()),
         });
     }
 
@@ -590,6 +607,7 @@ fn resolve_normal(
                     pkg_name: installed.pkg_name.clone(),
                     repo_name: installed.repo_name.clone(),
                     version: installed.version.clone(),
+                    requested: None,
                 });
             }
 

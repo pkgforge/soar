@@ -101,16 +101,8 @@ pub async fn install_packages(
                 pkg_name,
                 repo_name,
                 version,
-                ..
-            } => {
-                warn!(
-                    "{}:{} ({}) is already installed - skipping",
-                    pkg_name, repo_name, version,
-                );
-                if !force {
-                    info!("Hint: Use --force to reinstall, or --show to see other variants");
-                }
-            }
+                requested,
+            } => warn_already_installed(&pkg_name, &repo_name, &version, requested, true),
         }
     }
 
@@ -167,16 +159,8 @@ async fn install_with_show(
                         pkg_name,
                         repo_name,
                         version,
-                        ..
-                    } => {
-                        warn!(
-                            "{}:{} ({}) is already installed - skipping",
-                            pkg_name, repo_name, version,
-                        );
-                        if !force {
-                            info!("Hint: Use --force to reinstall");
-                        }
-                    }
+                        requested,
+                    } => warn_already_installed(&pkg_name, &repo_name, &version, requested, false),
                     ResolveResult::NotFound(name) => error!("Package {} not found", name),
                     ResolveResult::Ambiguous(_) => {}
                 }
@@ -218,18 +202,8 @@ async fn install_with_show(
                         pkg_name,
                         repo_name,
                         version,
-                        ..
-                    } => {
-                        warn!(
-                            "{}:{} ({}) is already installed - skipping",
-                            pkg_name, repo_name, version,
-                        );
-                        if !force {
-                            info!(
-                                "Hint: Use --force to reinstall, or --show to see other variants"
-                            );
-                        }
-                    }
+                        requested,
+                    } => warn_already_installed(&pkg_name, &repo_name, &version, requested, true),
                 }
             }
             continue;
@@ -519,5 +493,22 @@ fn display_install_report(report: &InstallReport, no_notes: bool) {
         );
     } else {
         info!("No packages installed.");
+    }
+}
+
+/// Says that a package is installed and is skipped, and what `--force` does
+/// about it. `show` mentions `--show` for a query that has other variants.
+fn warn_already_installed(
+    pkg_name: &str,
+    repo_name: &str,
+    version: &str,
+    requested: Option<String>,
+    show: bool,
+) {
+    warn!("{pkg_name}:{repo_name} ({version}) is already installed - skipping");
+    match requested {
+        Some(requested) => info!("Hint: Use --force to replace it with {requested}"),
+        None if show => info!("Hint: Use --force to reinstall, or --show to see other variants"),
+        None => info!("Hint: Use --force to reinstall"),
     }
 }
