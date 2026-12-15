@@ -89,7 +89,8 @@ pub enum RecipeAction {
         /// The root of the repository
         #[arg(long, default_value = ".", value_hint = ValueHint::DirPath)]
         root: std::path::PathBuf,
-        /// Treat what is not finished yet, such as a missing hash, as an error
+        /// Treat every warning, such as a missing hash or a stale interface, as an
+        /// error
         #[arg(long)]
         strict: bool,
         /// Packages to check, every package when none is given

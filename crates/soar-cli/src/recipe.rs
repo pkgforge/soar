@@ -231,9 +231,9 @@ fn report(name: &str, outcome: &Outcome) {
 /// there is an error, or a warning under `strict`.
 fn run_check(root: &Path, strict: bool, packages: &[String]) -> SoarResult<()> {
     let (repo, mut errors) = Repo::load(root, packages);
-    errors.extend(stale_interfaces(root));
-    let report = check::check(&repo);
+    let mut report = check::check(&repo);
     errors.extend(report.errors);
+    report.warnings.extend(stale_interfaces(root));
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
