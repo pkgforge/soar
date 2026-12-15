@@ -41,8 +41,8 @@ The `remove` command supports the following options.
 
 | Option | Description |
 |--------|-------------|
-| `--yes` | Skip confirmation prompts. Automatically selects the first option when multiple packages match. |
-| `--all` | Remove every installed variant of the named package, whatever family, repository or version it came from. |
+| `--yes` | Skip confirmation prompts. When asked to choose one variant, select the first match. With `--all`, remove all matches. |
+| `--all` | Remove every installed variant that matches the supplied package query. |
 
 #### Using --yes
 
@@ -58,18 +58,23 @@ soar remove --yes bat
 
 #### Using --all
 
-Remove all installed variants of a package.
+With a bare name, remove every installed variant across all families, repositories and versions.
 
 ```sh
 # Remove every installed variant of bat
 soar remove --all bat
 
+# Remove all installed versions of rg in the ripgrep family
+soar remove --all ripgrep/rg
+
 # Remove with --yes to skip bulk confirmation
 soar remove --all --yes cat
 ```
 
-::: warning Removes every variant
-Using `--all` will remove ALL installed variants of the package, including those from different repositories and families. Use with caution.
+::: warning Check the scope
+`--all` keeps any family, repository, version or legacy package ID in the query.
+For example, `soar remove --all ripgrep/rg:main` removes only the matching
+installs from `main`. Adding `--yes` skips the bulk confirmation.
 :::
 
 ### Removing multiple packages
@@ -113,6 +118,14 @@ Example: remove `rg` as published by the ripgrep project.
 ```sh
 soar remove ripgrep/rg
 ```
+
+If that family is not installed, Soar reports the query as not installed
+and leaves other families alone. If several variants of the requested
+family match, only those variants enter the selection.
+
+An existing local path takes precedence over a package query. If
+`ripgrep/rg` also exists in the current directory, run the family query
+from another directory or qualify it with its repository.
 
 ## What Happens During Removal
 

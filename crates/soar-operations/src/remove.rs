@@ -19,7 +19,8 @@ use crate::{
 /// Resolve package queries into packages to remove.
 ///
 /// For each query, returns a [`RemoveResolveResult`] indicating whether the
-/// package was found, is ambiguous, or not installed.
+/// package was found, is ambiguous, or not installed. With `all`, return
+/// every matching variant without broadening a qualified query.
 pub fn resolve_removals(
     ctx: &SoarContext,
     packages: &[String],
@@ -49,34 +50,6 @@ pub fn resolve_removals(
 
         let query = PackageQuery::try_from(package.as_str())?;
 
-        // --all flag: remove all installed variants matching the name
-        if let (true, None, Some(name)) = (all, query.pkg_id.as_deref(), &query.name) {
-            let installed: Vec<InstalledPackage> = diesel_db
-                .with_conn(|conn| {
-                    CoreRepository::list_filtered(
-                        conn,
-                        query.repo_name.as_deref(),
-                        query.name.as_deref(),
-                        None,
-                        query.version.as_deref(),
-                        None,
-                        None,
-                        None,
-                        Some(SortDirection::Asc),
-                    )
-                })?
-                .into_iter()
-                .map(Into::into)
-                .collect();
-
-            if installed.is_empty() {
-                results.push(RemoveResolveResult::NotInstalled(name.clone()));
-            } else {
-                results.push(RemoveResolveResult::Resolved(installed));
-            }
-            continue;
-        }
-
         // `#all` selected every variant, then removed only the one chosen, so
         // it did nothing a bare name did not. `--all` is what removes them all.
         if query.pkg_id.as_deref() == Some("all") {
@@ -100,14 +73,25 @@ pub fn resolve_removals(
                 )
             })?
             .into_iter()
+            // Match the core database's NOCASE collation before selecting variants.
+            .filter(|pkg| {
+                match &query.family {
+                    Some(family) => {
+                        pkg.pkg_family
+                            .as_deref()
+                            .is_some_and(|f| f.eq_ignore_ascii_case(family))
+                    }
+                    None => true,
+                }
+            })
             .map(Into::into)
             .collect();
 
         if installed_pkgs.is_empty() {
             results.push(RemoveResolveResult::NotInstalled(package.clone()));
-        } else if installed_pkgs.len() > 1 && query.pkg_id.is_none() {
+        } else if !all && installed_pkgs.len() > 1 && query.pkg_id.is_none() {
             results.push(RemoveResolveResult::Ambiguous {
-                query: query.name.clone().unwrap_or(package.clone()),
+                query: package.clone(),
                 candidates: installed_pkgs,
             });
         } else {

@@ -420,7 +420,7 @@ pub enum Commands {
         #[arg(required = false, short, long)]
         yes: bool,
 
-        /// Remove all installed variants
+        /// Remove all installed variants matching the given selectors
         #[arg(required = false, long)]
         all: bool,
     },
