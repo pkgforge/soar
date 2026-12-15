@@ -423,11 +423,12 @@ fn create_provide_symlinks(
 ///
 /// A destination already holding something soar did not put there is left
 /// alone: a distro package or a hand-written completion outranks ours.
+/// Linking is best effort, so a recorded install never fails here.
 pub fn link_shared_files(
     install_dir: &Path,
     bin_dir: &Path,
     shells: &[String],
-) -> SoarResult<Vec<(PathBuf, PathBuf)>> {
+) -> Vec<(PathBuf, PathBuf)> {
     // A link pointing anywhere inside soar's own package tree is soar's,
     // including one left by an older version of this package: an install
     // directory carries its version, so the path never matches the new one.
@@ -467,7 +468,7 @@ pub fn link_shared_files(
             }
         }
     }
-    Ok(linked)
+    linked
 }
 
 /// Every regular file under `dir`, recursively, skipping symlinks and the

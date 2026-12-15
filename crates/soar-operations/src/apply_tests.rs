@@ -1892,3 +1892,243 @@ async fn an_update_does_not_take_the_url_for_a_changed_checksum() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn shared_links_change_only_once_the_replacement_is_recorded() {
+    if rerun_prune("shared_links_change_only_once_the_replacement_is_recorded") {
+        return;
+    }
+    // A synthetic RunImage enables portable setup after command linking.
+    let port = serve(b"\x7fELF\0\0\0\0RI\x02\0".to_vec());
+    for mode in [
+        InstallMode::Apply,
+        InstallMode::Update,
+        InstallMode::Install,
+    ] {
+        let mut fx = fixture(&[]);
+        let mut config = fx.ctx.config().clone();
+        config.completions = Some(vec!["bash".into()]);
+        fx.ctx = SoarContext::new(config, Arc::new(NullSink));
+        let root = fx.root.path();
+        let path = root.join("selected.stav");
+        let path = path.to_str().unwrap();
+        let declare = |version: u8| {
+            let extra = if version == 2 {
+                " && echo extra > share/man/man1/extra.1"
+            } else {
+                ""
+            };
+            let source = format!(
+                r#"package hello {{
+    url = "http://127.0.0.1:{port}/hello"
+    version = "{version}"
+    portable {{ cache = "" }}
+    hooks {{
+        post_extract = "mkdir -p share/man/man1 share/bash-completion/completions && echo {version} > share/man/man1/hello.1 && echo {version} > share/bash-completion/completions/hello{extra}"
+    }}
+}}
+"#
+            );
+            fs::write(path, source).unwrap();
+        };
+        declare(1);
+        let first = execute_apply(&fx.ctx, prune_plan(&fx, path).await, false, path)
+            .await
+            .unwrap();
+        assert_eq!(first.installed_count, 1);
+        let page = root.join("share/man/man1/hello.1");
+        let extra = page.with_file_name("extra.1");
+        let completion =
+            soar_utils::path::xdg_data_home().join("bash-completion/completions/hello");
+        let links = [root.join("bin/hello"), page, completion.clone()];
+        let previous = links.each_ref().map(|link| link.read_link().unwrap());
+
+        declare(2);
+        let mut plan = prune_plan(&fx, path).await;
+        assert_eq!(plan.to_update.len(), 1);
+        let mut target = plan.to_update.pop().unwrap().1;
+        let mut failed = target.clone();
+        let hooks = failed.hooks.as_mut().unwrap();
+        hooks
+            .post_extract
+            .as_mut()
+            .unwrap()
+            .push_str(" && : > hello.cache");
+        if mode == InstallMode::Install {
+            // Force a reinstall into the same directory. Its files move
+            // aside before the new ones are linked.
+            failed.package.version = "1".into();
+            assert_eq!(
+                previous[0].parent().unwrap(),
+                root.join("packages")
+                    .join(crate::install::install_dir_name(&failed.package))
+            );
+        }
+        let run = |target| {
+            async {
+                install_targets(&fx.ctx, vec![target], &InstallOptions::default(), mode)
+                    .await
+                    .unwrap()
+            }
+        };
+        let report = run(failed).await;
+        assert_eq!(report.failed.len(), 1);
+        assert!(
+            report.failed[0].error.contains("hello.cache"),
+            "{:?}",
+            report.failed
+        );
+        assert_eq!(
+            links.each_ref().map(|link| link.read_link().unwrap()),
+            previous
+        );
+        assert!(!extra.is_symlink());
+        assert_eq!(fs::read_to_string(&completion).unwrap(), "1\n");
+        assert_eq!(fs::read_to_string(&links[1]).unwrap(), "1\n");
+        let installed = installed_local(fx.ctx.diesel_core_db().unwrap(), "hello", None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(installed.version, "1");
+
+        // Even an error from a post-install hook happens after recording.
+        if mode == InstallMode::Update {
+            target.hooks.as_mut().unwrap().post_install =
+                Some(r#"test -L "$BIN_DIR/../share/man/man1/extra.1" && exit 19"#.into());
+        }
+        let report = run(target).await;
+        if mode == InstallMode::Update {
+            assert!(
+                report.failed[0].error.contains("exit code: 19"),
+                "{:?}",
+                report.failed
+            );
+        } else {
+            assert_eq!(report.installed.len(), 1, "{:?}", report.failed);
+        }
+        assert_eq!(fs::read_to_string(&links[1]).unwrap(), "2\n");
+        assert_eq!(fs::read_to_string(&completion).unwrap(), "2\n");
+        assert_eq!(fs::read_to_string(&extra).unwrap(), "extra\n");
+        fs::remove_file(completion).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_failed_install_cannot_hide_a_retiring_shared_owner() {
+    use std::{os::unix::fs::symlink, path::PathBuf};
+
+    use soar_core::package::remove::remove_install_links;
+    use soar_events::{EventSink, InstallStage};
+
+    use crate::utils::retire_commands;
+
+    if rerun_prune("a_failed_install_cannot_hide_a_retiring_shared_owner") {
+        return;
+    }
+
+    // A retained version can be deactivated by a different package
+    // install while this one is between linking and recording.
+    struct Retire {
+        config: Config,
+        first: PathBuf,
+        second: PathBuf,
+    }
+    impl EventSink for Retire {
+        fn emit(&self, event: SoarEvent) {
+            if let SoarEvent::Installing {
+                stage: InstallStage::DesktopIntegration,
+                ..
+            } = event
+            {
+                let bin = self.config.get_bin_path().unwrap();
+                // The first retirement was announced before linking.
+                remove_install_links(&self.config, &self.first, None).unwrap();
+                retire_commands(&bin, &self.second);
+                remove_install_links(&self.config, &self.second, None).unwrap();
+                let shared = bin.parent().unwrap().join("share/man/man1");
+                let taken = shared.join("taken.1");
+                fs::remove_file(&taken).unwrap();
+                fs::write(taken, "mine").unwrap();
+                fs::remove_file(shared.join("deleted.1")).unwrap();
+            }
+        }
+    }
+
+    let mut fx = fixture(&[]);
+    let root = fx.root.path();
+    let store = root.join("packages");
+    let bin = root.join("bin");
+    let man = root.join("share/man");
+    let shared = man.join("man1");
+    fs::create_dir_all(&shared).unwrap();
+    symlink(".", man.join("en")).unwrap();
+    let first = store.join("first-1");
+    let second = store.join("second-1");
+    fs::create_dir_all(second.join("share")).unwrap();
+    symlink(root.join("common"), second.join("share/man")).unwrap();
+    fs::create_dir_all(root.join("common/man1")).unwrap();
+    for (dir, name) in [(&first, "first"), (&second, "second")] {
+        fs::create_dir_all(dir.join("share/man/man1")).unwrap();
+        old_variant(&fx, "old", name, dir);
+        let retired = fx
+            .ctx
+            .diesel_core_db()
+            .unwrap()
+            .with_conn(|conn| CoreRepository::unlink_others(conn, name, "new", None, None, "2"))
+            .unwrap();
+        assert_eq!(retired, [dir.to_str().unwrap()]);
+        let page = dir.join(format!("share/man/man1/{name}.1"));
+        fs::write(&page, "retained").unwrap();
+        symlink(&page, shared.join(format!("{name}.1"))).unwrap();
+    }
+    let other = store.join("other-1");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("page"), "other").unwrap();
+    for name in ["taken.1", "deleted.1", "other.1"] {
+        symlink(other.join("page"), shared.join(name)).unwrap();
+    }
+    fs::write(shared.join("local.1"), "local").unwrap();
+    symlink(root.join("foreign"), shared.join("external.1")).unwrap();
+    let config = fx.ctx.config().clone();
+    fx.ctx = SoarContext::new(
+        config.clone(),
+        Arc::new(Retire {
+            config,
+            first,
+            second,
+        }),
+    );
+    let port = serve(b"\x7fELF\0\0\0\0RI\x02\0".to_vec());
+    let path = root.join("selected.stav");
+    let path = path.to_str().unwrap();
+    fs::write(path, format!(r#"package hello {{
+    url = "http://127.0.0.1:{port}/hello"
+    version = "1"
+    portable {{ cache = "" }}
+    hooks {{
+        post_extract = "mkdir -p share/man/man1 share/man/en/man1 && for n in first second taken deleted other local external alias; do : > share/man/man1/$n.1; done && : > share/man/en/man1/alias.1 && : > hello.cache"
+    }}
+}}
+"#)).unwrap();
+    let packages = PackagesConfig::load(Some(path))
+        .unwrap()
+        .resolved_packages();
+    let plan = compute_diff(&fx.ctx, &packages, false).await.unwrap();
+    retire_commands(&bin, &store.join("first-1"));
+    let report = execute_apply(&fx.ctx, plan, false, path).await.unwrap();
+    assert_eq!(report.failed_count, 1);
+    let leaked: Vec<_> = ["first.1", "second.1", "alias.1", "deleted.1"]
+        .into_iter()
+        .filter(|name| shared.join(name).is_symlink())
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "links published or resurrected: {leaked:?}"
+    );
+    assert_eq!(fs::read_to_string(shared.join("taken.1")).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(shared.join("other.1")).unwrap(), "other");
+    assert_eq!(fs::read_to_string(shared.join("local.1")).unwrap(), "local");
+    assert_eq!(
+        shared.join("external.1").read_link().unwrap(),
+        root.join("foreign")
+    );
+}

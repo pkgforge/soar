@@ -239,6 +239,11 @@ Soar sets the old files aside temporarily so it can restore them if the
 download fails. This temporary copy is discarded once the replacement is
 recorded. It is not a backup of application data or changes made by hooks.
 
+Soar publishes manual page and enabled shell completion links only after
+it marks the package installed. A failure before that point leaves those
+links alone. A failed `post_install` hook does not undo a recorded install
+or its links.
+
 ### Batch Updates
 
 Update multiple packages in one command, optionally with confirmation:

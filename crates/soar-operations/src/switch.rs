@@ -112,7 +112,7 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
         None,
     )
     .await?;
-    link_shared_files(&install_dir, &bin_dir, &config.completion_shells())?;
+    link_shared_files(&install_dir, &bin_dir, &config.completion_shells());
 
     let actual_bin = symlinks.first().map(|(src, _)| src.as_path());
 

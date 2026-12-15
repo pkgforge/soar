@@ -1417,10 +1417,6 @@ async fn install_single_package(
         pending_commands.as_mut(),
     )?;
 
-    // Man pages and completions only mean anything where the system looks for
-    // them, so they are linked out of the package the same way binaries are.
-    let shared = link_shared_files(&install_dir, &bin_dir, &ctx.config().completion_shells())?;
-
     let portable_links = if !unlinked || has_desktop_integration(pkg, ctx.config()) {
         events.emit(SoarEvent::Installing {
             op_id,
@@ -1502,7 +1498,7 @@ async fn install_single_package(
     // A record that fails after it marked the new install installed still
     // describes the new files, so they stay.
     let replaced_id = replaced.map(|e| e.id);
-    if recorded.is_ok() || is_recorded(&core_db, pkg, &install_dir, replaced_id) {
+    let shared = if recorded.is_ok() || is_recorded(&core_db, pkg, &install_dir, replaced_id) {
         portable_links.keep();
         if let Some(commands) = pending_commands {
             commands.keep();
@@ -1513,7 +1509,12 @@ async fn install_single_package(
         if let Some(kept_links) = kept_links.as_mut() {
             kept_links.done = true;
         }
-    }
+        // Nothing before recording needs man pages or completions. A
+        // failed candidate must never displace another package's links.
+        link_shared_files(&install_dir, &bin_dir, &ctx.config().completion_shells())
+    } else {
+        Vec::new()
+    };
     let record_id = recorded?;
 
     installer.run_post_install_hook()?;
