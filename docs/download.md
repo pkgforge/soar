@@ -284,6 +284,28 @@ soar download --ghcr pkgforge/soar:v1.0.0
 soar download --ghcr pkgforge/soar:alpine --ghcr pkgforge/soar:slim
 ```
 
+For an image tag, Soar uses the last component of each selected layer's
+title as its filename. If two layers would use the same name, choose one
+with a filter. Soar checks existing files and asks about mismatches in
+manifest order before starting any layer downloads, even in parallel.
+Answering `n`, closing stdin or using `--skip-existing` alone keeps a
+mismatched file and reports an error. Matching files are reused. Use
+`--force-overwrite` to fetch replacements without prompting. Soar verifies
+each replacement before publishing it, so a failed transfer or digest
+check leaves the original file intact. Replacements keep the file's
+ordinary permission bits. Completed ELF binaries get mode `0755`.
+
+Soar stages each layer in a private directory beside its destination.
+After a network interruption it can save a checkpoint at the destination
+for a new layer or extend a matching partial download. A checkpoint does
+not identify an image. If the new layer would change any byte of the
+partial file, Soar keeps that file and reports an error. Choose a new
+output directory or use `--force-overwrite` to start over.
+
+Abrupt termination can leave a hidden `.tmp*` staging directory behind.
+Soar resumes only from a checkpoint at the destination. A new layer that
+was still in staging starts over.
+
 For a single blob named by digest (`owner/image@sha256:…`), Soar checks
 the file against that digest before reporting success. Answering `n`, closing
 stdin at the prompt, or using `--skip-existing` alone keeps an existing file

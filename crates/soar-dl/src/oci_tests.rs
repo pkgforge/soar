@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use super::*;
 
 #[test]
@@ -112,14 +114,24 @@ fn a_cached_layer_counts_toward_progress() {
 
 #[test]
 fn a_tampered_cached_layer_is_fetched_again() {
-    let first = vec![1u8; 20_000];
-    let l1 = layer("one", &first);
-    let (dl, _) = serve_layers(&[(&l1, &first)]);
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("one"), vec![9u8; 20_000]).unwrap();
-
-    dl.download_layers_sequential(&[&l1], dir.path()).unwrap();
-    assert_eq!(std::fs::read(dir.path().join("one")).unwrap(), first);
+    let bytes = b"tool";
+    let l = layer("one", bytes);
+    for parallel in [1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("one");
+        std::fs::write(&path, b"mine").unwrap();
+        let (dl, requests) = manifest_download(
+            dir.path(),
+            &[&l],
+            &[(&l, bytes)],
+            parallel,
+            OverwriteMode::Skip,
+        );
+        dl.clone().execute_for_install(dir.path()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        dl.execute_for_install(dir.path()).unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 3);
+    }
 }
 
 #[test]
@@ -169,6 +181,618 @@ fn serve_image(layers: &[(&OciLayer, &[u8])]) -> String {
     let only: Vec<_> = layers.iter().map(|(l, _)| *l).collect();
     routes.push(("/v2/org/repo/manifests/tag".into(), manifest(&only)));
     crate::test_server::serve(routes)
+}
+
+fn manifest_download(
+    dir: &Path,
+    layers: &[&OciLayer],
+    blobs: &[(&OciLayer, &[u8])],
+    parallel: usize,
+    mode: OverwriteMode,
+) -> (OciDownload, Arc<Mutex<Vec<String>>>) {
+    let mut routes = vec![("/v2/org/repo/manifests/tag".to_string(), manifest(layers))];
+    routes.extend(
+        blobs
+            .iter()
+            .map(|(l, b)| (format!("/v2/org/repo/blobs/{}", l.digest), b.to_vec())),
+    );
+    let (base, requests) = crate::test_server::serve_with(routes, Default::default());
+    (
+        OciDownload::new("org/repo:tag")
+            .api(format!("{base}/v2"))
+            .output(dir.to_str().unwrap())
+            .parallel(parallel)
+            .overwrite(mode),
+        requests,
+    )
+}
+
+#[test]
+fn manifest_skip_verifies_without_changing_existing_files_or_fetching_blobs() {
+    let l = layer("nested/tool", b"tool");
+    for parallel in [1, 3] {
+        for old in [b"mine".as_slice(), b"longer", b"", b"tool"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tool");
+            std::fs::write(&path, old).unwrap();
+            let (dl, requests) = manifest_download(
+                dir.path(),
+                &[&l],
+                &[(&l, b"tool")],
+                parallel,
+                OverwriteMode::Skip,
+            );
+            let result = dl.execute();
+            assert_eq!(std::fs::read(&path).unwrap(), old);
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            if old == b"tool" {
+                assert_eq!(result.unwrap(), [path]);
+            } else {
+                assert!(result.is_err(), "{result:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn manifest_prompts_in_order_before_writing_any_layer() {
+    use std::process::{Command, Stdio};
+    if let Ok(answer) = std::env::var("SOAR_DL_TEST_MANIFEST_PROMPT") {
+        let dir = tempfile::tempdir().unwrap();
+        let first = layer("one", b"new");
+        let second = layer("two", b"another");
+        for name in ["one", "two"] {
+            std::fs::write(dir.path().join(name), b"old").unwrap();
+        }
+        let (dl, requests) = manifest_download(
+            dir.path(),
+            &[&first, &second],
+            &[(&first, b"new"), (&second, b"another")],
+            std::env::var("SOAR_DL_TEST_PARALLEL")
+                .unwrap()
+                .parse()
+                .unwrap(),
+            OverwriteMode::Prompt,
+        );
+        let result = dl.execute();
+        let accepted = answer == "yes";
+        let expected: &[u8] = if accepted { b"new" } else { b"old" };
+        assert_eq!(std::fs::read(dir.path().join("one")).unwrap(), expected);
+        let expected: &[u8] = if accepted { b"another" } else { b"old" };
+        assert_eq!(std::fs::read(dir.path().join("two")).unwrap(), expected);
+        assert_eq!(result.is_ok(), accepted, "{result:?}");
+        assert_eq!(requests.lock().unwrap().len(), if accepted { 3 } else { 1 });
+        return;
+    }
+    for parallel in ["1", "3"] {
+        for answer in ["n", "", "yes"] {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "oci::tests::manifest_prompts_in_order_before_writing_any_layer",
+                    "--nocapture",
+                ])
+                .env("SOAR_DL_TEST_MANIFEST_PROMPT", answer)
+                .env("SOAR_DL_TEST_PARALLEL", parallel)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.as_mut().unwrap(), "y").unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(answer.as_bytes())
+                .unwrap();
+            let result = child.wait_with_output().unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success(), "{parallel} {answer:?}: {out}");
+            assert_eq!(out.matches("Overwrite ").count(), 2, "{out}");
+            assert!(
+                out.find("/one?").unwrap() < out.find("/two?").unwrap(),
+                "{out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn manifest_force_publishes_only_the_verified_replacement() {
+    use std::os::unix::fs::MetadataExt as _;
+    let l = layer("tool", b"new");
+    for parallel in [1, 3] {
+        for (old, blob) in [
+            (b"old".as_slice(), None),
+            (b"old", Some(b"bad".as_slice())),
+            (b"longer", Some(b"bad")),
+            (b"old", Some(b"new")),
+            (b"new", Some(b"new")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tool");
+            let alias = dir.path().join("another");
+            std::fs::write(&path, old).unwrap();
+            std::fs::hard_link(&path, &alias).unwrap();
+            let blobs: Vec<_> = blob.map(|b| (&l, b)).into_iter().collect();
+            let (dl, requests) =
+                manifest_download(dir.path(), &[&l], &blobs, parallel, OverwriteMode::Force);
+            let result = dl.execute();
+            assert_eq!(std::fs::read(&alias).unwrap(), old);
+            let ok = blob == Some(b"new".as_slice());
+            assert_eq!(std::fs::read(&path).unwrap(), if ok { b"new" } else { old });
+            assert_eq!(
+                path.metadata().unwrap().ino() != alias.metadata().unwrap().ino(),
+                ok
+            );
+            assert_eq!(result.is_ok(), ok, "{result:?}");
+            assert_eq!(requests.lock().unwrap().len(), 2);
+            assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+        }
+    }
+}
+
+#[test]
+fn manifest_replacements_keep_ordinary_permissions_without_changing_hard_links() {
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o7777;
+    for parallel in [1, 3] {
+        for (blob, original, expected) in [
+            (b"private".as_slice(), 0o600, 0o600),
+            (b"#!/bin/sh\n", 0o700, 0o700),
+            (b"replacement", 0o4700, 0o700),
+            (b"\x7fELFpayload", 0o600, 0o755),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tool");
+            let alias = dir.path().join("alias");
+            std::fs::write(&path, b"old").unwrap();
+            std::fs::hard_link(&path, &alias).unwrap();
+            std::fs::set_permissions(&path, Permissions::from_mode(original)).unwrap();
+            let l = layer("tool", blob);
+            let (dl, _) = manifest_download(
+                dir.path(),
+                &[&l],
+                &[(&l, blob)],
+                parallel,
+                OverwriteMode::Force,
+            );
+            dl.execute().unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), blob);
+            assert_eq!(mode(&path), expected);
+            assert_eq!(std::fs::read(&alias).unwrap(), b"old");
+            assert_eq!(mode(&alias), original);
+        }
+    }
+}
+
+#[test]
+fn manifest_interruption_preserves_the_previous_file() {
+    let bytes = vec![42; 20_000];
+    let l = layer("tool", &bytes);
+    let (base, _) = crate::test_server::serve_with(
+        vec![
+            ("/v2/org/repo/manifests/tag".into(), manifest(&[&l])),
+            (format!("/v2/org/repo/blobs/{}", l.digest), bytes),
+        ],
+        crate::test_server::ServeOptions {
+            close_after_bytes: Some(5_000),
+            ..Default::default()
+        },
+    );
+    for parallel in [1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        std::fs::write(&path, b"keep me").unwrap();
+        let result = OciDownload::new("org/repo:tag")
+            .api(format!("{base}/v2"))
+            .output(dir.path().to_str().unwrap())
+            .parallel(parallel)
+            .overwrite(OverwriteMode::Force)
+            .execute();
+        assert!(result.unwrap_err().is_transient());
+        assert!(std::fs::read(&path).unwrap() == b"keep me");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn manifest_rejects_duplicate_output_names_before_writing() {
+    let a = layer("one/tool", b"one");
+    let b = layer("other/tool", b"two");
+    for parallel in [1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        std::fs::write(&path, b"mine").unwrap();
+        let (dl, requests) = manifest_download(
+            dir.path(),
+            &[&a, &b],
+            &[(&a, b"one"), (&b, b"two")],
+            parallel,
+            OverwriteMode::Force,
+        );
+        assert!(dl.execute().is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"mine");
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn manifest_does_not_publish_over_a_different_file_than_the_one_checked() {
+    let l = layer("tool", b"new");
+    for parallel in [1, 3] {
+        for existing in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tool");
+            let mode = if existing {
+                std::fs::write(&path, b"previous").unwrap();
+                OverwriteMode::Force
+            } else {
+                OverwriteMode::Skip
+            };
+            let (dl, _) = manifest_download(dir.path(), &[&l], &[(&l, b"new")], parallel, mode);
+            let target = path.clone();
+            let result = dl
+                .progress(move |p| {
+                    if matches!(p, Progress::Chunk { .. }) {
+                        if target.exists() {
+                            std::fs::rename(&target, target.with_extension("original")).unwrap();
+                        }
+                        std::fs::write(&target, b"mine").unwrap();
+                    }
+                })
+                .execute();
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(path).unwrap(), b"mine");
+        }
+    }
+}
+
+#[test]
+fn manifest_single_layer_api_honors_skip_and_failed_force() {
+    let l = layer("tool", b"new");
+    for mode in [OverwriteMode::Skip, OverwriteMode::Force] {
+        let (dl, _) = serve_layers(&[(&l, b"bad")]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        std::fs::write(&path, b"old").unwrap();
+        assert!(
+            dl.overwrite(mode)
+                .download_layer(&l, &path, &mut 0, l.size)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"old");
+    }
+}
+
+#[test]
+fn manifest_checkpoint_never_allows_an_unverified_replacement() {
+    let l = layer("tool", b"complete");
+    for parallel in [1, 3] {
+        for (bytes, etag, segments) in [
+            (b"com".as_slice(), "\"test-etag\"", None),
+            (b"com", "invalid\netag", None),
+            (b"userfile", "\"test-etag\"", Some(Vec::new())),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tool");
+            std::fs::write(&path, bytes).unwrap();
+            let info = ResumeInfo {
+                downloaded: 3,
+                total: l.size,
+                etag: Some(etag.into()),
+                last_modified: None,
+                segments,
+            };
+            if write_resume(&path, &info).is_err() {
+                eprintln!("skipping: filesystem lacks user xattrs");
+                return;
+            }
+            let (dl, requests) = manifest_download(
+                dir.path(),
+                &[&l],
+                &[(&l, b"corrupt!")],
+                parallel,
+                OverwriteMode::Skip,
+            );
+            assert!(dl.execute().is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(read_resume(&path).unwrap().downloaded, 3);
+            let requests = requests.lock().unwrap();
+            if bytes == b"com" && info.etag.as_deref() == Some("\"test-etag\"") {
+                assert_eq!(requests.len(), 2);
+                assert!(requests[1].contains("range=Some((3, None))"));
+            } else {
+                assert_eq!(requests.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn manifest_implicit_resume_checks_every_byte_even_after_a_full_restart() {
+    let l = layer("tool", b"complete");
+    for parallel in [1, 3] {
+        for etag in [
+            None,
+            Some("W/\"test-etag\""),
+            Some("\"old\""),
+            Some("\"test-etag\""),
+        ] {
+            for old in [b"comp", b"com!", b"mine"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("tool");
+                std::fs::write(&path, old).unwrap();
+                let info = ResumeInfo {
+                    downloaded: 3,
+                    total: l.size,
+                    etag: etag.map(str::to_owned),
+                    last_modified: None,
+                    segments: None,
+                };
+                if write_resume(&path, &info).is_err() {
+                    eprintln!("skipping: filesystem lacks user xattrs");
+                    return;
+                }
+                let (dl, requests) = manifest_download(
+                    dir.path(),
+                    &[&l],
+                    &[(&l, b"complete")],
+                    parallel,
+                    OverwriteMode::Skip,
+                );
+                let result = dl.execute();
+                if old == b"comp" {
+                    result.unwrap();
+                    assert_eq!(std::fs::read(&path).unwrap(), b"complete");
+                    assert!(read_resume(&path).is_none());
+                } else {
+                    assert_eq!(std::fs::read(&path).unwrap(), old);
+                    assert!(result.is_err());
+                    assert_eq!(read_resume(&path).unwrap().downloaded, 3);
+                }
+                let requests = requests.lock().unwrap();
+                assert_eq!(
+                    requests[1].contains("range=Some((3, None))"),
+                    etag.is_some_and(|tag| tag.starts_with('"'))
+                );
+                assert_eq!(requests.len(), if etag == Some("\"old\"") { 3 } else { 2 });
+            }
+        }
+    }
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn manifest_rechecks_the_destination_before_extracting_a_layer() {
+    let bytes = gzip(b"expanded");
+    let l = layer("tool.gz", &bytes);
+    for parallel in [1, 3] {
+        for existing in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tool.gz");
+            if existing {
+                std::fs::write(&path, b"original").unwrap();
+                std::fs::hard_link(&path, dir.path().join("alias")).unwrap();
+            }
+            let (dl, _) = manifest_download(
+                dir.path(),
+                &[&l],
+                &[(&l, &bytes)],
+                parallel,
+                OverwriteMode::Force,
+            );
+            let target = path.clone();
+            let result = dl
+                .extract(true)
+                .progress(move |p| {
+                    if matches!(p, Progress::Chunk { current, total } if current == total) {
+                        if existing {
+                            let other = target.with_extension("other");
+                            std::fs::write(&other, b"other writer").unwrap();
+                            std::fs::rename(&other, &target).unwrap();
+                        } else {
+                            std::os::unix::fs::symlink("missing", &target).unwrap();
+                        }
+                    }
+                })
+                .execute();
+            assert!(result.is_err());
+            assert!(!dir.path().join("tool").exists());
+            if existing {
+                assert_eq!(std::fs::read(path).unwrap(), b"other writer");
+                assert_eq!(
+                    std::fs::read(dir.path().join("alias")).unwrap(),
+                    b"original"
+                );
+            } else {
+                assert_eq!(path.read_link().unwrap(), Path::new("missing"));
+            }
+        }
+    }
+}
+
+#[test]
+fn manifest_extraction_reserves_existing_and_planned_layer_names() {
+    let archive = gzip(b"expanded");
+    let source = layer("tool.gz", &archive);
+    let reused = layer("tool", b"original");
+    for parallel in [1, 3] {
+        for separate in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("tool");
+            std::fs::write(&dest, b"original").unwrap();
+            let (dl, _) = manifest_download(
+                dir.path(),
+                &[&reused, &source],
+                &[(&source, &archive)],
+                parallel,
+                OverwriteMode::Skip,
+            );
+            let extracted = dir.path().join("unpacked");
+            let dl = if separate {
+                dl.extract_to(&extracted)
+            } else {
+                dl
+            };
+            let result = dl.extract(true).execute();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+            if separate {
+                result.unwrap();
+                assert_eq!(std::fs::read(extracted.join("tool")).unwrap(), b"expanded");
+            } else {
+                assert!(result.is_err());
+                assert!(!dir.path().join("tool.gz").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn manifest_extraction_never_overwrites_its_own_layer() {
+    let archive = gzip(b"expanded");
+    let source = layer("tool", &archive);
+    for parallel in [1, 3] {
+        for existing in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("tool");
+            if existing {
+                std::fs::write(&dest, b"original").unwrap();
+            }
+            let (dl, _) = manifest_download(
+                dir.path(),
+                &[&source],
+                &[(&source, &archive)],
+                parallel,
+                OverwriteMode::Force,
+            );
+            assert!(dl.extract(true).execute().is_err());
+            if existing {
+                assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+            } else {
+                assert!(!dest.exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn manifest_rechecks_hits_after_the_rest_of_the_batch() {
+    let one = layer("one", b"one");
+    let two = layer("two", b"two");
+    for parallel in [1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("one");
+        std::fs::write(&dest, b"one").unwrap();
+        let (dl, _) = manifest_download(
+            dir.path(),
+            &[&one, &two],
+            &[(&two, b"two")],
+            parallel,
+            OverwriteMode::Skip,
+        );
+        let target = dest.clone();
+        let result = dl
+            .progress(move |p| {
+                if matches!(
+                    p,
+                    Progress::Chunk {
+                        current: 6,
+                        ..
+                    }
+                ) {
+                    std::fs::write(&target, b"new").unwrap();
+                }
+            })
+            .execute();
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(dest).unwrap(), b"new");
+    }
+}
+
+#[test]
+fn manifest_extraction_checks_aliases_and_never_creates_a_reserved_directory() {
+    let archive = gzip(b"payload");
+    let source = layer("item.gz", &archive);
+    for parallel in [1, 3] {
+        for nested in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join("downloads");
+            std::fs::create_dir(&output).unwrap();
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&output, &alias).unwrap();
+            let (dl, requests) = manifest_download(
+                &output,
+                &[&source],
+                &[(&source, &archive)],
+                parallel,
+                OverwriteMode::Force,
+            );
+            let dest = if nested {
+                alias.join("item.gz/subdir")
+            } else {
+                std::fs::write(output.join("item"), b"mine").unwrap();
+                alias
+            };
+            assert!(dl.extract(true).extract_to(dest).execute().is_err());
+            assert!(!output.join("item.gz").exists());
+            if nested {
+                assert_eq!(requests.lock().unwrap().len(), 1);
+            } else {
+                assert_eq!(std::fs::read(output.join("item")).unwrap(), b"mine");
+            }
+        }
+    }
+}
+
+#[test]
+fn manifest_archives_share_real_directories_without_replacing_files() {
+    // A one-byte USTAR member, with no external tar command or test dependency.
+    fn tar(name: &[u8]) -> Vec<u8> {
+        let mut data = vec![0; 2048];
+        data[..name.len()].copy_from_slice(name);
+        data[100..108].copy_from_slice(b"0000644\0");
+        data[124..136].copy_from_slice(b"00000000001\0");
+        data[136..148].copy_from_slice(b"00000000000\0");
+        data[148..156].fill(b' ');
+        data[156] = b'0';
+        data[257..265].copy_from_slice(b"ustar\x0000");
+        let sum: u32 = data[..512].iter().map(|b| u32::from(*b)).sum();
+        data[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        data[512] = b'x';
+        data
+    }
+    let a = tar(b"shared/a");
+    let b = tar(b"shared/b");
+    let one = layer("one.tar", &a);
+    let two = layer("two.tar", &b);
+    for parallel in [1, 3] {
+        for prior in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let shared = dir.path().join("shared");
+            if prior {
+                std::fs::create_dir(&shared).unwrap();
+                std::fs::write(shared.join("mine"), b"keep").unwrap();
+            }
+            let (dl, _) = manifest_download(
+                dir.path(),
+                &[&one, &two],
+                &[(&one, &a), (&two, &b)],
+                parallel,
+                OverwriteMode::Skip,
+            );
+            dl.extract(true).execute().unwrap();
+            assert_eq!(std::fs::read(shared.join("a")).unwrap(), b"x");
+            assert_eq!(std::fs::read(shared.join("b")).unwrap(), b"x");
+            if prior {
+                assert_eq!(std::fs::read(shared.join("mine")).unwrap(), b"keep");
+            }
+        }
+    }
 }
 
 fn image_layers() -> Vec<(OciLayer, Vec<u8>)> {
@@ -454,14 +1078,17 @@ fn unvalidated_layer_checkpoint_restarts_without_a_range() {
 }
 
 #[test]
-fn segmented_layer_checkpoint_restarts_and_clears_stale_state() {
+fn segmented_layer_checkpoint_in_install_cache_restarts_and_clears_stale_state() {
     let bytes = vec![7u8; 50_000];
     let layer = layer("one", &bytes);
     let (base, requests) = crate::test_server::serve_with(
-        vec![(
-            format!("/v2/org/repo/blobs/{}", layer.digest),
-            bytes.clone(),
-        )],
+        vec![
+            ("/v2/org/repo/manifests/tag".into(), manifest(&[&layer])),
+            (
+                format!("/v2/org/repo/blobs/{}", layer.digest),
+                bytes.clone(),
+            ),
+        ],
         crate::test_server::ServeOptions {
             close_after_bytes: Some(10_000),
             ..Default::default()
@@ -486,10 +1113,7 @@ fn segmented_layer_checkpoint_restarts_and_clears_stale_state() {
         return;
     }
     let dl = OciDownload::new("org/repo:tag").api(format!("{base}/v2"));
-    assert!(
-        dl.download_layer(&layer, &path, &mut 0, layer.size)
-            .is_err()
-    );
+    assert!(dl.execute_for_install(dir.path()).is_err());
     assert!(crate::xattr::read_resume(&path).is_none());
     assert!(
         requests
@@ -513,6 +1137,7 @@ fn resumed_layer_checkpoint_keeps_etag_when_response_omits_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("one");
     std::fs::write(&path, &bytes[..offset]).unwrap();
+    std::fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
     let info = ResumeInfo {
         downloaded: offset as u64,
         total: bytes.len() as u64,
@@ -557,6 +1182,7 @@ fn resumed_layer_checkpoint_keeps_etag_when_response_omits_it() {
     server.join().unwrap();
     let checkpoint = crate::xattr::read_resume(&path).unwrap();
     assert!(checkpoint.downloaded >= 1024 * 1024);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(checkpoint.etag.as_deref(), Some("\"test-etag\""));
     assert!(checkpoint.segments.is_none());
 }

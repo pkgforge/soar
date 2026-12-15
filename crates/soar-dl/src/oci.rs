@@ -1,10 +1,11 @@
 use std::{
-    fs::{File, Permissions},
+    collections::HashSet,
+    fs::{File, Metadata, Permissions},
     io::{Read as _, Write as _},
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -18,15 +19,18 @@ use tracing::{debug, trace, warn};
 use ureq::http::header::{ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, ETAG, IF_RANGE, RANGE};
 
 use crate::{
-    download::{Download, Transfer, Verification, check_partial_response},
+    download::{Download, Transfer, Verification, check_partial_response, prompt_overwrite},
     error::DownloadError,
     filter::Filter,
     http::strong_etag,
     http_client::SHARED_AGENT,
     types::{OverwriteMode, Progress, ResumeInfo},
-    utils::open_output,
-    xattr::{read_usable_resume, remove_resume, write_resume},
+    utils::{open_existing, open_output},
+    xattr::{read_resume, read_usable_resume, remove_resume, write_resume},
 };
+
+mod extraction;
+use extraction::Extraction;
 
 const DEFAULT_REGISTRY: &str = "ghcr.io";
 
@@ -224,22 +228,7 @@ fn verify_or_remove_layer(path: &Path, digest: &str) -> Result<(), DownloadError
 fn verify_layer_digest(path: &Path, digest: &str) -> Result<(), DownloadError> {
     let expected = digest.strip_prefix("sha256:").unwrap_or(digest);
 
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    let got: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-
+    let got = layer_hash(File::open(path)?)?;
     if got.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
@@ -250,12 +239,209 @@ fn verify_layer_digest(path: &Path, digest: &str) -> Result<(), DownloadError> {
     }
 }
 
+fn layer_hash(mut file: impl std::io::Read) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 /// Only a managed installation can discard an incomplete cache entry
 /// without permission to overwrite a user-selected output.
 #[derive(Clone, Copy)]
 enum OutputPolicy {
     User(OverwriteMode),
     InstallCache,
+}
+
+/// Decide on all user files on the calling thread. A cache hit is read-only,
+/// while an authorized replacement is staged beside the original.
+enum LayerOutput {
+    Reuse,
+    Install,
+    Stage(Option<Original>),
+}
+
+struct PlannedLayer<'a> {
+    layer: &'a OciLayer,
+    path: PathBuf,
+    output: LayerOutput,
+}
+
+impl PlannedLayer<'_> {
+    fn finish(self) -> Result<PathBuf, DownloadError> {
+        // A previous layer or progress callback could have changed a file
+        // that matched during preflight. Never remove a failed reuse.
+        if matches!(self.output, LayerOutput::Reuse) {
+            if !self.path.symlink_metadata()?.is_file() {
+                return Err(std::io::Error::other(format!(
+                    "{} is no longer a regular file",
+                    self.path.display()
+                ))
+                .into());
+            }
+            verify_layer_digest(&self.path, &self.layer.digest)?;
+        }
+        Ok(self.path)
+    }
+}
+
+impl OutputPolicy {
+    fn layer(self, layer: &OciLayer, path: &Path) -> Result<LayerOutput, DownloadError> {
+        let meta = match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => {
+                return Err(std::io::Error::other(format!(
+                    "{} is not a regular file",
+                    path.display()
+                ))
+                .into());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(match self {
+                    Self::InstallCache => LayerOutput::Install,
+                    Self::User(_) => LayerOutput::Stage(None),
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        let Self::User(mode) = self else {
+            return Ok(if is_cached_layer(path, layer) {
+                LayerOutput::Reuse
+            } else {
+                LayerOutput::Install
+            });
+        };
+        let checkpoint = read_resume(path).filter(|info| {
+            mode != OverwriteMode::Force
+                && info.segments.is_none()
+                && info.total == layer.size
+                && info.downloaded > 0
+                && info.downloaded <= meta.len()
+                && meta.len() < info.total
+                && info
+                    .etag
+                    .as_ref()
+                    .is_none_or(|tag| ureq::http::HeaderValue::from_str(tag).is_ok())
+        });
+        if mode != OverwriteMode::Force && checkpoint.is_none() {
+            match verify_layer_digest(path, &layer.digest) {
+                Ok(()) => return Ok(LayerOutput::Reuse),
+                Err(DownloadError::DigestMismatch {
+                    ..
+                }) if mode == OverwriteMode::Prompt && prompt_overwrite(path)? => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(LayerOutput::Stage(Some(Original {
+            identity: identity(&meta),
+            len: meta.len(),
+            mode: meta.permissions().mode() & 0o777,
+            checkpoint,
+        })))
+    }
+}
+
+struct Original {
+    identity: (u64, u64, i64, i64),
+    len: u64,
+    mode: u32,
+    checkpoint: Option<ResumeInfo>,
+}
+
+fn identity(meta: &Metadata) -> (u64, u64, i64, i64) {
+    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+}
+
+fn check_destination(path: &Path, previous: Option<&Original>) -> std::io::Result<()> {
+    let current = match path.symlink_metadata() {
+        Ok(meta) => Some(identity(&meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    if current != previous.map(|old| old.identity) {
+        return Err(std::io::Error::other(format!(
+            "{} changed during download",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Keep a private sibling with the original basename for format detection
+/// and single-file extraction. Only publish an approved, verified replacement.
+fn stage_layer(
+    path: &Path,
+    previous: Option<&Original>,
+    extract: Option<&Extraction>,
+    download: impl FnOnce(&Path) -> Result<(), DownloadError>,
+) -> Result<(), DownloadError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    let staged = tempfile::TempPath::try_from_path(
+        dir.path()
+            .join(path.file_name().ok_or(DownloadError::NoFilename)?),
+    )?;
+    if let Some(info) = previous.and_then(|old| old.checkpoint.as_ref())
+        && info.etag.as_deref().and_then(strong_etag).is_some()
+    {
+        let mut prefix = File::open(path)?.take(info.downloaded);
+        if std::io::copy(&mut prefix, &mut File::create_new(&staged)?)? != info.downloaded {
+            return Err(DownloadError::ResumeMismatch);
+        }
+        write_resume(&staged, info)?;
+    }
+    let result = download(&staged);
+    if let Err(err) = &result
+        && (!err.is_transient()
+            || previous.is_some_and(|old| old.checkpoint.is_none())
+            || read_usable_resume(&staged).is_none())
+    {
+        return result;
+    }
+    // Checkpoints do not identify a blob. Even a verified full response
+    // after a range restart may only extend, never replace, a partial file.
+    if let Some(old) = previous
+        && old.checkpoint.is_some()
+        && (staged.metadata()?.len() <= old.len
+            || layer_hash(File::open(path)?)? != layer_hash(File::open(&staged)?.take(old.len))?)
+    {
+        return result.and(Err(DownloadError::ResumeMismatch));
+    }
+    if result.is_ok()
+        && let Some(extraction) = extract
+    {
+        check_destination(path, previous)?;
+        extraction.unpack(&staged)?;
+    }
+    if let Some(old) = previous {
+        // A partial ELF is still a checkpoint. Only completed ELF files
+        // have an explicit executable mode from the download.
+        if result.is_err() || !is_elf(&staged) {
+            open_existing(&staged)?.set_permissions(Permissions::from_mode(old.mode))?;
+        }
+        check_destination(path, previous)?;
+        staged.persist(path).map_err(|e| e.error)?;
+    } else {
+        staged.persist_noclobber(path).map_err(|e| e.error)?;
+    }
+    result
 }
 
 #[derive(Clone)]
@@ -362,7 +548,9 @@ impl OciDownload {
 
     /// Sets how existing files are handled when writing downloads.
     ///
-    /// This configures the downloader's overwrite behavior to the provided `mode`.
+    /// Manifest layers with a matching digest are reused unless forced.
+    /// Skipping or declining an unrelated file preserves it and reports a
+    /// digest mismatch. Only a verified replacement takes its place.
     ///
     /// # Examples
     ///
@@ -383,6 +571,11 @@ impl OciDownload {
     /// When `true`, downloaded archive layers will be extracted after download into the extraction
     /// destination (if set via `extract_to`) or into the configured output directory. When `false`,
     /// archives are left as downloaded.
+    ///
+    /// For user outputs, extraction may merge real directories. It fails
+    /// rather than overwriting a file or occupying another layer's path,
+    /// even under forced download. Choose a separate extraction directory
+    /// when archive members have the same names as downloaded layers.
     ///
     /// # Examples
     ///
@@ -587,71 +780,97 @@ impl OciDownload {
         Ok(paths)
     }
 
-    /// Downloads the provided OCI layers one after another into `output_dir` and returns the paths of the saved files.
-    ///
-    /// Each layer is written using its `title()` as the filename. If `self.extract` is enabled, each downloaded archive
-    /// is extracted into `self.extract_to` (if set) or into `output_dir`. Progress counts bytes across the whole batch,
-    /// so `Progress::Chunk` rises from one layer into the next and ends at the batch total.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `DownloadError` if any individual layer download or extraction fails.
-    ///
-    /// # Parameters
-    ///
-    /// - `layers`: slice of layer references to download (order is preserved).
-    /// - `output_dir`: destination directory for downloaded files.
-    ///
-    /// # Returns
-    ///
-    /// A `Vec<PathBuf>` containing the full paths to the downloaded (and optionally extracted) files.
-    fn download_layers_sequential(
+    fn plan_layers<'a>(
         &self,
-        layers: &[&OciLayer],
+        layers: &[&'a OciLayer],
         output_dir: &Path,
-    ) -> Result<Vec<PathBuf>, DownloadError> {
+    ) -> Result<Vec<PlannedLayer<'a>>, DownloadError> {
+        let mut seen = HashSet::new();
         let mut paths = Vec::new();
-        let downloaded = AtomicU64::new(0);
-        let total_size: u64 = layers.iter().map(|l| l.size).sum();
+        for &layer in layers {
+            let Some(title) = layer.title() else {
+                continue;
+            };
+            let path = safe_layer_path(output_dir, title)?;
+            if !seen.insert(path.clone()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("multiple OCI layers target {}", path.display()),
+                )
+                .into());
+            }
+            paths.push((layer, path));
+        }
+        // No workers can write files or compete for stdin while we ask.
+        paths
+            .into_iter()
+            .map(|(layer, path)| {
+                let output = self.policy.layer(layer, &path)?;
+                Ok(PlannedLayer {
+                    layer,
+                    path,
+                    output,
+                })
+            })
+            .collect()
+    }
 
-        for layer in layers {
-            let filename = layer.title().unwrap();
-            let path = safe_layer_path(output_dir, filename)?;
+    fn transfer_layer(
+        &self,
+        plan: &PlannedLayer<'_>,
+        extract: Option<&Extraction>,
+        downloaded: &AtomicU64,
+        total_size: u64,
+    ) -> Result<(), DownloadError> {
+        let layer = plan.layer;
+        let path = &plan.path;
+        let download = |dest: &Path| -> Result<(), DownloadError> {
+            download_layer_impl(
+                &self.api,
+                &self.reference,
+                layer,
+                dest,
+                self.on_progress.as_ref(),
+                downloaded,
+                total_size,
+            )
+        };
 
-            if is_cached_layer(&path, layer) {
+        match &plan.output {
+            LayerOutput::Reuse => {
                 let current = downloaded.fetch_add(layer.size, Ordering::Relaxed) + layer.size;
-                if let Some(ref cb) = self.on_progress {
+                if let Some(cb) = &self.on_progress {
                     cb(Progress::Chunk {
                         current,
                         total: total_size,
                     });
                 }
-                paths.push(path);
-                continue;
+                Ok(())
             }
-
-            download_layer_impl(
-                &self.api,
-                &self.reference,
-                layer,
-                &path,
-                self.on_progress.as_ref(),
-                &downloaded,
-                total_size,
-            )?;
-
-            if self.extract {
-                let extract_dir = self
-                    .extract_to
-                    .clone()
-                    .unwrap_or_else(|| output_dir.to_path_buf());
-                compak::extract_archive(&path, &extract_dir)?;
+            LayerOutput::Install => {
+                download(path)?;
+                if let Some(extraction) = extract {
+                    extraction.unpack(path)?;
+                }
+                Ok(())
             }
-
-            paths.push(path);
+            LayerOutput::Stage(previous) => stage_layer(path, previous.as_ref(), extract, download),
         }
+    }
 
-        Ok(paths)
+    fn download_layers_sequential(
+        &self,
+        layers: &[&OciLayer],
+        output_dir: &Path,
+    ) -> Result<Vec<PathBuf>, DownloadError> {
+        let downloaded = AtomicU64::new(0);
+        let total_size = layers.iter().map(|l| l.size).sum();
+        let plans = self.plan_layers(layers, output_dir)?;
+        let extraction = Extraction::for_layers(self, &plans, output_dir)?;
+        for plan in &plans {
+            self.transfer_layer(plan, extraction.as_ref(), &downloaded, total_size)?;
+        }
+        plans.into_iter().map(PlannedLayer::finish).collect()
     }
 
     /// Download multiple OCI layers concurrently and return the downloaded file paths.
@@ -663,7 +882,8 @@ impl OciDownload {
     ///
     /// - If a layer has no title, it is skipped.
     /// - On success, returns a `Vec<PathBuf>` containing the paths to successfully downloaded files.
-    /// - On failure, returns `DownloadError::Multiple` with stringified error messages from workers.
+    /// - Path and overwrite decisions are made before launching any worker.
+    ///   Worker errors are collected into `DownloadError::Multiple`.
     ///
     /// # Parameters
     ///
@@ -690,105 +910,46 @@ impl OciDownload {
         layers: &[&OciLayer],
         output_dir: &Path,
     ) -> Result<Vec<PathBuf>, DownloadError> {
-        let downloaded = Arc::new(AtomicU64::new(0));
-        let paths = Arc::new(Mutex::new(Vec::new()));
-        let errors = Arc::new(Mutex::new(Vec::new()));
-
-        let total_size: u64 = layers.iter().map(|l| l.size).sum();
-
-        let owned_layers: Vec<OciLayer> = layers.iter().map(|&layer| layer.clone()).collect();
-        let chunks: Vec<_> = owned_layers
-            .chunks(layers.len().div_ceil(self.parallel))
-            .map(|chunk| chunk.to_vec())
-            .collect();
-
-        let handles: Vec<_> = chunks
-            .into_iter()
-            .map(|chunk| {
-                let api = self.api.clone();
-                let reference = self.reference.clone();
-                let output_dir = output_dir.to_path_buf();
-                let downloaded = Arc::clone(&downloaded);
-                let paths = Arc::clone(&paths);
-                let errors = Arc::clone(&errors);
-                let extract = self.extract;
-                let extract_to = self.extract_to.clone();
-                let on_progress = self.on_progress.clone();
-
-                thread::spawn(move || {
-                    for layer in chunk {
-                        let filename = match layer.title() {
-                            Some(f) => f,
-                            None => continue,
-                        };
-                        let path = match safe_layer_path(&output_dir, filename) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                lock(&errors).push((format!("{filename}: {e}"), false));
-                                continue;
-                            }
-                        };
-
-                        if is_cached_layer(&path, &layer) {
-                            let current =
-                                downloaded.fetch_add(layer.size, Ordering::Relaxed) + layer.size;
-                            if let Some(ref cb) = on_progress {
-                                cb(Progress::Chunk {
-                                    current,
-                                    total: total_size,
-                                });
-                            }
-                            lock(&paths).push(path);
-                            continue;
-                        }
-
-                        let result = download_layer_impl(
-                            &api,
-                            &reference,
-                            &layer,
-                            &path,
-                            on_progress.as_ref(),
-                            &downloaded,
-                            total_size,
-                        );
-
-                        match result {
-                            Ok(()) => {
-                                if extract {
-                                    let extract_dir =
-                                        extract_to.clone().unwrap_or_else(|| output_dir.clone());
-                                    if let Err(e) = compak::extract_archive(&path, &extract_dir) {
-                                        lock(&errors).push((format!("{filename}: {e}"), false));
-                                        continue;
-                                    }
-                                }
-                                lock(&paths).push(path);
-                            }
-                            Err(e) => {
-                                lock(&errors).push((format!("{filename}: {e}"), e.is_transient()));
+        let plans = self.plan_layers(layers, output_dir)?;
+        let downloaded = &AtomicU64::new(0);
+        let total_size = layers.iter().map(|l| l.size).sum();
+        let extraction = Extraction::for_layers(self, &plans, output_dir)?;
+        let extract = extraction.as_ref();
+        let mut errors = Vec::new();
+        thread::scope(|scope| {
+            let handles: Vec<_> = plans
+                .chunks(plans.len().div_ceil(self.parallel).max(1))
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        let mut failed = Vec::new();
+                        for plan in chunk {
+                            if let Err(err) =
+                                self.transfer_layer(plan, extract, downloaded, total_size)
+                            {
+                                failed.push((
+                                    format!("{}: {err}", plan.layer.title().unwrap_or_default()),
+                                    err.is_transient(),
+                                ));
                             }
                         }
-                    }
+                        failed
+                    })
                 })
-            })
-            .collect();
-
-        for handle in handles {
-            if let Err(err) = handle.join() {
-                lock(&errors).push((format!("Worker thread panicked: {err:?}"), false));
+                .collect();
+            for handle in handles {
+                match handle.join() {
+                    Ok(failed) => errors.extend(failed),
+                    Err(err) => errors.push((format!("Worker thread panicked: {err:?}"), false)),
+                }
             }
-        }
-
-        let errors = lock(&errors);
+        });
         if !errors.is_empty() {
             return Err(DownloadError::Multiple {
                 errors: errors.iter().map(|(message, _)| message.clone()).collect(),
                 transient: errors.iter().all(|(_, transient)| *transient),
             });
         }
-
-        let paths = lock(&paths).clone();
-        Ok(paths)
+        plans.into_iter().map(PlannedLayer::finish).collect()
     }
 
     /// Fetches the OCI/Docker manifest for the configured reference and returns it deserialized as an `OciManifest`.
@@ -980,24 +1141,16 @@ impl OciDownload {
         total_size: u64,
     ) -> Result<(), DownloadError> {
         let counter = AtomicU64::new(*downloaded);
-        let result = download_layer_impl(
-            &self.api,
-            &self.reference,
+        let plan = PlannedLayer {
             layer,
-            path,
-            self.on_progress.as_ref(),
-            &counter,
-            total_size,
-        );
+            path: path.to_path_buf(),
+            output: self.policy.layer(layer, path)?,
+        };
+        let result = self.transfer_layer(&plan, None, &counter, total_size);
         *downloaded = counter.into_inner();
-        result
+        result?;
+        plan.finish().map(|_| ())
     }
-}
-
-/// Locks `mutex`, carrying on with its contents if a worker panicked while
-/// holding it, so one failed layer is reported rather than losing the rest.
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Downloads a single OCI layer blob to the given file path with resume support, progress reporting, and post-download handling.

@@ -912,7 +912,7 @@ pub(crate) fn check_partial_response(
 /// # Returns
 ///
 /// `true` if the user entered `"y"` or `"yes"` (case-insensitive), `false` otherwise.
-fn prompt_overwrite(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn prompt_overwrite(path: &Path) -> std::io::Result<bool> {
     print!("Overwrite {}? [y/N] ", path.display());
     std::io::stdout().flush()?;
 
