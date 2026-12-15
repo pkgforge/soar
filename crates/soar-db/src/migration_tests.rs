@@ -319,3 +319,145 @@ fn an_upgrade_preserves_explicitly_disabled_foreign_keys() {
     assert_eq!(rows(&mut conn, "pragma_foreign_keys WHERE foreign_keys"), 0);
     assert_installation(&mut conn, "packages");
 }
+
+/// A database at the schema just before [`URL_FAMILY`], with the URL installs
+/// and other rows that the old rule left.
+fn before_url_family() -> SqliteConnection {
+    let mut conn = SqliteConnection::establish(":memory:").unwrap();
+    while conn
+        .pending_migrations(CORE_MIGRATIONS)
+        .unwrap()
+        .first()
+        .is_some_and(|m| m.name().version() != URL_FAMILY.into())
+    {
+        conn.run_next_migration(CORE_MIGRATIONS).unwrap();
+    }
+    conn.batch_execute(
+        "INSERT INTO packages (id, repo_name, pkg_name, pkg_family, version, size, installed_path,
+                               installed_date, profile, is_installed, download_url)
+         VALUES
+         (1, 'local', 'beeper', 'dl.example.com.builds.beeper-4.2.892-x86_64.appimage', '4.2.892',
+          1, '/pkg/1', '2026-06-05', 'default', 1,
+          'https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage'),
+         (2, 'local', 'nvim', '127.0.0.1:8244.nvim-0.11.4-x86_64.appimage', '0.11.4',
+          1, '/pkg/2', '2026-12-15', 'default', 1,
+          'http://127.0.0.1:8244/nvim-0.11.4-x86_64.appimage'),
+         (3, 'local', 'nvim', '127.0.0.1:8244.nvim-0.11.5-x86_64.appimage', '0.11.5',
+          1, '/pkg/3', '2026-12-15', 'default', 1,
+          'http://127.0.0.1:8244/nvim-0.11.5-x86_64.appimage'),
+         (4, 'local', 'soar', 'github.com.pkgforge.soar', '0.8.1',
+          1, '/pkg/4', '2026-01-01', 'default', 1,
+          'https://github.com/pkgforge/soar/releases/download/v0.8.1/soar-0.8.1-x86_64-linux'),
+         (5, 'local', 'tool', 'chosen.elsewhere', '1.0',
+          1, '/pkg/5', '2026-01-01', 'default', 1,
+          'https://example.com/tool-1.0.tar.gz'),
+         (6, 'soarpkgs', 'bat', 'example.com.files.bat-1.0.tar.gz', '1.0',
+          1, '/pkg/6', '2026-01-01', 'default', 1,
+          'https://example.com/files/bat-1.0.tar.gz'),
+         (7, 'local', 'file', 'file-appimage', '1.0',
+          1, '/pkg/7', '2026-01-01', 'default', 1, NULL);",
+    )
+    .unwrap();
+    conn
+}
+
+fn family(conn: &mut SqliteConnection, row: i32) -> Option<String> {
+    use crate::schema::core::packages::dsl::*;
+    packages
+        .filter(id.eq(row))
+        .select(pkg_family)
+        .first(conn)
+        .unwrap()
+}
+
+#[test]
+fn url_installs_lose_the_release_from_their_family() {
+    let mut conn = before_url_family();
+
+    apply_migrations(&mut conn, &DbType::Core).unwrap();
+
+    assert_eq!(pending(&mut conn), 0);
+    assert_eq!(
+        family(&mut conn, 1).as_deref(),
+        Some("dl.example.com.builds")
+    );
+    assert_eq!(family(&mut conn, 2).as_deref(), Some("127.0.0.1:8244"));
+    assert_eq!(family(&mut conn, 2), family(&mut conn, 3));
+}
+
+#[test]
+fn families_the_old_rule_did_not_derive_are_kept() {
+    let mut conn = before_url_family();
+
+    apply_migrations(&mut conn, &DbType::Core).unwrap();
+
+    for (row, kept) in [
+        (4, Some("github.com.pkgforge.soar")),
+        (5, Some("chosen.elsewhere")),
+        (6, Some("example.com.files.bat-1.0.tar.gz")),
+        (7, Some("file-appimage")),
+    ] {
+        assert_eq!(family(&mut conn, row).as_deref(), kept, "row {row}");
+    }
+    assert_eq!(rows(&mut conn, "packages"), 7);
+}
+
+#[test]
+fn rewriting_families_again_changes_nothing() {
+    let mut conn = before_url_family();
+    apply_migrations(&mut conn, &DbType::Core).unwrap();
+    let before: Vec<_> = (1..=7).map(|row| family(&mut conn, row)).collect();
+
+    rewrite_url_families(&mut conn).unwrap();
+
+    let after: Vec<_> = (1..=7).map(|row| family(&mut conn, row)).collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_failed_rewrite_leaves_the_migration_pending() {
+    let mut conn = before_url_family();
+    conn.batch_execute(
+        "CREATE TRIGGER refuse BEFORE UPDATE OF pkg_family ON packages WHEN OLD.id = 3
+         BEGIN SELECT RAISE(ABORT, 'family refused'); END;",
+    )
+    .unwrap();
+    let before = pending(&mut conn);
+
+    let err = apply_migrations(&mut conn, &DbType::Core).unwrap_err();
+
+    assert!(err.to_string().contains("family refused"), "{err}");
+    assert_eq!(pending(&mut conn), before);
+    assert_eq!(
+        family(&mut conn, 1).as_deref(),
+        Some("dl.example.com.builds.beeper-4.2.892-x86_64.appimage")
+    );
+    assert_eq!(
+        family(&mut conn, 2).as_deref(),
+        Some("127.0.0.1:8244.nvim-0.11.4-x86_64.appimage")
+    );
+    conn.batch_execute("DROP TRIGGER refuse").unwrap();
+    apply_migrations(&mut conn, &DbType::Core).unwrap();
+    assert_eq!(
+        family(&mut conn, 1).as_deref(),
+        Some("dl.example.com.builds")
+    );
+}
+
+#[test]
+fn an_install_with_a_derived_portable_directory_keeps_its_family() {
+    let mut conn = before_url_family();
+    conn.batch_execute(
+        "INSERT INTO portable_package (package_id, portable_home) VALUES (1, '');
+         INSERT INTO portable_package (package_id, portable_home) VALUES (2, '/chosen/home');",
+    )
+    .unwrap();
+
+    apply_migrations(&mut conn, &DbType::Core).unwrap();
+
+    assert_eq!(
+        family(&mut conn, 1).as_deref(),
+        Some("dl.example.com.builds.beeper-4.2.892-x86_64.appimage")
+    );
+    assert_eq!(family(&mut conn, 2).as_deref(), Some("127.0.0.1:8244"));
+}

@@ -42,6 +42,13 @@ pub fn resolve_removals(
             let installed = installed_from_source(diesel_db, package)?;
             if installed.is_empty() {
                 results.push(RemoveResolveResult::NotInstalled(package.clone()));
+            } else if !all && installed.len() > 1 {
+                // Releases of one URL share a family, so a URL that no
+                // install recorded can name every release still kept.
+                results.push(RemoveResolveResult::Ambiguous {
+                    query: package.clone(),
+                    candidates: installed,
+                });
             } else {
                 results.push(RemoveResolveResult::Resolved(installed));
             }

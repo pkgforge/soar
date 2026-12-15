@@ -1,0 +1,4 @@
+-- The family of a URL install no longer holds its filename or release, so the
+-- next release of a package is the same package. soar-db rewrites the rows
+-- after this migration, in Rust, in the transaction that records it, because
+-- SQLite cannot split a URL the way the rule needs.

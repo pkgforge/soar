@@ -185,6 +185,24 @@ soar add https://example.com/app.AppImage \
   --portable-home ~/myapp
 ```
 
+Soar identifies a package installed from a URL by its name and by where the
+URL points: the host and the first two directories of the path. The filename
+and a directory named after the release are not part of it. Thus the URL of a
+newer release is the same package. To move to the newer release, install its
+URL with `--force`. This replaces the installed release:
+
+```sh
+soar add https://example.com/releases/myapp-1.0.0.appimage
+soar add https://example.com/releases/myapp-1.1.0.appimage --force
+```
+
+A query in the URL can select the file, as in `download?file=myapp.appimage`.
+Thus a URL with a query keeps its filename and its query in the identity, and
+each such URL is a different package. Soar keeps only a hash of the query, so a
+token in the URL does not show in the package list. The name comes from the
+path of the URL, not from the query. Use `--name` to give such a package a
+better name.
+
 ### Local file
 
 You can install a file that is already on disk. Soar copies it into its packages directory. The path must look like a path, so a file in the current directory is written as `./file`.

@@ -193,10 +193,18 @@ impl UrlPackage {
             return Err(SoarError::Custom(format!("Invalid URL: {}", url)));
         }
 
-        let filename = url
+        // The query can hold a token, so only the path names the package. An
+        // endpoint with a query can end in `/`, as `download/?file=...` does.
+        let target = url.split('#').next().unwrap_or(url);
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let path = if query.is_empty() {
+            path
+        } else {
+            path.trim_end_matches('/')
+        };
+        let filename = path
             .rsplit('/')
             .next()
-            .and_then(|s| s.split('?').next())
             .ok_or_else(|| SoarError::Custom("Could not extract filename from URL".into()))?;
 
         if filename.is_empty() {
@@ -224,9 +232,10 @@ impl UrlPackage {
             .unwrap_or(extracted_version);
 
         let pkg_id = pkg_id_override.map(String::from);
-        // The host and project the URL points at, falling back to the name so
-        // two unrelated downloads sharing a filename stay distinct.
-        let pkg_family = extract_family_from_url(url).or_else(|| {
+        // Where the URL points, without the release, so that the next
+        // release is the same package. The name is the fallback, so two
+        // unrelated downloads sharing a filename stay distinct.
+        let pkg_family = soar_utils::url::url_family(url, &version).or_else(|| {
             if let Some(ref ptype) = pkg_type {
                 Some(format!("{}-{}", pkg_name, ptype))
             } else {
@@ -290,31 +299,6 @@ fn strip_ghcr_prefix(input: &str) -> Option<&str> {
         .get(..PREFIX.len())
         .filter(|p| p.eq_ignore_ascii_case(PREFIX))
         .map(|_| &input[PREFIX.len()..])
-}
-
-/// Extract the family from a URL: host plus the first two path segments.
-///
-/// Examples:
-/// - `https://github.com/user/repo/...` becomes `github.com.user.repo`
-/// - `https://example.com/foo/bar/...` becomes `example.com.foo.bar`
-fn extract_family_from_url(url: &str) -> Option<String> {
-    let url = url.trim().to_lowercase();
-
-    let without_protocol = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-
-    let (host, path) = without_protocol.split_once('/')?;
-
-    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).take(2).collect();
-
-    if parts.len() >= 2 {
-        Some(format!("{}.{}.{}", host, parts[0], parts[1]))
-    } else if parts.len() == 1 {
-        Some(format!("{}.{}", host, parts[0]))
-    } else {
-        None
-    }
 }
 
 /// Detect package type from filename extension.

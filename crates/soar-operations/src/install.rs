@@ -203,9 +203,33 @@ fn resolve_local_package(
 /// installs.
 fn resolve_synthetic_target(
     diesel_db: &DieselDatabase,
-    package: Package,
+    mut package: Package,
     options: &InstallOptions,
 ) -> SoarResult<ResolveResult> {
+    // An install of this exact URL is this package, whatever soar would name
+    // the URL now. Its name and family also name its portable directory. A
+    // name given with `--name` still decides. A GHCR package records no URL,
+    // so an empty one names nothing.
+    if !package.download_url.is_empty() && options.name_override.is_none() {
+        let same_source = diesel_db
+            .with_conn(|conn| CoreRepository::find_by_download_url(conn, &package.download_url))?
+            .into_iter()
+            .map(Into::into)
+            .find(|ip: &InstalledPackage| {
+                ip.is_installed
+                    && ip.repo_name == "local"
+                    && package.pkg_id.as_deref().is_none_or(|wanted| {
+                        ip.pkg_id
+                            .as_deref()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(wanted))
+                    })
+            });
+        if let Some(source) = same_source {
+            package.pkg_name = source.pkg_name;
+            package.pkg_family = source.pkg_family;
+        }
+    }
+
     let installed_packages: Vec<InstalledPackage> = diesel_db
         .with_conn(|conn| {
             CoreRepository::list_filtered(
@@ -224,15 +248,37 @@ fn resolve_synthetic_target(
         .map(Into::into)
         .collect();
 
-    let installed_pkg = installed_packages.iter().find(|ip| ip.is_installed);
+    // Releases of one URL share a family, and old ones can stay installed.
+    // The requested release is the install it means, and the active one is
+    // what a new release replaces.
+    let installed_pkg = installed_packages
+        .iter()
+        .filter(|ip| ip.is_installed)
+        .min_by_key(|ip| {
+            let same_family = ip.pkg_family == package.pkg_family;
+            (
+                ip.download_url.as_deref() != Some(package.download_url.as_str()),
+                !(same_family && ip.version == package.version),
+                !same_family,
+                ip.unlinked,
+            )
+        });
 
     if let Some(installed) = installed_pkg
         && !options.force
     {
+        let other_release = installed.pkg_family == package.pkg_family
+            && match (&installed.pkg_id, &package.pkg_id) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (a, b) => a == b,
+            }
+            && installed.version != package.version
+            && package.version.starts_with(|c: char| c.is_ascii_digit());
         return Ok(ResolveResult::AlreadyInstalled {
             pkg_name: installed.pkg_name.clone(),
             repo_name: installed.repo_name.clone(),
             version: installed.version.clone(),
+            requested: other_release.then(|| package.version.clone()),
         });
     }
 
@@ -590,6 +636,7 @@ fn resolve_normal(
                     pkg_name: installed.pkg_name.clone(),
                     repo_name: installed.repo_name.clone(),
                     version: installed.version.clone(),
+                    requested: None,
                 });
             }
 

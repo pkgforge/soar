@@ -749,17 +749,35 @@ fn kept_modified<'a>(
     installed: &'a [InstalledPackage],
     diff: &ApplyDiff,
 ) -> Vec<&'a InstalledPackage> {
-    let replaced: HashSet<u64> = diff
-        .to_update
-        .iter()
-        .filter_map(|(_, target)| target.existing_install.as_ref().map(|pkg| pkg.id))
-        .collect();
+    // An update replaces its existing install, and its cleanup removes the
+    // older unpinned releases of the package it installs.
+    let removed = |pkg: &InstalledPackage| {
+        diff.to_update.iter().any(|(_, target)| {
+            let new = &target.package;
+            target
+                .existing_install
+                .as_ref()
+                .is_some_and(|old| old.id == pkg.id)
+                || (!pkg.pinned
+                    && new.repo_name == pkg.repo_name
+                    && new.pkg_name.eq_ignore_ascii_case(&pkg.pkg_name)
+                    && eq_ignore_case(&new.pkg_family, &pkg.pkg_family)
+                    && eq_ignore_case(&new.pkg_id, &pkg.pkg_id))
+        })
+    };
     installed
         .iter()
-        .filter(|pkg| !replaced.contains(&pkg.id))
+        .filter(|pkg| !removed(pkg))
         .filter(|pkg| resolved.iter().any(|decl| declares(decl, pkg)))
         .filter(|pkg| pkg.is_modified())
         .collect()
+}
+
+fn eq_ignore_case(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (a, b) => a == b,
+    }
 }
 
 fn warn_kept(pkg: &InstalledPackage, reason: &str) {
@@ -1238,6 +1256,18 @@ fn is_other_download(installed: &InstalledPackage, url: &str) -> bool {
         .is_some_and(|from| !from.is_empty() && from != url)
 }
 
+/// Whether `installed` is not known to be the build of the declared `bsum`.
+/// An install that recorded no checksum is not, so it is installed again and
+/// verified. The install records the checksum, so this happens once.
+fn is_other_checksum(installed: &InstalledPackage, bsum: Option<&str>) -> bool {
+    bsum.is_some_and(|want| {
+        installed
+            .checksum
+            .as_deref()
+            .is_none_or(|have| !want.trim().eq_ignore_ascii_case(have))
+    })
+}
+
 /// Adds a URL package to the diff by how it compares with what is installed.
 fn push_url_status(
     url_pkg: &UrlPackage,
@@ -1278,17 +1308,23 @@ fn check_url_package_status(
         .collect();
 
     // A name alone is not an identity: the family says which source this
-    // install came from, and only a matching one is the same package.
+    // install came from, and only a matching one is the same package. An
+    // install of this exact URL is too, under the family it was installed
+    // with, which can name its portable directory.
     let installed = preferred_install(
-        installed_packages
-            .iter()
-            .filter(|ip| ip.pkg_family == url_pkg.pkg_family),
+        installed_packages.iter().filter(|ip| {
+            ip.pkg_family == url_pkg.pkg_family
+                || (!url_pkg.url.is_empty() && ip.download_url.as_deref() == Some(&url_pkg.url))
+        }),
         Some(&url_pkg.version),
     )
     .cloned();
 
     if let Some(existing) = installed {
-        if url_pkg.version != existing.version || is_other_download(&existing, &url_pkg.url) {
+        if url_pkg.version != existing.version
+            || is_other_download(&existing, &url_pkg.url)
+            || is_other_checksum(&existing, pkg.bsum.as_deref())
+        {
             let target = create_url_install_target(url_pkg, pkg, Some(existing));
             Ok(UrlPackageStatus::ToUpdate(target))
         } else {
@@ -1337,6 +1373,12 @@ fn create_url_install_target(
 ) -> InstallTarget {
     let mut package = url_pkg.to_package();
     package.bsum = resolved.bsum.as_ref().map(|s| s.trim().to_lowercase());
+    if let Some(existing) = &existing
+        && !url_pkg.url.is_empty()
+        && existing.download_url.as_deref() == Some(&url_pkg.url)
+    {
+        package.pkg_family = existing.pkg_family.clone();
+    }
     InstallTarget {
         package,
         existing_install: existing,

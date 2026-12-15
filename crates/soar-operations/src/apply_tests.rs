@@ -1576,7 +1576,7 @@ async fn a_retained_version_cannot_satisfy_another_local_family() {
                     &NewPackage {
                         repo_name: "local",
                         pkg_name: "foo",
-                        pkg_family: Some("example.invalid.a.foo"),
+                        pkg_family: Some("example.invalid.a"),
                         version,
                         installed_path: &format!("/packages/foo-{version}"),
                         installed_date: "2026-12-12 00:00:00",
@@ -1597,13 +1597,13 @@ async fn a_retained_version_cannot_satisfy_another_local_family() {
             ..declared(None)
         }
     };
-    let other = select(Some("EXAMPLE.invalid.b.foo"));
+    let other = select(Some("EXAMPLE.invalid.b"));
     let diff = compute_diff(&fx.ctx, std::slice::from_ref(&other), true)
         .await
         .unwrap();
     assert_eq!(
         target(&diff.to_install).pkg_family.as_deref(),
-        Some("example.invalid.b.foo")
+        Some("example.invalid.b")
     );
     assert!(diff.to_install[0].1.existing_install.is_none());
     assert_eq!(diff.to_remove.len(), 2);
@@ -1619,7 +1619,7 @@ async fn a_retained_version_cannot_satisfy_another_local_family() {
         assert!(diff.in_sync.is_empty() && !diff.has_changes());
     }
 
-    for family in [None, Some("EXAMPLE.invalid.a.foo")] {
+    for family in [None, Some("EXAMPLE.invalid.a")] {
         let diff = compute_diff(&fx.ctx, &[select(family)], true)
             .await
             .unwrap();
@@ -2196,6 +2196,27 @@ async fn an_install_in_sync_that_changed_on_disk_is_reported() {
 }
 
 #[tokio::test]
+async fn a_changed_older_release_that_the_update_removes_is_not_reported() {
+    let fx = fixture(&[
+        entry("1.0", "aa", "foo"),
+        entry("2.0", "bb", "foo"),
+        entry("3.0", "cc", "foo"),
+    ]);
+    installed(&fx, REPO, "1.0", "aa", None);
+    installed(&fx, REPO, "2.0", "bb", None);
+    let file = fx.root.path().join("foo");
+    fs::write(&file, b"build soar installed").unwrap();
+    stamp_run_file(&fx, &file);
+    replace_by_rename(&file);
+    let pkg = ResolvedPackage {
+        version: Some("3.0".to_owned()),
+        ..declared(None)
+    };
+
+    assert!(kept_modified_names(&fx, pkg).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_changed_install_that_apply_replaces_is_not_reported() {
     let fx = fixture(&[entry("1.0", "aa", "foo"), entry("2.0", "bb", "foo")]);
     installed(&fx, REPO, "1.0", "aa", None);
@@ -2209,4 +2230,174 @@ async fn a_changed_install_that_apply_replaces_is_not_reported() {
         ..declared(None)
     };
     assert!(kept_modified_names(&fx, pkg).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_install_of_the_declared_url_under_an_older_family_is_in_sync() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/files/foo-1.0.AppImage";
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    pkg_family: Some("example.com.files.foo-1.0.appimage"),
+                    version: "1.0",
+                    download_url: Some(url),
+                    installed_path: "/packages/foo",
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let pkg = ResolvedPackage {
+        url: Some(url.to_owned()),
+        ..declared(None)
+    };
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(diff.to_install.is_empty() && diff.to_update.is_empty());
+    assert_eq!(diff.in_sync.len(), 1);
+}
+
+#[tokio::test]
+async fn an_install_of_the_declared_url_with_another_checksum_is_updated() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/files/foo-1.0.AppImage";
+    for (family, checksum) in [
+        ("example.com.files.foo-1.0.appimage", "aa"),
+        ("example.com.files", "aa"),
+    ] {
+        let id = fx
+            .ctx
+            .diesel_core_db()
+            .unwrap()
+            .with_conn(|conn| {
+                CoreRepository::insert(
+                    conn,
+                    &NewPackage {
+                        repo_name: "local",
+                        pkg_name: "foo",
+                        pkg_family: Some(family),
+                        version: "1.0",
+                        checksum: Some(checksum),
+                        download_url: Some(url),
+                        installed_path: "/packages/foo",
+                        installed_date: "2026-12-12 00:00:00",
+                        profile: "default",
+                        is_installed: true,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let declared_with = |bsum: &str| {
+            ResolvedPackage {
+                url: Some(url.to_owned()),
+                bsum: Some(bsum.to_owned()),
+                ..declared(None)
+            }
+        };
+
+        let same = diff_of(&fx, declared_with("AA")).await;
+        assert_eq!(same.in_sync.len(), 1, "{family}");
+        let other = diff_of(&fx, declared_with("bb")).await;
+        assert_eq!(other.to_update.len(), 1, "{family}");
+
+        fx.ctx
+            .diesel_core_db()
+            .unwrap()
+            .with_conn(|conn| CoreRepository::delete(conn, id))
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_install_of_the_declared_url_without_a_checksum_is_verified() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/files/foo-1.0.AppImage";
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    pkg_family: Some("example.com.files"),
+                    version: "1.0",
+                    download_url: Some(url),
+                    installed_path: "/packages/foo",
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let declared_with = |bsum: Option<&str>| {
+        ResolvedPackage {
+            url: Some(url.to_owned()),
+            bsum: bsum.map(str::to_owned),
+            ..declared(None)
+        }
+    };
+
+    assert_eq!(
+        diff_of(&fx, declared_with(Some("aa")))
+            .await
+            .to_update
+            .len(),
+        1
+    );
+    assert_eq!(diff_of(&fx, declared_with(None)).await.in_sync.len(), 1);
+}
+
+#[tokio::test]
+async fn verifying_an_install_of_the_declared_url_keeps_its_family() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/files/foo-1.0.AppImage";
+    let legacy = "example.com.files.foo-1.0.appimage";
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    pkg_family: Some(legacy),
+                    version: "1.0",
+                    checksum: Some("bb"),
+                    download_url: Some(url),
+                    installed_path: "/packages/foo",
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let pkg = ResolvedPackage {
+        url: Some(url.to_owned()),
+        bsum: Some("aa".to_owned()),
+        ..declared(None)
+    };
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert_eq!(target(&diff.to_update).pkg_family.as_deref(), Some(legacy));
+    assert_eq!(target(&diff.to_update).bsum.as_deref(), Some("aa"));
 }
