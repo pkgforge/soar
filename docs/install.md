@@ -196,6 +196,13 @@ soar add https://example.com/releases/myapp-1.0.0.appimage
 soar add https://example.com/releases/myapp-1.1.0.appimage --force
 ```
 
+A query in the URL can select the file, as in `download?file=myapp.appimage`.
+Thus a URL with a query keeps its filename and its query in the identity, and
+each such URL is a different package. Soar keeps only a hash of the query, so a
+token in the URL does not show in the package list. The name comes from the
+path of the URL, not from the query. Use `--name` to give such a package a
+better name.
+
 ### Local file
 
 You can install a file that is already on disk. Soar copies it into its packages directory. The path must look like a path, so a file in the current directory is written as `./file`.

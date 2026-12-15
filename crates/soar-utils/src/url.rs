@@ -1,15 +1,22 @@
 //! The identity of a package installed from a URL.
 
-/// The family of a package downloaded from `url`: its host and the first two
-/// directories of its path.
+/// The family of a package downloaded from `url`: its host and up to two
+/// directories of its path, ending before a directory named after the release.
 ///
-/// A new release usually moves to a new URL, so the filename and any
-/// directory named after the release are left out. The family then stays the
-/// same from one release to the next, and soar replaces the old install. A
-/// directory is named after the release when it holds `version` or is itself
-/// a dotted version, such as `v1.2.3`. A number without a dot, such as an
-/// upload id, is not a release. On a forge, the directories before `releases`
-/// name the project and always stay.
+/// A new release usually moves to a new URL, so the filename and the release
+/// directory are left out. The family then stays the same from one release to
+/// the next, and soar replaces the old install. A directory is named after the
+/// release when it holds `version` as a whole word, such as `1.2.3`, `v1.2.3`
+/// or `app-1.2.3`. A number alone, such as an upload id, is not a release. In a forge release URL, such as
+/// `owner/repo/releases/download/<tag>/<asset>`, the directories before the
+/// release route always stay.
+///
+/// A URL with a query keeps its filename and a hash of its path and query in
+/// the family, since the query can choose what is downloaded.
+///
+/// When in doubt, a directory stays in the family. Two releases with two
+/// families leave a duplicate install, while two unrelated downloads with one
+/// family can make soar replace or remove the wrong one.
 ///
 /// ```
 /// use soar_utils::url::url_family;
@@ -20,21 +27,45 @@
 /// let builds = "https://dl.example.com/builds/app-4.2.892-x86_64.AppImage";
 /// assert_eq!(url_family(builds, "4.2.892").as_deref(), Some("dl.example.com.builds"));
 ///
-/// let nested = "https://example.com/app/1.2.3/app.AppImage";
-/// assert_eq!(url_family(nested, "unknown").as_deref(), Some("example.com.app"));
+/// let nested = "https://example.com/app/1.2.3/app-1.2.3.AppImage";
+/// assert_eq!(url_family(nested, "1.2.3").as_deref(), Some("example.com.app"));
 /// ```
 pub fn url_family(url: &str, version: &str) -> Option<String> {
-    let url = url.trim().to_lowercase();
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
-    let (host, path) = rest.split_once('/')?;
+    let url = url.trim();
+    let scheme = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    let rest = if scheme.starts_with("https://") {
+        &url[8..]
+    } else if scheme.starts_with("http://") {
+        &url[7..]
+    } else {
+        return None;
+    };
+    let rest = rest.split('#').next().unwrap_or(rest);
+    // The query keeps its case: a server can tell `Alpha` from `alpha`.
+    let (target, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let rest = target.to_lowercase();
+    let (host, path) = match rest.split_once('/') {
+        Some(parts) => parts,
+        None if !query.is_empty() => (rest.as_str(), ""),
+        None => return None,
+    };
 
     let mut segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    segments.pop();
+    let endpoint = segments.pop().unwrap_or_default();
 
-    let project = segments.iter().position(|s| *s == "releases").unwrap_or(0);
+    // A forge can serve under a path prefix, so its release route is matched
+    // at the end of the path, by its whole shape. The directories before it
+    // name the project.
+    let project = match segments.as_slice() {
+        [project @ .., "releases", "download", _]
+        | [project @ .., "releases", "latest", "download"]
+        | [project @ .., "-", "releases", _, "downloads"]
+            if !project.is_empty() =>
+        {
+            project.len()
+        }
+        _ => 0,
+    };
     let mut family = host.to_owned();
     for (_, segment) in segments
         .into_iter()
@@ -45,18 +76,29 @@ pub fn url_family(url: &str, version: &str) -> Option<String> {
         family.push('.');
         family.push_str(segment);
     }
+    // A query can choose the file, as `download?file=tool.AppImage` does, or
+    // only sign the request. Which one it does is unknown, so it stays in the
+    // family as a hash, which keeps a token out of what soar shows. The path
+    // goes into the hash as written, since a server can route `download` and
+    // `download/` apart.
+    if !query.is_empty() {
+        let path = target.split_once('/').map_or("", |(_, path)| path);
+        if !endpoint.is_empty() {
+            family.push('.');
+            family.push_str(endpoint);
+        }
+        family.push('-');
+        family.push_str(&crate::hash::hash_string(&format!("{path}?{query}"))[..12]);
+    }
     Some(family)
 }
 
-/// Whether a directory is named after a release: it is a dotted version
-/// itself, or holds `version` as a whole word, with or without a `v`.
+/// Whether a directory is named after a release: it holds `version` as a
+/// whole word, with or without a `v`. A number alone is an upload id, even
+/// when it equals the version.
 fn names_release(segment: &str, version: &str) -> bool {
-    let bare = segment.strip_prefix('v').unwrap_or(segment);
-    if bare.contains('.')
-        && bare.starts_with(|c: char| c.is_ascii_digit())
-        && bare.chars().all(|c| c.is_ascii_digit() || c == '.')
-    {
-        return true;
+    if segment.chars().all(|c| c.is_ascii_digit()) {
+        return false;
     }
     if version.is_empty() || !version.starts_with(|c: char| c.is_ascii_digit()) {
         return false;

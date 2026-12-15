@@ -460,10 +460,11 @@ impl CoreRepository {
             .execute(conn)
     }
 
-    /// Unlinks every row named `pkg_name` except the row `keep_id`.
+    /// Unlinks every installed row named `pkg_name` except the row `keep_id`.
     ///
     /// Returns the install paths of the rows it unlinked. A switch selects one
-    /// row, and another row can share its name, family and version.
+    /// row, and another row can share its name, family and version. A pending
+    /// row is left alone: the install that owns it decides how it is linked.
     pub fn unlink_all_but(
         conn: &mut SqliteConnection,
         pkg_name: &str,
@@ -471,6 +472,7 @@ impl CoreRepository {
     ) -> QueryResult<Vec<String>> {
         let stale: Vec<i32> = packages::table
             .filter(packages::pkg_name.eq(pkg_name))
+            .filter(packages::is_installed.eq(true))
             .filter(packages::id.ne(keep_id))
             .select(packages::id)
             .load(conn)?;

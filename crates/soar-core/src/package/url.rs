@@ -193,10 +193,18 @@ impl UrlPackage {
             return Err(SoarError::Custom(format!("Invalid URL: {}", url)));
         }
 
-        let filename = url
+        // The query can hold a token, so only the path names the package. An
+        // endpoint with a query can end in `/`, as `download/?file=...` does.
+        let target = url.split('#').next().unwrap_or(url);
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let path = if query.is_empty() {
+            path
+        } else {
+            path.trim_end_matches('/')
+        };
+        let filename = path
             .rsplit('/')
             .next()
-            .and_then(|s| s.split('?').next())
             .ok_or_else(|| SoarError::Custom("Could not extract filename from URL".into()))?;
 
         if filename.is_empty() {

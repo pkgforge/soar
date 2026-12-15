@@ -744,3 +744,145 @@ fn a_url_without_a_version_is_not_offered_as_a_release() {
         None
     );
 }
+
+#[test]
+fn a_release_under_another_package_id_is_not_offered_as_a_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let url = "https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage";
+    let pkg = UrlPackage::from_url(url, None, None, None, Some("custom")).unwrap();
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: &pkg.pkg_name,
+                pkg_id: Some("custom"),
+                pkg_family: pkg.pkg_family.as_deref(),
+                version: &pkg.version,
+                download_url: Some(url),
+                installed_path: "/packages/beeper",
+                installed_date: "2026-06-05 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+
+    assert_eq!(
+        requested_by(
+            &db,
+            "https://dl.example.com/builds/beeper-4.3.340-x86_64.AppImage"
+        ),
+        None
+    );
+
+    let package = UrlPackage::from_url(
+        "https://dl.example.com/builds/beeper-4.3.340-x86_64.AppImage",
+        None,
+        None,
+        None,
+        Some("CUSTOM"),
+    )
+    .unwrap()
+    .to_package();
+    let ResolveResult::AlreadyInstalled {
+        requested, ..
+    } = resolve_synthetic_target(&db, package, &InstallOptions::default()).unwrap()
+    else {
+        panic!("the install under the same package id was not found");
+    };
+    assert_eq!(requested.as_deref(), Some("4.3.340"));
+}
+
+#[test]
+fn reinstalling_a_url_keeps_the_family_it_was_installed_under() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let url = "https://dl.example.com/builds/beeper-4.2.892-x86_64.AppImage";
+    let legacy = "dl.example.com.builds.beeper-4.2.892-x86_64.appimage";
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: "beeper",
+                pkg_family: Some(legacy),
+                version: "4.2.892",
+                download_url: Some(url),
+                installed_path: "/packages/beeper",
+                installed_date: "2026-06-05 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let package = UrlPackage::from_url(url, None, None, None, None)
+        .unwrap()
+        .to_package();
+    let options = InstallOptions {
+        force: true,
+        ..Default::default()
+    };
+
+    let ResolveResult::Resolved(targets) =
+        resolve_synthetic_target(&db, package, &options).unwrap()
+    else {
+        panic!("a forced install was not resolved");
+    };
+    assert_eq!(targets[0].package.pkg_family.as_deref(), Some(legacy));
+}
+
+#[test]
+fn reinstalling_a_url_keeps_the_name_it_was_installed_under() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let url = "https://cdn.example/download?file=/alpha/tool";
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: "tool",
+                pkg_family: Some("cdn.example.download?file=.alpha"),
+                version: "unknown",
+                download_url: Some(url),
+                installed_path: "/packages/tool",
+                installed_date: "2026-06-05 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let package = UrlPackage::from_url(url, None, None, None, None)
+        .unwrap()
+        .to_package();
+    assert_eq!(package.pkg_name, "download");
+
+    let ResolveResult::AlreadyInstalled {
+        pkg_name, ..
+    } = resolve_synthetic_target(&db, package, &InstallOptions::default()).unwrap()
+    else {
+        panic!("the install of the same URL was not found");
+    };
+    assert_eq!(pkg_name, "tool");
+
+    let named = UrlPackage::from_url(url, Some("other"), None, None, None)
+        .unwrap()
+        .to_package();
+    let options = InstallOptions {
+        name_override: Some("other".to_owned()),
+        ..Default::default()
+    };
+    let ResolveResult::Resolved(targets) = resolve_synthetic_target(&db, named, &options).unwrap()
+    else {
+        panic!("a URL installed under another name was not resolved");
+    };
+    assert_eq!(targets[0].package.pkg_name, "other");
+}

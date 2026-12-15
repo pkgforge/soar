@@ -749,17 +749,35 @@ fn kept_modified<'a>(
     installed: &'a [InstalledPackage],
     diff: &ApplyDiff,
 ) -> Vec<&'a InstalledPackage> {
-    let replaced: HashSet<u64> = diff
-        .to_update
-        .iter()
-        .filter_map(|(_, target)| target.existing_install.as_ref().map(|pkg| pkg.id))
-        .collect();
+    // An update replaces its existing install, and its cleanup removes the
+    // older unpinned releases of the package it installs.
+    let removed = |pkg: &InstalledPackage| {
+        diff.to_update.iter().any(|(_, target)| {
+            let new = &target.package;
+            target
+                .existing_install
+                .as_ref()
+                .is_some_and(|old| old.id == pkg.id)
+                || (!pkg.pinned
+                    && new.repo_name == pkg.repo_name
+                    && new.pkg_name.eq_ignore_ascii_case(&pkg.pkg_name)
+                    && eq_ignore_case(&new.pkg_family, &pkg.pkg_family)
+                    && eq_ignore_case(&new.pkg_id, &pkg.pkg_id))
+        })
+    };
     installed
         .iter()
-        .filter(|pkg| !replaced.contains(&pkg.id))
+        .filter(|pkg| !removed(pkg))
         .filter(|pkg| resolved.iter().any(|decl| declares(decl, pkg)))
         .filter(|pkg| pkg.is_modified())
         .collect()
+}
+
+fn eq_ignore_case(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (a, b) => a == b,
+    }
 }
 
 fn warn_kept(pkg: &InstalledPackage, reason: &str) {

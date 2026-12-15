@@ -2196,6 +2196,27 @@ async fn an_install_in_sync_that_changed_on_disk_is_reported() {
 }
 
 #[tokio::test]
+async fn a_changed_older_release_that_the_update_removes_is_not_reported() {
+    let fx = fixture(&[
+        entry("1.0", "aa", "foo"),
+        entry("2.0", "bb", "foo"),
+        entry("3.0", "cc", "foo"),
+    ]);
+    installed(&fx, REPO, "1.0", "aa", None);
+    installed(&fx, REPO, "2.0", "bb", None);
+    let file = fx.root.path().join("foo");
+    fs::write(&file, b"build soar installed").unwrap();
+    stamp_run_file(&fx, &file);
+    replace_by_rename(&file);
+    let pkg = ResolvedPackage {
+        version: Some("3.0".to_owned()),
+        ..declared(None)
+    };
+
+    assert!(kept_modified_names(&fx, pkg).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_changed_install_that_apply_replaces_is_not_reported() {
     let fx = fixture(&[entry("1.0", "aa", "foo"), entry("2.0", "bb", "foo")]);
     installed(&fx, REPO, "1.0", "aa", None);

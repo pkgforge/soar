@@ -443,3 +443,21 @@ fn a_failed_rewrite_leaves_the_migration_pending() {
         Some("dl.example.com.builds")
     );
 }
+
+#[test]
+fn an_install_with_a_derived_portable_directory_keeps_its_family() {
+    let mut conn = before_url_family();
+    conn.batch_execute(
+        "INSERT INTO portable_package (package_id, portable_home) VALUES (1, '');
+         INSERT INTO portable_package (package_id, portable_home) VALUES (2, '/chosen/home');",
+    )
+    .unwrap();
+
+    apply_migrations(&mut conn, &DbType::Core).unwrap();
+
+    assert_eq!(
+        family(&mut conn, 1).as_deref(),
+        Some("dl.example.com.builds.beeper-4.2.892-x86_64.appimage")
+    );
+    assert_eq!(family(&mut conn, 2).as_deref(), Some("127.0.0.1:8244"));
+}

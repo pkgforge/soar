@@ -57,6 +57,28 @@ fn unlinking_all_but_a_row_unlinks_another_row_of_its_version() {
 }
 
 #[test]
+fn unlinking_all_but_a_row_leaves_a_pending_install_alone() {
+    let mut db = DbConnection::open(":memory:", DbType::Core).unwrap();
+    let conn = db.conn();
+    let kept = add(conn, "1", "/packages/demo-1");
+    let pending = add(conn, "1", "/packages/demo-1-next");
+    diesel::update(packages::table.filter(packages::id.eq(pending)))
+        .set(packages::is_installed.eq(false))
+        .execute(conn)
+        .unwrap();
+
+    let stale = CoreRepository::unlink_all_but(conn, "demo", kept).unwrap();
+
+    assert!(stale.is_empty());
+    let unlinked: bool = packages::table
+        .filter(packages::id.eq(pending))
+        .select(packages::unlinked)
+        .first(conn)
+        .unwrap();
+    assert!(!unlinked);
+}
+
+#[test]
 fn a_reinstall_replaces_the_record_for_its_directory() {
     let mut db = DbConnection::open(":memory:", DbType::Core).unwrap();
     let conn = db.conn();

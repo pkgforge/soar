@@ -685,3 +685,18 @@ fn a_placeholder_is_filled_where_it_stands() {
         "Exec=env FOO=1 /new/bin %F"
     );
 }
+
+#[test]
+fn a_portable_directory_name_fits_a_file_name() {
+    assert_eq!(
+        super::portable_dir_name("tool", None, Some("example.com.app")),
+        "tool-example.com.app"
+    );
+    let family = "f".repeat(300);
+    let long = super::portable_dir_name("tool", None, Some(&family));
+    assert!(long.len() <= 255, "{long}");
+    assert_ne!(
+        long,
+        super::portable_dir_name("tool", None, Some(&"g".repeat(300)))
+    );
+}

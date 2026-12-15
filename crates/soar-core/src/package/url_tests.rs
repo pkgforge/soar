@@ -232,3 +232,51 @@ fn test_ghcr_to_package() {
         Some("ghcr.io/pkgforge/soar:v0.8.1".to_string())
     );
 }
+
+#[test]
+fn only_the_path_names_a_package() {
+    let package = |url| UrlPackage::from_url(url, None, None, None, None).unwrap();
+    let alpha = package("https://cdn.example/download?file=/alpha/foo-1.0.AppImage#x/y");
+    let beta = package("https://cdn.example/download?file=/beta/bar-2.0.AppImage");
+    assert_eq!(alpha.pkg_name, "download");
+    assert_ne!(alpha.pkg_family, beta.pkg_family);
+
+    for url in [
+        "https://cdn.example/download?file=/alpha/tool&token=abc/secret#asset",
+        "https://example.com/files/tool-1.0.AppImage?token=secret.zip",
+    ] {
+        let pkg = package(url);
+        assert!(!pkg.pkg_name.contains("secret"), "{url}");
+        assert!(!pkg.pkg_family.unwrap().contains("secret"), "{url}");
+    }
+    assert_eq!(
+        package("https://example.com/files/tool-1.0.AppImage?token=secret.zip").pkg_name,
+        "tool"
+    );
+}
+
+#[test]
+fn an_ampersand_in_the_path_is_part_of_the_filename() {
+    let pkg = UrlPackage::from_url(
+        "https://example.com/files/&tool-1.0.AppImage",
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(pkg.is_ok());
+}
+
+#[test]
+fn an_endpoint_ending_in_a_slash_is_named_after_its_last_directory() {
+    let pkg = UrlPackage::from_url(
+        "https://cdn.example/download/?file=/alpha/tool-1.0.AppImage",
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(pkg.pkg_name, "download");
+    assert!(UrlPackage::from_url("https://example.com/app/", None, None, None, None).is_err());
+}

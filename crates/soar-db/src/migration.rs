@@ -5,8 +5,8 @@
 use std::error::Error;
 
 use diesel::{
-    Connection, ExpressionMethods, QueryDsl, QueryResult, QueryableByName, RunQueryDsl,
-    SqliteConnection, sql_query, sql_types::Integer,
+    BoolExpressionMethods, Connection, ExpressionMethods, QueryDsl, QueryResult, QueryableByName,
+    RunQueryDsl, SqliteConnection, sql_query, sql_types::Integer,
 };
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use soar_utils::url::url_family;
@@ -136,11 +136,25 @@ fn run_pending(
 /// download URL.
 ///
 /// Only a family that the old rule derived is rewritten, so a family that
-/// came from anywhere else stays. A second pass changes nothing, which matters
+/// came from anywhere else stays. An install with a portable directory named
+/// after its family keeps the family too. A second pass changes nothing, which matters
 /// when another process upgraded the database first.
 fn rewrite_url_families(conn: &mut SqliteConnection) -> QueryResult<()> {
-    use crate::schema::core::packages::dsl::*;
+    use crate::schema::core::{packages::dsl::*, portable_package as portable};
 
+    // An empty portable path stands for a directory named after the family,
+    // so a new family would leave the settings kept there behind.
+    let derived: Vec<i32> = portable::table
+        .filter(
+            portable::portable_path
+                .eq("")
+                .or(portable::portable_home.eq(""))
+                .or(portable::portable_config.eq(""))
+                .or(portable::portable_share.eq(""))
+                .or(portable::portable_cache.eq("")),
+        )
+        .select(portable::package_id)
+        .load(conn)?;
     let rows: Vec<(i32, Option<String>, Option<String>, String)> = packages
         .filter(repo_name.eq("local"))
         .order(id.asc())
@@ -150,6 +164,9 @@ fn rewrite_url_families(conn: &mut SqliteConnection) -> QueryResult<()> {
         let (Some(family), Some(url)) = (family, url) else {
             continue;
         };
+        if derived.contains(&row) {
+            continue;
+        }
         if !legacy_url_family(&url).is_some_and(|old| old.eq_ignore_ascii_case(&family)) {
             continue;
         }

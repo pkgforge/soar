@@ -73,11 +73,16 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
 
     // Atomically unlink other variants and link the selected one so the DB
     // is never left in a state where all variants are unlinked.
-    let others = diesel_db.transaction(|conn| {
-        let others = CoreRepository::unlink_all_but(conn, pkg_name, selected_package.id)?;
-        CoreRepository::link_by_row_id(conn, selected_package.id)?;
-        Ok(others)
-    })?;
+    // A reinstall can replace the row after it was read. Nothing is unlinked
+    // then, or no variant would stay linked.
+    let others = diesel_db
+        .transaction(|conn| {
+            if CoreRepository::link_by_row_id(conn, selected_package.id)? == 0 {
+                return Ok(None);
+            }
+            CoreRepository::unlink_all_but(conn, pkg_name, selected_package.id).map(Some)
+        })?
+        .ok_or_else(|| SoarError::Custom("The selected variant is no longer installed".into()))?;
 
     let config = ctx.config();
     let bin_dir = config.get_bin_path()?;

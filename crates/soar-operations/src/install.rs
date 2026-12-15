@@ -203,9 +203,22 @@ fn resolve_local_package(
 /// installs.
 fn resolve_synthetic_target(
     diesel_db: &DieselDatabase,
-    package: Package,
+    mut package: Package,
     options: &InstallOptions,
 ) -> SoarResult<ResolveResult> {
+    // An install of this exact URL is this package, whatever soar would name
+    // the URL now. Its name and family also name its portable directory. A
+    // name given with `--name` still decides.
+    let same_source = diesel_db
+        .with_conn(|conn| CoreRepository::find_by_download_url(conn, &package.download_url))?
+        .into_iter()
+        .map(Into::into)
+        .find(|ip: &InstalledPackage| ip.is_installed && ip.repo_name == "local");
+    if let Some(source) = same_source.filter(|_| options.name_override.is_none()) {
+        package.pkg_name = source.pkg_name;
+        package.pkg_family = source.pkg_family;
+    }
+
     let installed_packages: Vec<InstalledPackage> = diesel_db
         .with_conn(|conn| {
             CoreRepository::list_filtered(
@@ -233,6 +246,7 @@ fn resolve_synthetic_target(
         .min_by_key(|ip| {
             let same_family = ip.pkg_family == package.pkg_family;
             (
+                ip.download_url.as_deref() != Some(package.download_url.as_str()),
                 !(same_family && ip.version == package.version),
                 !same_family,
                 ip.unlinked,
@@ -243,6 +257,10 @@ fn resolve_synthetic_target(
         && !options.force
     {
         let other_release = installed.pkg_family == package.pkg_family
+            && match (&installed.pkg_id, &package.pkg_id) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (a, b) => a == b,
+            }
             && installed.version != package.version
             && package.version.starts_with(|c: char| c.is_ascii_digit());
         return Ok(ResolveResult::AlreadyInstalled {

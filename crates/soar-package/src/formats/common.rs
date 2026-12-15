@@ -644,14 +644,11 @@ fn setup_portable_dir_with_config<P: AsRef<Path>, T: PackageExt>(
     // share a portable directory. Neither is trusted to be a single path
     // component: both come from metadata, and one holding `..` would put the
     // directory outside the portable root.
-    let family = package.pkg_family().filter(|f| is_safe_component(f));
-    let portable_dir_base = config.get_portable_dirs()?.join(
-        match (package.pkg_id().filter(|id| is_safe_component(id)), family) {
-            (Some(pkg_id), _) => format!("{}-{}", package.pkg_name(), pkg_id),
-            (None, Some(family)) => format!("{}-{}", package.pkg_name(), family),
-            (None, None) => package.pkg_name().to_string(),
-        },
-    );
+    let portable_dir_base = config.get_portable_dirs()?.join(portable_dir_name(
+        package.pkg_name(),
+        package.pkg_id(),
+        package.pkg_family(),
+    ));
     let bin_path = bin_path.as_ref();
 
     let pkg_name = package.pkg_name();
@@ -940,6 +937,24 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
         "package integration completed"
     );
     Ok(links)
+}
+
+/// The name of the default portable directory of a package.
+///
+/// A name longer than a file name can be becomes its hash. A family from a
+/// long URL can make it that long.
+fn portable_dir_name(pkg_name: &str, pkg_id: Option<&str>, family: Option<&str>) -> String {
+    let family = family.filter(|f| is_safe_component(f));
+    let name = match (pkg_id.filter(|id| is_safe_component(id)), family) {
+        (Some(pkg_id), _) => format!("{pkg_name}-{pkg_id}"),
+        (None, Some(family)) => format!("{pkg_name}-{family}"),
+        (None, None) => pkg_name.to_string(),
+    };
+    if name.len() > 255 {
+        soar_utils::hash::hash_string(&name)
+    } else {
+        name
+    }
 }
 
 #[cfg(test)]
