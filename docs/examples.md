@@ -445,7 +445,7 @@ GitHub. Then it pins the current release: it downloads each artifact and
 records its checksum and size in `packages/<name>/<version>.pin.stav`.
 
 ```sh
-mkdir -p ~/soar-recipes/dist
+mkdir ~/soar-recipes
 cd ~/soar-recipes
 soar recipe new bat sharkdp/bat -m me
 soar recipe new hyperfine sharkdp/hyperfine -m me

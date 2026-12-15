@@ -42,11 +42,7 @@ pub fn handle_recipe_action(action: RecipeAction) -> SoarResult<()> {
             let json = serde_json::to_string_pretty(&index)
                 .map_err(|e| SoarError::Custom(format!("writing the index: {e}")))?;
             match output {
-                Some(path) => {
-                    fs::write(&path, json + "\n").map_err(|e| {
-                        SoarError::Custom(format!("writing {}: {e}", path.display()))
-                    })?
-                }
+                Some(path) => write_index(&path, &json)?,
                 None => println!("{json}"),
             }
             Ok(())
@@ -253,6 +249,15 @@ fn run_check(root: &Path, strict: bool, packages: &[String]) -> SoarResult<()> {
     Ok(())
 }
 
+/// Writes `json` to `path`, creating the directories it goes in.
+fn write_index(path: &Path, json: &str) -> SoarResult<()> {
+    let error = |e: std::io::Error| SoarError::Custom(format!("writing {}: {e}", path.display()));
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(error)?;
+    }
+    fs::write(path, format!("{json}\n")).map_err(error)
+}
+
 /// Returns a problem for each interface file of `root` that is missing or
 /// differs from what this soar writes.
 fn stale_interfaces(root: &Path) -> Vec<Problem> {
@@ -260,17 +265,19 @@ fn stale_interfaces(root: &Path) -> Vec<Problem> {
     if root != Path::new(".") {
         command.push_str(&format!(" --root {}", root.display()));
     }
-    let message = format!("out of date; run `{command}`");
     soar_recipe::interfaces()
         .into_iter()
         .filter_map(|(name, text)| {
             let path = root.join(INTERFACE_DIR).join(name);
-            let current = fs::read_to_string(&path).unwrap_or_default();
-            (current != text).then(|| {
-                Problem::File {
-                    path,
-                    message: message.clone(),
-                }
+            let state = match fs::read_to_string(&path) {
+                Ok(current) if current == text => return None,
+                Ok(_) => "out of date",
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing",
+                Err(_) => "unreadable",
+            };
+            Some(Problem::File {
+                path,
+                message: format!("{state}; run `{command}`"),
             })
         })
         .collect()
@@ -293,3 +300,7 @@ fn fail(problems: &[Problem]) -> SoarError {
     }
     SoarError::Custom(format!("{} problems", problems.len()))
 }
+
+#[cfg(test)]
+#[path = "recipe_tests.rs"]
+mod tests;
