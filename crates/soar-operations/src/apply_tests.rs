@@ -926,7 +926,7 @@ async fn prune_waits_for_a_verified_download_then_removes_the_predecessor_on_ret
     let bad = serve(PREVIOUS.to_vec());
     diff.to_install[0].1.package.download_url = format!("http://127.0.0.1:{bad}/foo");
     let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
-    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.failed.len(), 1);
     assert_eq!(report.removed_count, 1);
     assert_old_command(&fx, old);
     assert!(!fx.root.path().join("packages/extra").exists());
@@ -972,7 +972,7 @@ package foo {
     assert!(diff.to_remove.is_empty());
     assert_eq!(diff.not_found, ["extra"]);
     let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
-    assert_eq!((report.failed_count, report.removed_count), (1, 0));
+    assert_eq!((report.failed.len(), report.removed_count), (1, 0));
     assert_eq!(
         crate::switch::list_variants(&fx.ctx, "extra").unwrap()[0]
             .package
@@ -1005,7 +1005,7 @@ async fn prune_keeps_the_working_command_if_a_later_mapping_fails() {
     .unwrap();
     let diff = prune_plan(&fx, path).await;
     let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
-    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.failed.len(), 1);
     assert_eq!(report.removed_count, 0);
     assert_old_command(&fx, old);
 }
@@ -1045,7 +1045,7 @@ async fn prune_restores_each_owned_link_when_two_variants_are_marked_active() {
     assert_eq!(diff.to_remove[0].id, first);
     assert_eq!(diff.to_update.len(), 1);
     let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
-    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.failed.len(), 1);
     assert_eq!(report.removed_count, 0);
     assert_eq!(command.read_link().unwrap(), second_target);
     assert_eq!(alias.read_link().unwrap(), first_target);
@@ -1092,7 +1092,7 @@ package foo {
         assert_eq!(diff.in_sync, ["extra@1"]);
         assert_eq!(diff.to_remove.len(), 1);
         let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
-        assert_eq!(report.failed_count, 1);
+        assert_eq!(report.failed.len(), 1);
         assert_eq!(report.removed_count, 0);
         assert_old_command(&fx, old);
         assert_eq!(extra.read_link().unwrap(), original);
@@ -1191,7 +1191,7 @@ async fn replace_with_failed_mapping(
         assert_eq!((report.installed.len(), report.failed.len()), (1, 0));
     } else {
         let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
-        assert_eq!((report.updated_count, report.failed_count), (1, 0));
+        assert_eq!((report.updated_count, report.failed.len()), (1, 0));
     }
     if !rollback_first {
         assert_eq!(legacy.read_link().unwrap(), bar.join("bar"));
@@ -1435,7 +1435,7 @@ async fn retrying_apply_without_portable_paths_leaves_no_failed_home_link() {
     .unwrap();
     let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
     let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
-    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.failed.len(), 1);
     let db = fx.ctx.diesel_core_db().unwrap();
     let pending = db
         .with_conn(CoreRepository::list_broken)
@@ -1516,7 +1516,7 @@ async fn retry_archive(hook: &str) {
 
     let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
     let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
-    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.failed.len(), 1);
     let db = fx.ctx.diesel_core_db().unwrap();
     let pending = db
         .with_conn(CoreRepository::list_broken)
@@ -2115,7 +2115,7 @@ async fn a_failed_install_cannot_hide_a_retiring_shared_owner() {
     let plan = compute_diff(&fx.ctx, &packages, false).await.unwrap();
     retire_commands(&bin, &store.join("first-1"));
     let report = execute_apply(&fx.ctx, plan, false, path).await.unwrap();
-    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.failed.len(), 1);
     let leaked: Vec<_> = ["first.1", "second.1", "alias.1", "deleted.1"]
         .into_iter()
         .filter(|name| shared.join(name).is_symlink())

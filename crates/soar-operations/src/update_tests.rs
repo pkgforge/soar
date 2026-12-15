@@ -737,7 +737,7 @@ async fn upgrade(ctx: &SoarContext, keep: bool, from_retained: bool) {
         let failed = crate::apply::execute_apply(&next, apply, false, "packages.stav")
             .await
             .unwrap();
-        assert_eq!(failed.failed_count, 1);
+        assert_eq!(failed.failed.len(), 1);
         assert_eq!(command.canonicalize().unwrap(), owner.join("tool"));
         for (keep_previous, mut broken) in failures {
             broken.updates[0].target.binaries = Some(
@@ -939,7 +939,7 @@ recipe tool {{
     let report = crate::apply::execute_apply(&ctx, apply_plan().await, false, "packages.stav")
         .await
         .unwrap();
-    assert_eq!((report.updated_count, report.failed_count), (1, 0));
+    assert_eq!((report.updated_count, report.failed.len()), (1, 0));
     assert!(bin.join("applied").is_file());
     assert!(!bin.join("rebuilt").is_symlink());
     assert!(!apply_plan().await.has_changes());

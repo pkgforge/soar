@@ -887,6 +887,12 @@ To install all packages declared in your `soar.stav`:
 soar apply
 ```
 
+When a declared package is not found, or does not install, update or
+uninstall, soar still applies the other packages. It then names each failure
+with its reason and exits with status 1, so that scripts and CI can detect an
+incomplete apply. A dry run reports the packages it cannot find and exits with
+status 0.
+
 ### Apply Options
 
 | Option | Flag | Description |

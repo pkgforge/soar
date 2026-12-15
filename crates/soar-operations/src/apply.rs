@@ -34,7 +34,7 @@ use soar_events::{RemoveStage, SoarEvent};
 use tracing::{debug, warn};
 
 use crate::{
-    ApplyDiff, ApplyReport, InstallOptions, InstalledInfo, SoarContext,
+    ApplyDiff, ApplyReport, FailedInfo, InstallOptions, InstalledInfo, SoarContext,
     install::{InstallMode, install_targets, installs_into, newest_per_identity},
     progress::next_op_id,
     recipe,
@@ -331,7 +331,7 @@ pub async fn execute_apply(
     let mut installed_count = 0;
     let mut updated_count = 0;
     let mut removed_count = 0;
-    let mut failed_count = 0;
+    let mut failed = Vec::new();
     let mut to_lock = diff.to_lock;
 
     for (pkg_name, version) in &diff.pending_version_updates {
@@ -383,7 +383,7 @@ pub async fn execute_apply(
         let report = install_targets(ctx, targets, &options, InstallMode::Apply).await?;
         *count = report.installed.len();
         keep_unfinished(&mut to_remove, &lockable, &report.installed);
-        failed_count += report.failed.len();
+        failed.extend(report.failed);
 
         let succeeded: HashSet<&str> = report
             .installed
@@ -446,7 +446,10 @@ pub async fn execute_apply(
                         pkg_name: pkg.pkg_name.clone(),
                         error: e.to_string(),
                     });
-                    failed_count += 1;
+                    failed.push(FailedInfo {
+                        pkg_name: pkg.pkg_name.clone(),
+                        error: e.to_string(),
+                    });
                 }
             }
         }
@@ -458,14 +461,14 @@ pub async fn execute_apply(
         installed: installed_count,
         updated: updated_count,
         removed: removed_count,
-        failed: failed_count,
+        failed: failed.len(),
     });
 
     Ok(ApplyReport {
         installed_count,
         updated_count,
         removed_count,
-        failed_count,
+        failed,
     })
 }
 

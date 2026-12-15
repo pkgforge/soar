@@ -230,7 +230,8 @@ pub struct ApplyReport {
     pub installed_count: usize,
     pub updated_count: usize,
     pub removed_count: usize,
-    pub failed_count: usize,
+    /// Each package that did not install, update or uninstall, with why.
+    pub failed: Vec<FailedInfo>,
 }
 
 pub enum PrepareRunResult {

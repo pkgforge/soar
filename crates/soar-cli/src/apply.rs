@@ -19,13 +19,13 @@ use tabled::{
     builder::Builder,
     settings::{Panel, Style, themes::BorderCorrection},
 };
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::{
     cli::Args,
     json_output::{self, ApplyDiffJson},
     progress::create_wait_job,
-    utils::{Colored, Icons, display_settings, icon_or, json_enabled},
+    utils::{Colored, Icons, display_settings, icon_or, json_enabled, progress_enabled},
 };
 
 /// The arguments `args` without `-c`/`--config`: the system pass reads the
@@ -235,10 +235,15 @@ pub async fn apply_packages(
         if diff.not_found.is_empty() {
             info!("\nAll packages are in sync!");
         }
-        if !deferred_system.is_empty() {
-            return apply_system(deferred_system.len());
+        let system = if deferred_system.is_empty() {
+            Ok(())
+        } else {
+            apply_system(deferred_system.len())
+        };
+        if !dry_run {
+            check_applied(diff.not_found.len(), 0)?;
         }
-        return Ok(());
+        return system;
     }
 
     if dry_run {
@@ -271,15 +276,36 @@ pub async fn apply_packages(
         }
     }
 
+    let not_found = diff.not_found.len();
     let report =
         apply::execute_apply(ctx, diff, no_verify, &packages_path.to_string_lossy()).await?;
     display_apply_report(&report);
 
-    if !deferred_system.is_empty() {
-        return apply_system(deferred_system.len());
-    }
+    let system = if deferred_system.is_empty() {
+        Ok(())
+    } else {
+        apply_system(deferred_system.len())
+    };
+    check_applied(not_found, report.failed.len())?;
+    system
+}
 
-    Ok(())
+/// Fails when a declared package was not found or did not install, so that
+/// scripts and CI see an apply that left the system short of its declaration.
+/// The system pass still runs first, since its packages do not depend on these.
+fn check_applied(not_found: usize, failed: usize) -> SoarResult<()> {
+    let problems: Vec<String> = [(failed, "failed to apply"), (not_found, "not found")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(SoarError::Custom(format!(
+        "declared packages were not applied: {}",
+        problems.join(", ")
+    )))
 }
 
 fn display_diff(diff: &ApplyDiff, prune: bool) {
@@ -410,8 +436,15 @@ fn display_apply_report(report: &ApplyReport) {
     info!("  Installed: {}", report.installed_count);
     info!("  Updated:   {}", report.updated_count);
     info!("  Removed:   {}", report.removed_count);
-    if report.failed_count > 0 {
-        warn!("  Failed:    {}", report.failed_count);
+    if !report.failed.is_empty() {
+        warn!("  Failed:    {}", report.failed.len());
+    }
+    // The progress display reports each failure as it happens. Without it,
+    // the summary is the only place the reason appears.
+    if !progress_enabled() {
+        for failure in &report.failed {
+            error!("Failed to apply {}: {}", failure.pkg_name, failure.error);
+        }
     }
 }
 
