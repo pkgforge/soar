@@ -1256,11 +1256,16 @@ fn is_other_download(installed: &InstalledPackage, url: &str) -> bool {
         .is_some_and(|from| !from.is_empty() && from != url)
 }
 
-/// Whether `installed` recorded a checksum other than the declared `bsum`.
-/// An install that recorded none is not known to differ.
+/// Whether `installed` is not known to be the build of the declared `bsum`.
+/// An install that recorded no checksum is not, so it is installed again and
+/// verified. The install records the checksum, so this happens once.
 fn is_other_checksum(installed: &InstalledPackage, bsum: Option<&str>) -> bool {
-    bsum.zip(installed.checksum.as_deref())
-        .is_some_and(|(want, have)| !want.trim().eq_ignore_ascii_case(have))
+    bsum.is_some_and(|want| {
+        installed
+            .checksum
+            .as_deref()
+            .is_none_or(|have| !want.trim().eq_ignore_ascii_case(have))
+    })
 }
 
 /// Adds a URL package to the diff by how it compares with what is installed.

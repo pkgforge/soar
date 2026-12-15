@@ -2319,3 +2319,46 @@ async fn an_install_of_the_declared_url_with_another_checksum_is_updated() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn an_install_of_the_declared_url_without_a_checksum_is_verified() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/files/foo-1.0.AppImage";
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    pkg_family: Some("example.com.files"),
+                    version: "1.0",
+                    download_url: Some(url),
+                    installed_path: "/packages/foo",
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let declared_with = |bsum: Option<&str>| {
+        ResolvedPackage {
+            url: Some(url.to_owned()),
+            bsum: bsum.map(str::to_owned),
+            ..declared(None)
+        }
+    };
+
+    assert_eq!(
+        diff_of(&fx, declared_with(Some("aa")))
+            .await
+            .to_update
+            .len(),
+        1
+    );
+    assert_eq!(diff_of(&fx, declared_with(None)).await.in_sync.len(), 1);
+}
