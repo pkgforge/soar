@@ -29,7 +29,7 @@ use soar_core::{
         onelf_sets,
         query::PackageQuery,
         remove::make_tree_writable,
-        update::{remove_old_versions, remove_replaced_build},
+        update::{remove_old_versions, remove_old_versions_with, remove_replaced_build},
         url::UrlPackage,
     },
 };
@@ -56,8 +56,8 @@ use crate::{
     FailedInfo, InstallOptions, InstallReport, InstalledInfo, ResolveResult, SoarContext,
     progress::{create_progress_bridge, next_op_id},
     utils::{
-        has_desktop_integration, installed_identity, link_shared_files, mangle_package_symlinks,
-        remove_stale_links,
+        PendingCommands, has_desktop_integration, installed_identity, link_commands,
+        link_shared_files, remove_stale_links, retire_commands,
     },
 };
 
@@ -925,8 +925,9 @@ fn cleanup(
             && let Some(old) = &target.existing_install
             && old.version == pkg.version
         {
-            remove_replaced_build(pkg, old.id, db, config)?;
-            remove_stale_links(&config.get_bin_path()?, Path::new(&old.installed_path));
+            let bin = config.get_bin_path()?;
+            remove_replaced_build(pkg, old.id, db, config, |dir| retire_commands(&bin, dir))?;
+            remove_stale_links(&bin, Path::new(&old.installed_path));
         } else {
             db.with_conn(|conn| {
                 CoreRepository::delete_replaced(
@@ -941,7 +942,15 @@ fn cleanup(
         return Ok(());
     }
     let clean = || {
-        remove_old_versions(pkg, db, false, config)?;
+        if mode != InstallMode::Install {
+            // A new layout of the same version has the same identity.
+            // Recording did not unlink its predecessor, but cleanup can
+            // still remove that directory while a command is shadowed.
+            let bin = config.get_bin_path()?;
+            remove_old_versions_with(pkg, db, false, config, |dir| retire_commands(&bin, dir))?;
+        } else {
+            remove_old_versions(pkg, db, false, config)?;
+        }
         if let Some(existing) = &target.existing_install {
             remove_stale_links(&config.get_bin_path()?, Path::new(&existing.installed_path));
         }
@@ -1058,16 +1067,15 @@ fn portable_paths(
 }
 
 /// A retained version can be selected explicitly or become active while
-/// confirmation is pending. Rollback must snapshot the current owner's
-/// links under the package lock, regardless of the planned active flag.
-fn linked_update_owner(target: &InstallTarget, db: &DieselDatabase) -> SoarResult<Option<String>> {
+/// confirmation is pending. Check activation under the package lock.
+fn has_linked_version(target: &InstallTarget, db: &DieselDatabase) -> SoarResult<bool> {
     let pkg = &target.package;
     let Some(old) = &target.existing_install else {
-        return Ok(None);
+        return Ok(false);
     };
     let key = installed_identity(pkg);
     if installed_identity(old) != key {
-        return Ok(None);
+        return Ok(false);
     }
     let linked = db
         .with_conn(|conn| {
@@ -1086,8 +1094,8 @@ fn linked_update_owner(target: &InstallTarget, db: &DieselDatabase) -> SoarResul
         .into_iter()
         .filter(|p| !p.unlinked)
         .map(InstalledPackage::from)
-        .find(|p| installed_identity(p) == key);
-    Ok(linked.map(|p| p.installed_path))
+        .any(|p| installed_identity(&p) == key);
+    Ok(linked)
 }
 
 // Reads install_patterns while the OCI path exists; see the field's deprecation.
@@ -1229,11 +1237,8 @@ async fn install_single_package(
     let real_bin = install_dir.join(main_binary_name);
 
     let existing = target.existing_install.as_ref();
-    let linked = match mode {
-        InstallMode::Install => None,
-        InstallMode::Apply | InstallMode::Update => linked_update_owner(target, &core_db)?,
-    };
-    let unlinked = existing.is_some_and(|p| p.unlinked) && linked.is_none();
+    let unlinked = existing.is_some_and(|p| p.unlinked)
+        && (mode == InstallMode::Install || !has_linked_version(target, &core_db)?);
     let excludes = existing.and_then(|p| p.install_patterns.as_deref());
     let portable = portable_paths(target, cli_portable, config)?;
     target.validate_post_install_sandbox(config)?;
@@ -1252,10 +1257,12 @@ async fn install_single_package(
     };
 
     let replaced = target.existing_install.as_ref().filter(|e| e.is_installed);
-    let mut kept_links = replaced.map(|e| {
-        let owner = linked.as_deref().unwrap_or(&e.installed_path);
-        KeptLinks::new(&bin_dir, Path::new(owner), &install_dir)
-    });
+    // Every publisher in an apply or update batch shares the journal.
+    // Even a target without a family can retire a hidden command.
+    let mut pending_commands = (mode != InstallMode::Install).then(PendingCommands::default);
+    let mut kept_links = replaced
+        .filter(|_| pending_commands.is_none())
+        .map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
     let mut set_aside = None;
     if replaced.is_some() {
         set_aside = SetAside::new(&install_dir, core_db.clone())?;
@@ -1397,14 +1404,7 @@ async fn install_single_package(
     // through `files`, not through a binary mapping.
     let binaries = target.binaries.clone().filter(|bins| !bins.is_empty());
 
-    // A fresh or inactive family can displace the active variant's commands.
-    // Preserve the original guard: SetAside restores files before their links.
-    if mode == InstallMode::Update {
-        let kept =
-            kept_links.get_or_insert_with(|| KeptLinks::new(&bin_dir, &install_dir, &install_dir));
-        kept.remember_commands()?;
-    }
-    let symlinks = mangle_package_symlinks(
+    let symlinks = link_commands(
         &install_dir,
         &bin_dir,
         pkg.provides.as_deref(),
@@ -1414,8 +1414,8 @@ async fn install_single_package(
         binaries.as_deref(),
         target.arch_map.as_ref(),
         pkg.files.as_deref(),
-    )
-    .await?;
+        pending_commands.as_mut(),
+    )?;
 
     // Man pages and completions only mean anything where the system looks for
     // them, so they are linked out of the package the same way binaries are.
@@ -1486,6 +1486,9 @@ async fn install_single_package(
 
     installer.keep_downloaded_checksum(downloaded_checksum);
 
+    if pending_commands.is_some() {
+        installer.on_command_retirement(retire_commands);
+    }
     let recorded = installer
         .record(
             unlinked,
@@ -1501,6 +1504,9 @@ async fn install_single_package(
     let replaced_id = replaced.map(|e| e.id);
     if recorded.is_ok() || is_recorded(&core_db, pkg, &install_dir, replaced_id) {
         portable_links.keep();
+        if let Some(commands) = pending_commands {
+            commands.keep();
+        }
         if let Some(set_aside) = set_aside.take() {
             set_aside.discard();
         }
@@ -1606,7 +1612,6 @@ struct SetAside {
 struct KeptLinks {
     bin: PathBuf,
     links: Vec<(PathBuf, PathBuf)>,
-    before: std::collections::HashMap<PathBuf, PathBuf>,
     replacement: PathBuf,
     done: bool,
 }
@@ -1616,27 +1621,9 @@ impl KeptLinks {
         Self {
             bin: bin.to_path_buf(),
             links: links_into(bin, installed),
-            before: Default::default(),
             replacement: replacement.to_path_buf(),
             done: false,
         }
-    }
-
-    fn remember_commands(&mut self) -> SoarResult<()> {
-        let bin = &self.bin;
-        let entries = match fs::read_dir(bin) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            result => result.with_context(|| format!("reading {}", bin.display()))?,
-        };
-        for entry in entries {
-            let link = entry
-                .with_context(|| format!("reading {}", bin.display()))?
-                .path();
-            if let Ok(target) = fs::read_link(&link) {
-                self.before.insert(link, target);
-            }
-        }
-        Ok(())
     }
 }
 
@@ -1645,16 +1632,10 @@ impl Drop for KeptLinks {
         if self.done {
             return;
         }
-        for (link, target) in links_into(&self.bin, &self.replacement) {
-            if fs::read_link(&link).is_ok_and(|current| current == target)
-                && fs::remove_file(&link).is_ok()
-                && let Some(previous) = self.before.remove(&link)
-            {
-                self.links.push((link, previous));
-            }
+        for (link, _) in links_into(&self.bin, &self.replacement) {
+            let _ = fs::remove_file(link);
         }
-        // The owner most recently displaced takes precedence over an older snapshot.
-        for (link, target) in self.links.iter().rev() {
+        for (link, target) in &self.links {
             if link.is_symlink() || link.exists() {
                 continue;
             }

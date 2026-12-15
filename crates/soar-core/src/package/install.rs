@@ -30,7 +30,7 @@ use soar_dl::{
 use soar_events::{BuildStage, EventSinkHandle, InstallStage, OperationId, SoarEvent};
 use soar_utils::{
     hash::{calculate_checksum, hash_string},
-    path::is_safe_component,
+    path::{is_safe_component, is_same_path},
 };
 use tracing::{debug, trace, warn};
 
@@ -756,6 +756,7 @@ pub struct PackageInstaller {
     zsync: Option<ZsyncSeed>,
     integrate: bool,
     events: EventSinkHandle,
+    retire_commands: Option<fn(&Path, &Path)>,
     op_id: OperationId,
 }
 
@@ -947,6 +948,7 @@ impl PackageInstaller {
             sandbox: target.sandbox.clone(),
             arch_map: target.arch_map.clone(),
             zsync: target.zsync.clone(),
+            retire_commands: None,
             integrate: target.integrate,
             events,
             op_id,
@@ -1703,6 +1705,13 @@ impl PackageInstaller {
         }
     }
 
+    /// Notify a command rollback journal before unlinking deactivated
+    /// installations. The callback receives the shared bin directory and
+    /// the old package directory. An alias of the new directory is kept.
+    pub fn on_command_retirement(&mut self, retire: fn(&Path, &Path)) {
+        self.retire_commands = Some(retire);
+    }
+
     /// Marks the install as finished and returns the id of its row.
     pub async fn record(
         &self,
@@ -1824,7 +1833,7 @@ impl PackageInstaller {
         }
 
         if !unlinked {
-            let others = self.db.with_conn(|conn| {
+            let mut others = self.db.with_conn(|conn| {
                 CoreRepository::unlink_others(
                     conn,
                     pkg_name,
@@ -1835,6 +1844,17 @@ impl PackageInstaller {
                 )
             })?;
 
+            if !others.is_empty()
+                && let Some(retire) = self.retire_commands
+            {
+                // Account for every deactivation before a later cleanup
+                // error can leave hidden links eligible for restoration.
+                let bin = self.config.get_bin_path()?;
+                others.retain(|path| !is_same_path(Path::new(path), &self.install_dir));
+                for path in &others {
+                    retire(&bin, Path::new(path));
+                }
+            }
             // This install's links are already in place, so only what still
             // points into another install is left to remove.
             for path in others {

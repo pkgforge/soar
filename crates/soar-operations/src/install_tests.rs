@@ -470,52 +470,6 @@ fn a_rollback_leaves_a_command_that_another_install_took() {
 }
 
 #[test]
-fn a_failed_family_reinstall_restores_the_displaced_owner_and_its_own_links() {
-    use std::os::unix::fs::symlink;
-
-    let root = tempfile::tempdir().unwrap();
-    let bin = root.path().join("bin");
-    let dir = root.path().join("inactive");
-    fs::create_dir(&bin).unwrap();
-    fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("own"), "old").unwrap();
-    symlink(dir.join("own"), bin.join("own")).unwrap();
-    fs::write(root.path().join("active"), "active").unwrap();
-    for name in ["tool", "other", "gone", "regular"] {
-        symlink("../active", bin.join(name)).unwrap();
-    }
-    {
-        let mut kept = KeptLinks::new(&bin, &dir, &dir);
-        let _aside = SetAside::new(&dir, pending_at(root.path(), &dir))
-            .unwrap()
-            .unwrap();
-        fs::create_dir(&dir).unwrap();
-        kept.remember_commands().unwrap();
-        for name in ["own", "tool", "other", "gone", "regular"] {
-            fs::remove_file(bin.join(name)).unwrap();
-        }
-        symlink(dir.join("tool"), bin.join("tool")).unwrap();
-        symlink("concurrent", bin.join("other")).unwrap();
-        fs::write(bin.join("regular"), "untouched").unwrap();
-    }
-    assert_eq!(fs::read_to_string(bin.join("own")).unwrap(), "old");
-    assert_eq!(
-        fs::read_link(bin.join("tool")).unwrap(),
-        Path::new("../active")
-    );
-    assert_eq!(fs::read_to_string(bin.join("tool")).unwrap(), "active");
-    assert_eq!(
-        fs::read_link(bin.join("other")).unwrap(),
-        Path::new("concurrent")
-    );
-    assert!(!bin.join("gone").is_symlink());
-    assert_eq!(
-        fs::read_to_string(bin.join("regular")).unwrap(),
-        "untouched"
-    );
-}
-
-#[test]
 fn only_a_new_record_keeps_a_replacement() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("foo-1.0-abc");

@@ -203,12 +203,235 @@ fn permission_bits(path: &std::path::Path) -> u32 {
 }
 
 #[test]
+fn command_rollback_restores_the_exact_displaced_link_for_every_layout() {
+    use std::os::unix::fs::symlink;
+
+    for layout in ["default", "provide", "mapped", "listed"] {
+        let (root, install, bin) = setup();
+        let old = root.path().join("old");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("tool"), "working").unwrap();
+        let link = bin.join("tool");
+        symlink("../old/tool", &link).unwrap();
+
+        let source = if layout == "listed" {
+            fs::create_dir(install.join("bin")).unwrap();
+            install.join("bin/tool")
+        } else {
+            install.join("tool")
+        };
+        fs::write(&source, "#!/bin/sh\n").unwrap();
+        let mappings = [BinaryMapping {
+            source: "tool".into(),
+            link_as: Some("tool".into()),
+        }];
+        let provides = [PackageProvide::from_string("tool")];
+        let mut pending = super::PendingCommands::default();
+        super::link_commands(
+            &install,
+            &bin,
+            (layout == "provide").then_some(&provides),
+            "tool",
+            "1",
+            None,
+            (layout == "mapped").then_some(&mappings),
+            None,
+            None,
+            Some(&mut pending),
+        )
+        .unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), source, "{layout}");
+        drop(pending);
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            PathBuf::from("../old/tool"),
+            "{layout}"
+        );
+        assert_eq!(fs::read_to_string(&link).unwrap(), "working");
+    }
+}
+
+#[test]
+fn command_rollback_leaves_a_later_owner_alone() {
+    use std::os::unix::fs::symlink;
+
+    let (root, install, bin) = setup();
+    let second = root.path().join("second");
+    fs::create_dir(&second).unwrap();
+    let mut pending = super::PendingCommands::default();
+    let provides = ["shared", "private", "first"].map(PackageProvide::from_string);
+    for name in ["shared", "private", "first"] {
+        fs::write(install.join(name), "first").unwrap();
+    }
+    // A temporarily displaced directory makes old links look stale.
+    let stale = bin.join("stale");
+    symlink(install.join("stale"), &stale).unwrap();
+    super::link_commands(
+        &install,
+        &bin,
+        Some(&provides),
+        "first",
+        "1",
+        None,
+        None,
+        None,
+        None,
+        Some(&mut pending),
+    )
+    .unwrap();
+    assert!(!stale.is_symlink());
+    fs::write(second.join("shared"), "second").unwrap();
+    create_provide_symlinks(&second, &bin, &provides[..1], None).unwrap();
+    fs::remove_file(bin.join("private")).unwrap();
+    fs::write(bin.join("private"), "mine").unwrap();
+    drop(pending);
+    assert_eq!(fs::read_link(&stale).unwrap(), install.join("stale"));
+    assert_eq!(
+        fs::read_link(bin.join("shared")).unwrap(),
+        second.join("shared")
+    );
+    assert_eq!(fs::read_to_string(bin.join("private")).unwrap(), "mine");
+    assert!(!bin.join("first").is_symlink());
+}
+
+#[test]
+fn command_rollback_skips_aborted_overlapping_publishers_in_either_order() {
+    use std::os::unix::fs::symlink;
+
+    for first_done in [true, false] {
+        for (keep_bar, keep_foo, winner) in [
+            (false, false, "foo-v1"),
+            (true, false, "bar-v2"),
+            (false, true, "foo-v2"),
+            (true, true, "foo-v2"),
+        ] {
+            let (root, _, bin) = setup();
+            let publish = |dir: &str| {
+                let dir = root.path().join(dir);
+                fs::create_dir(&dir).unwrap();
+                fs::write(dir.join("foo"), "new").unwrap();
+                let mut pending = super::PendingCommands::default();
+                create_provide_symlinks(
+                    &dir,
+                    &bin,
+                    &[PackageProvide::from_string("foo")],
+                    Some(&mut pending),
+                )
+                .unwrap();
+                pending
+            };
+            let initial = root.path().join("foo-v1");
+            fs::create_dir(&initial).unwrap();
+            fs::write(initial.join("foo"), "working").unwrap();
+            let link = bin.join("foo");
+            symlink(initial.join("foo"), &link).unwrap();
+            // Different package locks permit bar and foo to publish the
+            // same command, then finish recording in either order.
+            let bar = publish("bar-v2");
+            let foo = publish("foo-v2");
+            let finish = |pending: super::PendingCommands, keep| {
+                if keep {
+                    pending.keep();
+                }
+            };
+            if first_done {
+                finish(bar, keep_bar);
+                assert_eq!(
+                    fs::read_link(&link).unwrap(),
+                    root.path().join("foo-v2/foo")
+                );
+                finish(foo, keep_foo);
+            } else {
+                finish(foo, keep_foo);
+                finish(bar, keep_bar);
+            }
+            assert_eq!(
+                fs::read_link(&link).unwrap(),
+                root.path().join(winner).join("foo")
+            );
+        }
+    }
+}
+
+#[test]
+fn command_rollback_tracks_stale_removal_and_republication_across_targets() {
+    use std::os::unix::fs::symlink;
+
+    let (root, install, bin) = setup();
+    let stale = bin.join("foo");
+    let original = install.join("missing");
+    symlink(&original, &stale).unwrap();
+    let mut first = super::PendingCommands::default();
+    super::clear_stale_commands(&bin, &install, Some(&mut first));
+    assert!(!stale.is_symlink());
+    let mut second = super::PendingCommands::default();
+    let provides = [
+        PackageProvide::from_string("foo"),
+        PackageProvide::from_string("bar"),
+    ];
+    let other = root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    for dir in [&install, &other] {
+        fs::write(dir.join("foo"), "new").unwrap();
+        fs::write(dir.join("bar"), "extra").unwrap();
+    }
+    create_provide_symlinks(&other, &bin, &provides, Some(&mut second)).unwrap();
+    create_provide_symlinks(&install, &bin, &provides[..1], Some(&mut first)).unwrap();
+    drop(first);
+    assert_eq!(fs::read_link(&stale).unwrap(), other.join("foo"));
+    assert_eq!(fs::read_link(bin.join("bar")).unwrap(), other.join("bar"));
+    drop(second);
+    assert_eq!(fs::read_link(&stale).unwrap(), original);
+    assert!(!bin.join("bar").is_symlink());
+}
+
+#[test]
+fn retiring_a_hidden_command_leaves_other_restore_targets_intact() {
+    use std::os::unix::fs::symlink;
+
+    let (root, first_dir, bin) = setup();
+    let retired = root.path().join("retired");
+    fs::create_dir(&retired).unwrap();
+    fs::write(retired.join("legacy"), "old").unwrap();
+    symlink(&retired, root.path().join("alias")).unwrap();
+    symlink("../alias/legacy", bin.join("legacy")).unwrap();
+    fs::write(root.path().join("other"), "working").unwrap();
+    symlink("../other", bin.join("other")).unwrap();
+
+    let second_dir = root.path().join("second");
+    fs::create_dir(&second_dir).unwrap();
+    let publish = |dir: &std::path::Path| {
+        fs::write(dir.join("legacy"), "next").unwrap();
+        fs::write(dir.join("other"), "next").unwrap();
+        let mut pending = super::PendingCommands::default();
+        let provides = ["legacy", "other"].map(PackageProvide::from_string);
+        create_provide_symlinks(dir, &bin, &provides, Some(&mut pending)).unwrap();
+        pending
+    };
+    let first = publish(&first_dir);
+    let second = publish(&second_dir);
+    super::retire_commands(&bin, &retired);
+    drop(first);
+    assert_eq!(
+        bin.join("legacy").read_link().unwrap(),
+        second_dir.join("legacy")
+    );
+    drop(second);
+    assert!(!bin.join("legacy").is_symlink());
+    assert_eq!(
+        bin.join("other").read_link().unwrap(),
+        PathBuf::from("../other")
+    );
+    assert_eq!(fs::read_to_string(bin.join("other")).unwrap(), "working");
+}
+
+#[test]
 fn creates_symlink_for_plain_provide() {
     let (_root, install, bin) = setup();
     File::create(install.join("clipcat")).unwrap();
 
     let provides = vec![PackageProvide::from_string("clipcat")];
-    let created = create_provide_symlinks(&install, &bin, &provides).unwrap();
+    let created = create_provide_symlinks(&install, &bin, &provides, None).unwrap();
 
     let link = bin.join("clipcat");
     assert_eq!(created, vec![(install.join("clipcat"), link.clone())]);
@@ -225,7 +448,7 @@ fn a_missing_provide_leaves_an_existing_command_alone() {
     std::os::unix::fs::symlink(other.join("helper"), &link).unwrap();
 
     let provides = vec![PackageProvide::from_string("helper")];
-    let created = create_provide_symlinks(&install, &bin, &provides).unwrap();
+    let created = create_provide_symlinks(&install, &bin, &provides, None).unwrap();
 
     assert!(created.is_empty());
     assert_eq!(fs::read_link(&link).unwrap(), other.join("helper"));
@@ -237,7 +460,7 @@ fn a_dangling_provide_is_not_linked() {
     std::os::unix::fs::symlink(install.join("gone"), install.join("helper")).unwrap();
 
     let provides = vec![PackageProvide::from_string("helper")];
-    let created = create_provide_symlinks(&install, &bin, &provides).unwrap();
+    let created = create_provide_symlinks(&install, &bin, &provides, None).unwrap();
 
     assert!(created.is_empty());
     assert!(bin.join("helper").symlink_metadata().is_err());
@@ -249,7 +472,7 @@ fn creates_both_symlinks_for_keep_both() {
     File::create(install.join("clipcatd")).unwrap();
 
     let provides = vec![PackageProvide::from_string("clipcatd==clipcat")];
-    let created = create_provide_symlinks(&install, &bin, &provides).unwrap();
+    let created = create_provide_symlinks(&install, &bin, &provides, None).unwrap();
 
     assert_eq!(created.len(), 2);
     assert!(is_symlink(&bin.join("clipcatd")));
@@ -264,7 +487,7 @@ fn skips_unsafe_target() {
     File::create(&victim).unwrap();
 
     let provides = vec![PackageProvide::from_string("clipcat=>../victim")];
-    let created = create_provide_symlinks(&install, &bin, &provides).unwrap();
+    let created = create_provide_symlinks(&install, &bin, &provides, None).unwrap();
 
     assert!(created.is_empty());
     assert!(
@@ -280,7 +503,7 @@ fn skips_unsafe_symlink_to_bin_name() {
     File::create(&victim).unwrap();
 
     let provides = vec![PackageProvide::from_string("@../evil")];
-    let created = create_provide_symlinks(&install, &bin, &provides).unwrap();
+    let created = create_provide_symlinks(&install, &bin, &provides, None).unwrap();
 
     assert!(created.is_empty());
     assert!(victim.symlink_metadata().unwrap().file_type().is_file());
@@ -294,7 +517,7 @@ fn leaves_a_foreign_file_for_provide_names() {
     fs::write(&keep, b"mine").unwrap();
 
     let provides = vec![PackageProvide::from_string("clipcat")];
-    let created = create_provide_symlinks(&install, &bin, &provides).unwrap();
+    let created = create_provide_symlinks(&install, &bin, &provides, None).unwrap();
 
     assert!(created.is_empty());
     assert_eq!(fs::read(&keep).unwrap(), b"mine");
@@ -309,7 +532,7 @@ fn replaces_an_owned_provide_symlink() {
     symlink(&target, bin.join("clipcat")).unwrap();
 
     let provides = vec![PackageProvide::from_string("clipcat")];
-    let created = create_provide_symlinks(&install, &bin, &provides).unwrap();
+    let created = create_provide_symlinks(&install, &bin, &provides, None).unwrap();
 
     assert_eq!(created.len(), 1);
     assert_eq!(fs::read_link(bin.join("clipcat")).unwrap(), target);

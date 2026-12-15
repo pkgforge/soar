@@ -660,6 +660,558 @@ fn rerun_with_fixture_paths(test: &str) -> bool {
     overridden
 }
 
+/// Removal also checks the XDG icon directory. Exercise it only in an
+/// isolated home, with no path overrides inherited from the parent.
+fn rerun_prune(test: &str) -> bool {
+    const CHILD: &str = "SOAR_TEST_PRUNE";
+    if std::env::var_os(CHILD).is_some() {
+        return false;
+    }
+    let home = TempDir::new().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!("apply::tests::{test}"))
+        .current_dir(home.path())
+        .env_clear()
+        .env(CHILD, "1")
+        .env("HOME", home.path())
+        .env("TMPDIR", std::env::temp_dir())
+        .env("TMPPREFIX", std::env::temp_dir().join("zsh"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    true
+}
+
+// A different fixture from the replacement so rollback and checksum
+// failures are observable without depending on programs installed on PATH.
+const PREVIOUS: &[u8] = b"\x7fELF\0\0\0\0\0\0\0\x01";
+
+/// A command and its installed row in the repository we are switching away from.
+fn old_command(fx: &Fixture, name: &str) -> u64 {
+    let dir = fx.root.path().join("packages").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), PREVIOUS).unwrap();
+    std::os::unix::fs::symlink(dir.join(name), fx.root.path().join("bin").join(name)).unwrap();
+    old_variant(fx, "old", name, &dir);
+    crate::switch::list_variants(&fx.ctx, name).unwrap()[0]
+        .package
+        .id
+}
+
+fn old_variant(fx: &Fixture, repo: &str, name: &str, dir: &Path) {
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: repo,
+                    pkg_name: name,
+                    version: "1",
+                    installed_path: dir.to_str().unwrap(),
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+}
+
+fn assert_old_command(fx: &Fixture, id: u64) {
+    let rows = crate::switch::list_variants(&fx.ctx, "foo").unwrap();
+    assert!(rows.iter().any(|v| v.package.id == id && v.is_active));
+    let command = fx.root.path().join("bin/foo");
+    assert_eq!(
+        command.read_link().unwrap(),
+        fx.root.path().join("packages/foo/foo")
+    );
+    assert_eq!(fs::read(command).unwrap(), PREVIOUS);
+}
+
+fn replacement() -> Fixture {
+    let program = crate::test_http::PROGRAM;
+    let port = serve(program.as_bytes().to_vec());
+    let package = serde_json::json!({
+        "pkg_name": "foo", "version": "2", "description": "fixture",
+        "download_url": format!("http://127.0.0.1:{port}/foo"),
+        "bsum": soar_utils::hash::hash_string(program),
+    });
+    let extra = serde_json::json!({
+        "pkg_name": "extra", "version": "1", "description": "fixture",
+        "download_url": format!("http://127.0.0.1:{port}/extra"),
+    });
+    fixture(&[package.to_string(), extra.to_string()])
+}
+
+async fn prune_plan(fx: &Fixture, path: &str) -> ApplyDiff {
+    let packages = PackagesConfig::load(Some(path))
+        .unwrap()
+        .resolved_packages();
+    compute_diff(&fx.ctx, &packages, true).await.unwrap()
+}
+
+#[tokio::test]
+async fn prune_excludes_the_predecessor_when_a_replacement_is_missing() {
+    if rerun_prune("prune_excludes_the_predecessor_when_a_replacement_is_missing") {
+        return;
+    }
+    let fx = fixture(&[]);
+    let old = old_command(&fx, "foo");
+    old_command(&fx, "foobar");
+    let path = fx.root.path().join("selected.stav");
+    let path = path.to_str().unwrap();
+    fs::write(path, "package Foo { repo = \"main\" }\n").unwrap();
+
+    let diff = prune_plan(&fx, path).await;
+    assert_eq!(diff.not_found, ["Foo"]);
+    assert_eq!(diff.to_remove.len(), 1);
+    assert_eq!(diff.to_remove[0].pkg_name, "foobar");
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+    assert_eq!(report.removed_count, 1);
+    assert_old_command(&fx, old);
+    assert!(!fx.root.path().join("packages/foobar").exists());
+}
+
+#[tokio::test]
+async fn prune_waits_for_a_verified_download_then_removes_the_predecessor_on_retry() {
+    if rerun_prune("prune_waits_for_a_verified_download_then_removes_the_predecessor_on_retry") {
+        return;
+    }
+    let fx = replacement();
+    let old = old_command(&fx, "foo");
+    old_command(&fx, "extra");
+    let path = fx.root.path().join("selected.stav");
+    let path = path.to_str().unwrap();
+    fs::write(path, "package foo { repo = \"main\" }\n").unwrap();
+    let mut diff = prune_plan(&fx, path).await;
+    assert_eq!(diff.to_remove.len(), 2);
+    // The first mirror returns different bytes with the same package name and version.
+    let bad = serve(PREVIOUS.to_vec());
+    diff.to_install[0].1.package.download_url = format!("http://127.0.0.1:{bad}/foo");
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.removed_count, 1);
+    assert_old_command(&fx, old);
+    assert!(!fx.root.path().join("packages/extra").exists());
+    assert!(!fx.root.path().join("selected.lock.stav").exists());
+
+    let diff = prune_plan(&fx, path).await;
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+    assert_eq!(report.installed_count, 1);
+    assert_eq!(report.removed_count, 1);
+    assert!(!fx.root.path().join("packages/foo").exists());
+    assert_eq!(
+        fs::read(fx.root.path().join("bin/foo")).unwrap(),
+        crate::test_http::PROGRAM.as_bytes()
+    );
+    let again = prune_plan(&fx, path).await;
+    assert!(!again.has_changes());
+    assert_eq!(
+        again.read[0].locked.as_ref().unwrap().repo.as_deref(),
+        Some(REPO)
+    );
+}
+
+#[tokio::test]
+async fn an_unresolved_replacement_keeps_its_command_when_another_mapping_fails() {
+    if rerun_prune("an_unresolved_replacement_keeps_its_command_when_another_mapping_fails") {
+        return;
+    }
+    let fx = replacement();
+    let old = old_command(&fx, "extra");
+    let path = fx.root.path().join("selected.stav");
+    let path = path.to_str().unwrap();
+    fs::write(
+        path,
+        r#"package extra { repo = "absent" }
+package foo {
+    repo = "main"
+    binaries = [{ source = "foo", link_as = "extra" }, { source = "missing" }]
+}
+"#,
+    )
+    .unwrap();
+    let diff = prune_plan(&fx, path).await;
+    assert!(diff.to_remove.is_empty());
+    assert_eq!(diff.not_found, ["extra"]);
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+    assert_eq!((report.failed_count, report.removed_count), (1, 0));
+    assert_eq!(
+        crate::switch::list_variants(&fx.ctx, "extra").unwrap()[0]
+            .package
+            .id,
+        old
+    );
+    assert_eq!(
+        fs::read(fx.root.path().join("bin/extra")).unwrap(),
+        PREVIOUS
+    );
+}
+
+#[tokio::test]
+async fn prune_keeps_the_working_command_if_a_later_mapping_fails() {
+    if rerun_prune("prune_keeps_the_working_command_if_a_later_mapping_fails") {
+        return;
+    }
+    let fx = replacement();
+    let old = old_command(&fx, "foo");
+    let path = fx.root.path().join("selected.stav");
+    let path = path.to_str().unwrap();
+    fs::write(
+        path,
+        r#"package foo {
+  repo = "main"
+  binaries = [{ source = "foo" }, { source = "missing" }]
+}
+"#,
+    )
+    .unwrap();
+    let diff = prune_plan(&fx, path).await;
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.removed_count, 0);
+    assert_old_command(&fx, old);
+}
+
+#[tokio::test]
+async fn prune_restores_each_owned_link_when_two_variants_are_marked_active() {
+    if rerun_prune("prune_restores_each_owned_link_when_two_variants_are_marked_active") {
+        return;
+    }
+    let fx = replacement();
+    let root = fx.root.path();
+    let bin = root.join("bin");
+    let command = bin.join("foo");
+    let alias = bin.join("other-command");
+    let first = old_command(&fx, "foo");
+    let first_target = command.read_link().unwrap();
+    fs::rename(&command, &alias).unwrap();
+
+    // Updating a previously inactive variant can leave both rows marked
+    // active. A link's destination, not the order of the rows, decides ownership.
+    let second = root.join("packages/second");
+    fs::create_dir_all(&second).unwrap();
+    fs::write(second.join("foo"), PREVIOUS).unwrap();
+    old_variant(&fx, REPO, "foo", &second);
+    std::os::unix::fs::symlink(root.join("packages"), root.join("store")).unwrap();
+    let second_target = root.join("store/second/foo");
+    std::os::unix::fs::symlink(&second_target, &command).unwrap();
+
+    let path = root.join("selected.stav");
+    let path = path.to_str().unwrap();
+    fs::write(path, r#"package foo {
+  repo = "main"
+  binaries = [{ source = "foo" }, { source = "foo", link_as = "other-command" }, { source = "missing" }]
+}
+"#).unwrap();
+    let diff = prune_plan(&fx, path).await;
+    assert_eq!(diff.to_remove[0].id, first);
+    assert_eq!(diff.to_update.len(), 1);
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+    assert_eq!(report.failed_count, 1);
+    assert_eq!(report.removed_count, 0);
+    assert_eq!(command.read_link().unwrap(), second_target);
+    assert_eq!(alias.read_link().unwrap(), first_target);
+
+    fs::write(path, "package foo { repo = \"main\" }\n").unwrap();
+    let diff = prune_plan(&fx, path).await;
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+    assert_eq!(report.updated_count, 1);
+    assert_eq!(report.removed_count, 1);
+    assert_eq!(
+        fs::read(command).unwrap(),
+        crate::test_http::PROGRAM.as_bytes()
+    );
+    assert!(!alias.is_symlink());
+}
+
+#[tokio::test]
+async fn prune_restores_another_declared_packages_command_after_a_failed_mapping() {
+    if rerun_prune("prune_restores_another_declared_packages_command_after_a_failed_mapping") {
+        return;
+    }
+    let fx = replacement();
+    let old = old_command(&fx, "foo");
+    let root = fx.root.path();
+    let dir = root.join("packages/extra");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("extra"), PREVIOUS).unwrap();
+    old_variant(&fx, REPO, "extra", &dir);
+    let extra = root.join("bin/extra");
+    let original = Path::new("../packages/extra/extra");
+    std::os::unix::fs::symlink(original, &extra).unwrap();
+
+    let path = root.join("selected.stav");
+    let path = path.to_str().unwrap();
+    let source = r#"package extra { repo = "main" }
+package foo {
+  repo = "main"
+  binaries = [{ source = "foo" }, { source = "foo", link_as = "extra" }, { source = "missing" }]
+}
+"#;
+    fs::write(path, source).unwrap();
+    for _ in 0..2 {
+        let diff = prune_plan(&fx, path).await;
+        assert_eq!(diff.in_sync, ["extra@1"]);
+        assert_eq!(diff.to_remove.len(), 1);
+        let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+        assert_eq!(report.failed_count, 1);
+        assert_eq!(report.removed_count, 0);
+        assert_old_command(&fx, old);
+        assert_eq!(extra.read_link().unwrap(), original);
+    }
+    fs::write(path, source.replace(r#", { source = "missing" }"#, "")).unwrap();
+    let diff = prune_plan(&fx, path).await;
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+    assert_eq!(report.installed_count, 1);
+    assert_eq!(report.removed_count, 1);
+    assert_eq!(
+        extra.read_link().unwrap(),
+        root.join("bin/foo").read_link().unwrap()
+    );
+    assert!(dir.join("extra").is_file());
+}
+
+fn pin_foo(fx: &Fixture) {
+    let id = crate::switch::list_variants(&fx.ctx, "foo").unwrap()[0]
+        .package
+        .id;
+    fx.ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| CoreRepository::set_pinned(conn, id as i32, true))
+        .unwrap();
+}
+
+// None runs apply. Some(keep) runs the same replacement as an update
+// with or without --keep, while the failed mapping is still pending.
+async fn replace_with_failed_mapping(
+    fx: &Fixture,
+    path: &str,
+    rollback_first: bool,
+    update_keep: Option<bool>,
+) {
+    use soar_config::packages::BinaryMapping;
+
+    use crate::utils::{PendingCommands, link_commands};
+
+    let bin = fx.root.path().join("bin");
+    let store = fx.root.path().join("packages");
+    let legacy = bin.join("legacy");
+    let original = legacy.read_link().unwrap();
+    let diff = prune_plan(fx, path).await;
+    assert_eq!(diff.to_update.len(), 1);
+    assert_eq!(diff.to_remove.len(), 1);
+
+    // Hold bar's failed mapping open while foo records the new
+    // version, or let it roll back just before that notification.
+    let bar = store.join("bar-v2");
+    fs::create_dir(&bar).unwrap();
+    fs::write(bar.join("bar"), crate::test_http::PROGRAM).unwrap();
+    let mut pending = Some(PendingCommands::default());
+    let mappings = [
+        BinaryMapping {
+            source: "bar".into(),
+            link_as: Some("legacy".into()),
+        },
+        BinaryMapping {
+            source: "missing".into(),
+            link_as: None,
+        },
+    ];
+    assert!(
+        link_commands(
+            &bar,
+            &bin,
+            None,
+            "bar",
+            "2",
+            None,
+            Some(&mappings),
+            None,
+            None,
+            pending.as_mut()
+        )
+        .is_err()
+    );
+    assert_eq!(legacy.read_link().unwrap(), bar.join("bar"));
+    if rollback_first {
+        drop(pending.take());
+        assert_eq!(legacy.read_link().unwrap(), original);
+    }
+    if let Some(keep) = update_keep {
+        let mut target = diff.to_update.into_iter().next().unwrap().1;
+        assert!(target.package.pkg_family.is_none());
+        target.keep_others = keep;
+        let report = install_targets(
+            &fx.ctx,
+            vec![target],
+            &InstallOptions::default(),
+            InstallMode::Update,
+        )
+        .await
+        .unwrap();
+        assert_eq!((report.installed.len(), report.failed.len()), (1, 0));
+    } else {
+        let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+        assert_eq!((report.updated_count, report.failed_count), (1, 0));
+    }
+    if !rollback_first {
+        assert_eq!(legacy.read_link().unwrap(), bar.join("bar"));
+    }
+    drop(pending);
+}
+
+#[tokio::test]
+async fn prune_does_not_restore_commands_of_a_retired_version_after_an_overlap() {
+    if rerun_prune("prune_does_not_restore_commands_of_a_retired_version_after_an_overlap") {
+        return;
+    }
+    use std::os::unix::fs::symlink;
+
+    for (pinned, in_place, update_keep) in [
+        (false, false, None),
+        (true, false, None),
+        (false, true, None),
+        (true, false, Some(true)),
+        (false, true, Some(false)),
+    ] {
+        for rollback_first in [false, true] {
+            let fx = replacement();
+            let root = fx.root.path();
+            let bin = root.join("bin");
+            let store = root.join("packages");
+            old_command(&fx, "other");
+            let selected = root.join("selected.stav");
+            let path = selected.to_str().unwrap();
+            fs::write(
+                path,
+                "package foo {\n repo = \"main\"\n version = \"2\"\n}\n",
+            )
+            .unwrap();
+            let package = &prune_plan(&fx, path).await.to_install[0].1.package;
+            let dir = if in_place {
+                crate::install::install_dir_name(package)
+            } else {
+                "foo-v1".to_string()
+            };
+            symlink(&store, root.join("store")).unwrap();
+            let actual = store.join(&dir);
+            let alias = root.join("store").join(&dir);
+            fs::create_dir(&actual).unwrap();
+            fs::write(actual.join("foo"), PREVIOUS).unwrap();
+            old_variant(&fx, REPO, "foo", if in_place { &alias } else { &actual });
+            if pinned {
+                pin_foo(&fx);
+            }
+            let legacy = bin.join("legacy");
+            let original = if pinned || in_place { &alias } else { &actual }.join("foo");
+            symlink(&original, &legacy).unwrap();
+            replace_with_failed_mapping(&fx, path, rollback_first, update_keep).await;
+            if in_place {
+                assert_eq!(legacy.read_link().unwrap(), original);
+                assert_eq!(
+                    fs::read(&legacy).unwrap(),
+                    crate::test_http::PROGRAM.as_bytes()
+                );
+            } else {
+                let variants = crate::switch::list_variants(&fx.ctx, "foo").unwrap();
+                let old = variants.iter().find(|v| v.package.version == "1");
+                assert_eq!(old.map(|v| v.is_active), pinned.then_some(false));
+                assert_eq!(actual.exists(), pinned);
+                assert!(
+                    !legacy.is_symlink(),
+                    "pinned={pinned}, rollback_first={rollback_first}, update_keep={update_keep:?}"
+                );
+            }
+            assert_eq!(
+                fs::read(bin.join("foo")).unwrap(),
+                crate::test_http::PROGRAM.as_bytes()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn prune_does_not_restore_a_removed_recipe_layout_after_an_overlap() {
+    if rerun_prune("prune_does_not_restore_a_removed_recipe_layout_after_an_overlap") {
+        return;
+    }
+    let program = crate::test_http::PROGRAM;
+    let port = serve(program.as_bytes().to_vec());
+    let checksum = soar_utils::hash::hash_string(program);
+    for (pinned, alias, update_keep) in [
+        (false, false, None),
+        (false, true, None),
+        (true, true, None),
+        (false, true, Some(false)),
+        (false, true, Some(true)),
+        (true, true, Some(true)),
+    ] {
+        for rollback_first in [false, true] {
+            let fx = fixture(&[]);
+            let root = fx.root.path();
+            let selected = root.join("selected.stav");
+            let path = selected.to_str().unwrap();
+            let recipe = |command: &str| {
+                format!(
+                    r#"import "soar/host" as host
+recipe foo {{
+  version = "1"
+  update = github(repo = "owner/foo")
+  artifact main {{
+    arch = host.arch
+    url = "http://127.0.0.1:{port}/foo"
+    blake3 = "{checksum}"
+    install_as = "bin/{command}"
+  }}
+}}
+"#
+                )
+            };
+            fs::write(path, recipe("legacy")).unwrap();
+            let first = prune_plan(&fx, path).await;
+            assert!(!first.to_install[0].1.pinned);
+            let report = execute_apply(&fx.ctx, first, false, path).await.unwrap();
+            assert_eq!(report.installed_count, 1);
+            if pinned {
+                pin_foo(&fx);
+            }
+            let legacy = root.join("bin/legacy");
+            let old = legacy.read_link().unwrap();
+            let store = root.join("packages");
+            let foreign = root.join("foreign").join(old.strip_prefix(&store).unwrap());
+            let unrelated = root.join("bin/unrelated");
+            std::os::unix::fs::symlink(&foreign, &unrelated).unwrap();
+            if alias {
+                std::os::unix::fs::symlink(&store, root.join("alias")).unwrap();
+                let target = root.join("alias").join(old.strip_prefix(&store).unwrap());
+                fs::remove_file(&legacy).unwrap();
+                std::os::unix::fs::symlink(target, &legacy).unwrap();
+            }
+            let original = legacy.read_link().unwrap();
+            old_command(&fx, "other");
+            fs::write(path, recipe("new")).unwrap();
+            replace_with_failed_mapping(&fx, path, rollback_first, update_keep).await;
+            assert_eq!(old.exists(), pinned);
+            assert_eq!(unrelated.read_link().unwrap(), foreign);
+            assert_eq!(
+                legacy.is_symlink(),
+                pinned,
+                "alias={alias}, rollback_first={rollback_first}, update_keep={update_keep:?}"
+            );
+            if pinned {
+                assert_eq!(legacy.read_link().unwrap(), original);
+            }
+            assert_eq!(fs::read(root.join("bin/new")).unwrap(), program.as_bytes());
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_fresh_apply_links_and_records_expanded_and_default_portable_paths() {
     if rerun_with_fixture_paths(
@@ -922,6 +1474,17 @@ async fn a_retained_version_cannot_satisfy_another_local_family() {
     );
     assert!(diff.to_install[0].1.existing_install.is_none());
     assert_eq!(diff.to_remove.len(), 2);
+
+    for command in ["exit 1", "echo 2; echo https://example.invalid/a/foo"] {
+        let missing = ResolvedPackage {
+            url: None,
+            version_command: Some(command.to_owned()),
+            ..other.clone()
+        };
+        let diff = compute_diff(&fx.ctx, &[missing], true).await.unwrap();
+        assert_eq!(diff.not_found.len(), 1);
+        assert!(diff.in_sync.is_empty() && !diff.has_changes());
+    }
 
     for family in [None, Some("EXAMPLE.invalid.a.foo")] {
         let diff = compute_diff(&fx.ctx, &[select(family)], true)

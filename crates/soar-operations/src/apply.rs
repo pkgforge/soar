@@ -57,7 +57,8 @@ enum UrlPackageStatus {
 /// Compute the difference between declared packages (from packages.toml) and
 /// installed packages.
 ///
-/// If `prune` is true, packages installed but not declared will be listed for removal.
+/// With `prune`, a missing replacement keeps its predecessors out of the
+/// removal plan. Planned replacements must also succeed at execution time.
 pub async fn compute_diff(
     ctx: &SoarContext,
     resolved: &[ResolvedPackage],
@@ -75,19 +76,31 @@ pub async fn compute_diff(
         read: resolved.to_vec(),
         ..Default::default()
     };
-    let mut declared_keys: DeclaredKeys = HashSet::new();
+    let mut unresolved = HashSet::new();
+    let mut diagnostics = Vec::new();
 
     for pkg in resolved {
-        declared_keys.insert(declared_key(pkg));
+        // Keep the declaration key separate from the human-readable error.
+        let mut not_found = |message| {
+            unresolved.insert(pkg.name.to_ascii_lowercase());
+            diagnostics.push(message);
+        };
 
         if let Some(recipe) = &pkg.recipe {
-            handle_recipe(pkg, recipe, &diesel_db, ctx.config(), &mut diff)?;
+            handle_recipe(
+                pkg,
+                recipe,
+                &diesel_db,
+                ctx.config(),
+                &mut diff,
+                &mut not_found,
+            )?;
             continue;
         }
 
         let has_forge_source = pkg.has_forge_source();
         if has_forge_source || pkg.url.is_some() || pkg.version_command.is_some() {
-            handle_local_package(pkg, has_forge_source, &diesel_db, &mut diff)?;
+            handle_local_package(pkg, has_forge_source, &diesel_db, &mut diff, &mut not_found)?;
             continue;
         }
 
@@ -148,13 +161,13 @@ pub async fn compute_diff(
         if found_packages.is_empty() {
             match locked {
                 Some(l) => {
-                    diff.not_found.push(format!(
+                    not_found(format!(
                         "{} (locked at {}, which is no longer available; `soar update {}` \
                          takes the newest)",
                         pkg.name, l.version, pkg.name
                     ));
                 }
-                None => diff.not_found.push(pkg.name.clone()),
+                None => not_found(pkg.name.clone()),
             }
             continue;
         }
@@ -171,7 +184,7 @@ pub async fn compute_diff(
             && let Some(sum) = metadata_pkg.bsum.as_deref()
             && !sum.eq_ignore_ascii_case(locked_sum)
         {
-            diff.not_found.push(format!(
+            not_found(format!(
                 "{} ({} in {} is not the build the lock file records; remove the \
                  entry of {} from the lock file to accept it)",
                 pkg.name, metadata_pkg.version, metadata_pkg.repo_name, pkg.name
@@ -240,6 +253,7 @@ pub async fn compute_diff(
         }
     }
 
+    diff.not_found = diagnostics;
     if prune {
         let all_installed: Vec<InstalledPackage> = diesel_db
             .with_conn(|conn| {
@@ -261,18 +275,12 @@ pub async fn compute_diff(
             .collect();
 
         for installed in all_installed {
-            let is_declared = declared_keys.iter().any(|(name, pkg_id, family, repo)| {
-                let name_matches = *name == installed.pkg_name;
-                let pkg_id_matches = pkg_id
-                    .as_deref()
-                    .is_none_or(|id| Some(id) == installed.pkg_id.as_deref());
-                let family_matches =
-                    matches_selector(family.as_deref(), installed.pkg_family.as_deref());
-                let repo_matches = repo.as_ref().is_none_or(|r| *r == installed.repo_name);
-                name_matches && pkg_id_matches && family_matches && repo_matches
-            });
-
-            if !is_declared {
+            if resolved.iter().any(|decl| declares(decl, &installed)) {
+                continue;
+            }
+            if unresolved.contains(&installed.pkg_name.to_ascii_lowercase()) {
+                warn_kept(&installed, "could not be resolved");
+            } else {
                 diff.to_remove.push(installed);
             }
         }
@@ -311,9 +319,16 @@ pub async fn execute_apply(
         }
     }
 
-    if !diff.to_install.is_empty() {
+    let mut to_remove = diff.to_remove;
+    for (batch, count) in [
+        (diff.to_install, &mut installed_count),
+        (diff.to_update, &mut updated_count),
+    ] {
+        if batch.is_empty() {
+            continue;
+        }
         let mut version_updates: Vec<(String, String)> = Vec::new();
-        for (pkg, target) in &diff.to_install {
+        for (pkg, target) in &batch {
             if !tracks_own_version(pkg) || pkg.floats_on_forge() {
                 continue;
             }
@@ -326,24 +341,22 @@ pub async fn execute_apply(
             }
         }
 
-        let lockable: Vec<(String, Package)> = diff
-            .to_install
+        let lockable: Vec<(String, Package)> = batch
             .iter()
             .map(|(pkg, target)| (pkg.name.clone(), target.package.clone()))
             .collect();
-        let targets: Vec<InstallTarget> = diff
-            .to_install
-            .into_iter()
-            .map(|(_, target)| target)
-            .collect();
+        let targets: Vec<InstallTarget> = batch.into_iter().map(|(_, target)| target).collect();
 
         let options = InstallOptions {
             no_verify,
             ..Default::default()
         };
 
+        // A skipped or failed replacement may already have emptied the
+        // removal list. Later mappings must still preserve the old command.
         let report = install_targets(ctx, targets, &options, InstallMode::Apply).await?;
-        installed_count = report.installed.len();
+        *count = report.installed.len();
+        keep_unfinished(&mut to_remove, &lockable, &report.installed);
         failed_count += report.failed.len();
 
         let succeeded: HashSet<&str> = report
@@ -369,67 +382,9 @@ pub async fn execute_apply(
         }
     }
 
-    if !diff.to_update.is_empty() {
-        let mut update_version_updates: Vec<(String, String)> = Vec::new();
-        for (pkg, target) in &diff.to_update {
-            if !tracks_own_version(pkg) || pkg.floats_on_forge() {
-                continue;
-            }
-            let declared_version = pkg
-                .version
-                .as_ref()
-                .map(|v| v.strip_prefix('v').unwrap_or(v));
-            if declared_version != Some(target.package.version.as_str()) {
-                update_version_updates.push((pkg.name.clone(), target.package.version.clone()));
-            }
-        }
-
-        let lockable: Vec<(String, Package)> = diff
-            .to_update
-            .iter()
-            .map(|(pkg, target)| (pkg.name.clone(), target.package.clone()))
-            .collect();
-        let targets: Vec<InstallTarget> = diff
-            .to_update
-            .into_iter()
-            .map(|(_, target)| target)
-            .collect();
-
-        let options = InstallOptions {
-            no_verify,
-            ..Default::default()
-        };
-
-        let report = install_targets(ctx, targets, &options, InstallMode::Apply).await?;
-        updated_count = report.installed.len();
-        failed_count += report.failed.len();
-
-        let succeeded: HashSet<&str> = report
-            .installed
-            .iter()
-            .map(|i| i.pkg_name.as_str())
-            .collect();
-        to_lock.extend(installed_locks(&diesel_db, &lockable, &report.installed));
-        for (pkg_name, version) in &update_version_updates {
-            if succeeded.contains(pkg_name.as_str())
-                && let Err(e) = PackagesConfig::update_package(
-                    pkg_name,
-                    None,
-                    Some(version),
-                    Some(packages_path),
-                )
-            {
-                warn!(
-                    "Failed to update version for '{}' in packages.toml: {}",
-                    pkg_name, e
-                );
-            }
-        }
-    }
-
-    if !diff.to_remove.is_empty() {
+    if !to_remove.is_empty() {
         let hooks = declared_hooks(Some(packages_path))?;
-        for pkg in diff.to_remove {
+        for pkg in to_remove {
             let op_id = next_op_id();
             ctx.events().emit(SoarEvent::Removing {
                 op_id,
@@ -737,8 +692,58 @@ fn local_in_sync(diff: &mut ApplyDiff, pkg: &ResolvedPackage, installed: &Instal
         .push((pkg.name.clone(), installed_lock(installed, None)));
 }
 
-/// What a declaration identifies: name, package id, family and repository.
-type DeclaredKeys = HashSet<(String, Option<String>, Option<String>, Option<String>)>;
+/// Match the installed database's ASCII-insensitive name, id and family
+/// columns. A repository name is case-sensitive.
+fn declares(pkg: &ResolvedPackage, installed: &InstalledPackage) -> bool {
+    pkg.name.eq_ignore_ascii_case(&installed.pkg_name)
+        && matches_selector(declared_pkg_id(pkg), installed.pkg_id.as_deref())
+        && matches_selector(pkg.family.as_deref(), installed.pkg_family.as_deref())
+        && pkg
+            .repo
+            .as_ref()
+            .is_none_or(|repo| *repo == installed.repo_name)
+}
+
+fn warn_kept(pkg: &InstalledPackage, reason: &str) {
+    warn!(
+        "Skipping prune of {}@{}:{}: its replacement {reason}. Resolve the problem and retry apply --prune.",
+        pkg.pkg_name, pkg.version, pkg.repo_name
+    );
+}
+
+/// A batch can skip a target without reporting a failure. Require a positive
+/// completion for every target of this name, including case variants, before
+/// any of its old rows can be removed.
+fn keep_unfinished(
+    to_remove: &mut Vec<InstalledPackage>,
+    planned: &[(String, Package)],
+    installed: &[InstalledInfo],
+) {
+    if to_remove.is_empty() || planned.len() == installed.len() {
+        return;
+    }
+    let mut pending = HashMap::<String, usize>::new();
+    for (_, package) in planned {
+        *pending
+            .entry(package.pkg_name.to_ascii_lowercase())
+            .or_default() += 1;
+    }
+    for package in installed {
+        if let Some(count) = pending.get_mut(&package.pkg_name.to_ascii_lowercase()) {
+            *count -= 1;
+        }
+    }
+    to_remove.retain(|pkg| {
+        if pending
+            .get(&pkg.pkg_name.to_ascii_lowercase())
+            .is_some_and(|count| *count > 0)
+        {
+            warn_kept(pkg, "did not finish installing");
+            return false;
+        }
+        true
+    });
+}
 
 /// The deprecated package id a declaration still carries, if any.
 ///
@@ -760,15 +765,6 @@ fn with_identity(pkg: &ResolvedPackage, locked: &Locked) -> ResolvedPackage {
     }
 }
 
-fn declared_key(pkg: &ResolvedPackage) -> (String, Option<String>, Option<String>, Option<String>) {
-    (
-        pkg.name.clone(),
-        declared_pkg_id(pkg).map(str::to_string),
-        pkg.family.clone(),
-        pkg.repo.clone(),
-    )
-}
-
 /// Adds a package that a recipe declares to the diff. Only an install that
 /// its lock entry describes is in sync. Any other is installed again, since
 /// nothing else records what the recipe installed.
@@ -778,6 +774,7 @@ fn handle_recipe(
     diesel_db: &DieselDatabase,
     config: &Config,
     diff: &mut ApplyDiff,
+    not_found: &mut impl FnMut(String),
 ) -> SoarResult<()> {
     let planned = recipe::plan(pkg, recipe, false);
     let version = planned
@@ -815,7 +812,7 @@ fn handle_recipe(
     let (package, at) = match planned {
         Ok(planned) => planned,
         Err(e) => {
-            diff.not_found.push(format!("{} ({e})", pkg.name));
+            not_found(format!("{} ({e})", pkg.name));
             return Ok(());
         }
     };
@@ -895,16 +892,38 @@ fn installed_local(
     Ok(preferred_install(installed.iter(), version).cloned())
 }
 
+/// A command or lock can supply a download for a different project.
+/// That is an unresolved replacement, not permission to prune the old one.
+fn local_download(
+    pkg: &ResolvedPackage,
+    url: &str,
+    version: Option<&str>,
+    not_found: &mut impl FnMut(String),
+) -> SoarResult<Option<UrlPackage>> {
+    let package = UrlPackage::from_remote(
+        url,
+        Some(&pkg.name),
+        version,
+        pkg.pkg_type.as_deref(),
+        declared_pkg_id(pkg),
+    )?;
+    if !matches_selector(pkg.family.as_deref(), package.pkg_family.as_deref()) {
+        not_found(format!(
+            "{} (download does not match the declared family)",
+            pkg.name
+        ));
+        return Ok(None);
+    }
+    Ok(Some(package))
+}
+
 fn handle_local_package(
     pkg: &ResolvedPackage,
     has_forge_source: bool,
     diesel_db: &DieselDatabase,
     diff: &mut ApplyDiff,
+    not_found: &mut impl FnMut(String),
 ) -> SoarResult<()> {
-    // Only what the user set. The family is derived from the download URL,
-    // which identifies the source just as well without minting an id.
-    let local_pkg_id = declared_pkg_id(pkg).map(str::to_string);
-
     let version = pkg
         .version
         .as_deref()
@@ -928,13 +947,9 @@ fn handle_local_package(
         }
         let mut pkg = pkg.clone();
         pkg.bsum = pkg.bsum.or_else(|| locked.bsum.clone());
-        let url_pkg = UrlPackage::from_remote(
-            url,
-            Some(&pkg.name),
-            Some(&locked.version),
-            pkg.pkg_type.as_deref(),
-            local_pkg_id.as_deref(),
-        )?;
+        let Some(url_pkg) = local_download(&pkg, url, Some(&locked.version), not_found)? else {
+            return Ok(());
+        };
         let target = create_url_install_target(&url_pkg, &pkg, installed.clone());
         match installed {
             Some(_) => diff.to_update.push((pkg, target)),
@@ -958,8 +973,7 @@ fn handle_local_package(
             Ok(r) => r,
             Err(e) => {
                 warn!("Failed to run version_command for {}: {}", pkg.name, e);
-                diff.not_found
-                    .push(format!("{} (version_command failed: {})", pkg.name, e));
+                not_found(format!("{} (version_command failed: {})", pkg.name, e));
                 return Ok(());
             }
         };
@@ -995,20 +1009,17 @@ fn handle_local_package(
         }
 
         let Some(download_url) = download_url else {
-            diff.not_found.push(format!(
+            not_found(format!(
                 "{} (version_command returned no URL and no url field configured)",
                 pkg.name
             ));
             return Ok(());
         };
 
-        let mut url_pkg = UrlPackage::from_remote(
-            &download_url,
-            Some(&pkg.name),
-            Some(&version),
-            pkg.pkg_type.as_deref(),
-            local_pkg_id.as_deref(),
-        )?;
+        let Some(mut url_pkg) = local_download(pkg, &download_url, Some(&version), not_found)?
+        else {
+            return Ok(());
+        };
         url_pkg.size = result.size;
 
         push_url_status(&url_pkg, pkg, diesel_db, diff)?;
@@ -1030,7 +1041,7 @@ fn handle_local_package(
             Ok(Some(source)) => source,
             Ok(None) => return Ok(()),
             Err(e) => {
-                diff.not_found.push(format!("{} ({})", pkg.name, e));
+                not_found(format!("{} ({})", pkg.name, e));
                 return Ok(());
             }
         };
@@ -1058,7 +1069,7 @@ fn handle_local_package(
             Ok(r) => r,
             Err(e) => {
                 warn!("Failed to resolve release for {}: {}", pkg.name, e);
-                diff.not_found.push(format!("{} ({})", pkg.name, e));
+                not_found(format!("{} ({})", pkg.name, e));
                 return Ok(());
             }
         };
@@ -1068,13 +1079,10 @@ fn handle_local_package(
             .unwrap_or(&release.version)
             .to_string();
 
-        let url_pkg = UrlPackage::from_remote(
-            &release.download_url,
-            Some(&pkg.name),
-            Some(&version),
-            pkg.pkg_type.as_deref(),
-            local_pkg_id.as_deref(),
-        )?;
+        let Some(url_pkg) = local_download(pkg, &release.download_url, Some(&version), not_found)?
+        else {
+            return Ok(());
+        };
 
         push_url_status(&url_pkg, pkg, diesel_db, diff)?;
         return Ok(());
@@ -1092,13 +1100,9 @@ fn handle_local_package(
         }
 
         let url = substitute_placeholders(url, pkg.version.as_deref(), pkg.arch_map.as_ref());
-        let url_pkg = UrlPackage::from_remote(
-            &url,
-            Some(&pkg.name),
-            pkg.version.as_deref(),
-            pkg.pkg_type.as_deref(),
-            declared_pkg_id(pkg),
-        )?;
+        let Some(url_pkg) = local_download(pkg, &url, pkg.version.as_deref(), not_found)? else {
+            return Ok(());
+        };
 
         push_url_status(&url_pkg, pkg, diesel_db, diff)?;
     }

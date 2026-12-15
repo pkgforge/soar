@@ -889,7 +889,15 @@ soar apply --prune
 ```
 
 ::: warning
-The `--prune` flag will remove any installed packages not declared in your `soar.stav`. Make sure your configuration includes all packages you want to keep.
+`--prune` removes installed packages missing from the selected packages file.
+Declare every package you want to keep.
+
+When you change the repository or family of a package, Soar waits for the
+replacement before pruning the old installation. If the replacement cannot be
+resolved, the old installation stays out of the removal plan. If the download
+or installation fails, Soar skips the planned removal. Other undeclared
+packages can still be removed. Fix the reported problem and rerun
+`soar apply --prune` with the same packages file.
 :::
 
 ### Dry Run

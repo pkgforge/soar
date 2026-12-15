@@ -1,8 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     fs,
     os::unix,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use soar_config::{
@@ -26,7 +28,7 @@ use soar_db::{
 };
 use soar_utils::{
     fs::{is_elf, make_executable_contained, read_file_signature},
-    path::is_safe_component,
+    path::{is_safe_component, is_same_path},
 };
 use tracing::{debug, warn};
 
@@ -154,6 +156,206 @@ fn replaceable_link(link: &Path, packages_root: &Path) -> bool {
     }
 }
 
+// Package locks are per package name, but several installs in the same
+// process can publish one command before any of them records its result.
+// Serialize only the slot edits, never downloads, hooks or database work.
+type CommandChanges = HashMap<PathBuf, Vec<CommandChange>>;
+static COMMAND_CHANGES: LazyLock<Mutex<CommandChanges>> = LazyLock::new(Mutex::default);
+
+struct CommandChange {
+    owner: Arc<()>,
+    previous: Option<OsString>,
+    replacement: Option<OsString>,
+}
+
+impl CommandChange {
+    fn undo(self, link: &Path) {
+        match fs::read_link(link) {
+            Ok(current) if self.replacement.as_deref() == Some(current.as_os_str()) => {
+                if let Err(e) = fs::remove_file(link) {
+                    warn!("could not undo command {}: {e}", link.display());
+                    return;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Another install or the user has taken this name.
+            _ => return,
+        }
+        if let Some(previous) = self.previous
+            && let Err(e) = unix::fs::symlink(previous, link)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            warn!("could not restore command {}: {e}", link.display());
+        }
+    }
+}
+
+/// Commands touched by one apply or update target. The active variant
+/// flags cannot tell which links a mapping will displace.
+#[derive(Default)]
+pub(crate) struct PendingCommands {
+    owner: Arc<()>,
+    links: Vec<PathBuf>,
+    recorded: bool,
+}
+
+impl PendingCommands {
+    fn remember(
+        &mut self,
+        changes: &mut CommandChanges,
+        link: &Path,
+        previous: Option<OsString>,
+        replacement: Option<OsString>,
+    ) {
+        let stack = changes.entry(link.to_owned()).or_default();
+        if stack.last().is_some_and(|top| top.replacement != previous) {
+            // A change outside this chain took precedence.
+            stack.clear();
+        }
+        stack.push(CommandChange {
+            owner: self.owner.clone(),
+            previous,
+            replacement,
+        });
+        self.links.push(link.to_owned());
+    }
+
+    pub(crate) fn keep(mut self) {
+        self.recorded = true;
+    }
+}
+
+impl Drop for PendingCommands {
+    fn drop(&mut self) {
+        let mut changes = COMMAND_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        for link in self.links.iter().rev() {
+            let Some(stack) = changes.get_mut(link) else {
+                continue;
+            };
+            let Some(index) = stack
+                .iter()
+                .rposition(|change| Arc::ptr_eq(&change.owner, &self.owner))
+            else {
+                continue;
+            };
+            let change = stack.remove(index);
+            if self.recorded {
+                // This publication supersedes every earlier owner.
+                stack.drain(..index);
+            } else if let Some(next) = stack.get_mut(index) {
+                // A later publisher can still fail. It must restore our
+                // predecessor, never our abandoned command.
+                next.previous = change.previous;
+            } else {
+                change.undo(link);
+            }
+            if stack.is_empty() {
+                changes.remove(link);
+            }
+        }
+    }
+}
+
+/// An install can retire a command while a different target temporarily
+/// shadows it. Forget that destination in the undo chain, or unlink the
+/// command if rollback just restored it. An alias of the package store
+/// names the same owner; the last component may itself be a symlink.
+pub(crate) fn retire_commands(bin: &Path, retired: &Path) {
+    let (Some(store), Some(name)) = (retired.parent(), retired.file_name()) else {
+        return;
+    };
+    let mut changes = COMMAND_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = fs::canonicalize(retired).unwrap_or_else(|_| retired.to_owned());
+    let belongs = |target: &OsStr| {
+        let target = bin.join(target);
+        target.parent().is_some_and(|parent| {
+            match fs::canonicalize(parent) {
+                Ok(dir) => dir.starts_with(&owner),
+                // After cleanup only the store itself is guaranteed to
+                // remain. Compare that directory and the package basename,
+                // allowing aliases but not a same-named foreign tree.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    parent.ancestors().any(|dir| {
+                        dir.file_name() == Some(name)
+                            && dir.parent().is_some_and(|root| is_same_path(root, store))
+                            && parent.strip_prefix(dir).is_ok_and(|rest| {
+                                rest.components().all(|c| matches!(c, Component::Normal(_)))
+                            })
+                    })
+                }
+                Err(_) => false,
+            }
+        })
+    };
+    for (link, stack) in changes.iter_mut() {
+        if link.parent() == Some(bin) {
+            for change in stack {
+                if change.previous.as_deref().is_some_and(belongs) {
+                    change.previous = None;
+                }
+            }
+        }
+    }
+    for entry in fs::read_dir(bin).into_iter().flatten().flatten() {
+        let link = entry.path();
+        if let Ok(target) = fs::read_link(&link)
+            && belongs(target.as_os_str())
+            && let Err(e) = fs::remove_file(&link)
+        {
+            warn!("could not remove retired command {}: {e}", link.display());
+        }
+    }
+}
+
+/// Retain the original spelling of any managed link until the installation
+/// is recorded. A later mapping can still fail.
+fn publish_command(
+    link: &Path,
+    source: &Path,
+    packages_root: &Path,
+    pending: Option<&mut PendingCommands>,
+    prepare: impl FnOnce() -> SoarResult<()>,
+) -> SoarResult<bool> {
+    let mut changes = COMMAND_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    let occupied = link.exists() || link.is_symlink();
+    if occupied && !replaceable_link(link, packages_root) {
+        warn!(path = %link.display(), "leaving a file soar does not own");
+        return Ok(false);
+    }
+    prepare()?;
+    let previous = if occupied && pending.is_some() {
+        Some(
+            fs::read_link(link)
+                .with_context(|| format!("reading command {}", link.display()))?
+                .into_os_string(),
+        )
+    } else {
+        None
+    };
+    if occupied {
+        fs::remove_file(link).with_context(|| format!("removing command {}", link.display()))?;
+    }
+    let result = unix::fs::symlink(source, link);
+    if let Some(pending) = pending {
+        pending.remember(
+            &mut changes,
+            link,
+            previous,
+            result.is_ok().then(|| source.as_os_str().to_owned()),
+        );
+    } else if result.is_ok() {
+        changes.remove(link);
+    }
+    result.with_context(|| {
+        format!(
+            "creating symlink {} -> {}",
+            source.display(),
+            link.display()
+        )
+    })?;
+    Ok(true)
+}
+
 /// Creates the bin-directory symlinks declared by a package's `provides`.
 ///
 /// Provides whose name or target is not a safe single path component are skipped
@@ -164,6 +366,7 @@ fn create_provide_symlinks(
     install_dir: &Path,
     bin_dir: &Path,
     provides: &[PackageProvide],
+    mut pending: Option<&mut PendingCommands>,
 ) -> SoarResult<Vec<(PathBuf, PathBuf)>> {
     let mut symlinks = Vec::new();
     let mut processed_paths = HashSet::new();
@@ -201,24 +404,15 @@ fn create_provide_symlinks(
             } else {
                 real_path.clone()
             };
-            if target_path.exists() || target_path.is_symlink() {
-                if !replaceable_link(&target_path, packages_root) {
-                    warn!(
-                        path = %target_path.display(),
-                        "leaving a file soar does not own"
-                    );
-                    continue;
-                }
-                std::fs::remove_file(&target_path)
-                    .with_context(|| format!("removing provide {}", target_path.display()))?;
+            if !publish_command(
+                &target_path,
+                &source_path,
+                packages_root,
+                pending.as_deref_mut(),
+                || Ok(()),
+            )? {
+                continue;
             }
-            unix::fs::symlink(&source_path, &target_path).with_context(|| {
-                format!(
-                    "creating symlink {} -> {}",
-                    source_path.display(),
-                    target_path.display()
-                )
-            })?;
             symlinks.push((source_path, target_path));
         }
     }
@@ -300,11 +494,28 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
 /// Removes the links in `bin_dir` that point into `install_dir` at nothing,
 /// which an install in another layout, or one that replaced it, leaves.
 pub(crate) fn remove_stale_links(bin_dir: &Path, install_dir: &Path) {
+    clear_stale_commands(bin_dir, install_dir, None);
+}
+
+fn clear_stale_commands(
+    bin_dir: &Path,
+    install_dir: &Path,
+    mut pending: Option<&mut PendingCommands>,
+) {
     for entry in fs::read_dir(bin_dir).into_iter().flatten().flatten() {
         let link = entry.path();
-        let into_package = fs::read_link(&link).is_ok_and(|to| to.starts_with(install_dir));
-        if into_package && !link.exists() {
-            let _ = fs::remove_file(&link);
+        let mut changes = COMMAND_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(to) = fs::read_link(&link) else {
+            continue;
+        };
+        if !to.starts_with(install_dir) || link.exists() || fs::remove_file(&link).is_err() {
+            continue;
+        }
+        if let Some(pending) = pending.as_deref_mut() {
+            // The previous directory may only have been moved aside.
+            pending.remember(&mut changes, &link, Some(to.into_os_string()), None);
+        } else {
+            changes.remove(&link);
         }
     }
 }
@@ -322,10 +533,37 @@ pub async fn mangle_package_symlinks(
     arch_map: Option<&HashMap<String, String>>,
     files: Option<&[PackageFile]>,
 ) -> SoarResult<Vec<(PathBuf, PathBuf)>> {
+    link_commands(
+        install_dir,
+        bin_dir,
+        provides,
+        pkg_name,
+        version,
+        entrypoint,
+        binaries,
+        arch_map,
+        files,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn link_commands(
+    install_dir: &Path,
+    bin_dir: &Path,
+    provides: Option<&[PackageProvide]>,
+    pkg_name: &str,
+    version: &str,
+    entrypoint: Option<&str>,
+    binaries: Option<&[BinaryMapping]>,
+    arch_map: Option<&HashMap<String, String>>,
+    files: Option<&[PackageFile]>,
+    mut pending: Option<&mut PendingCommands>,
+) -> SoarResult<Vec<(PathBuf, PathBuf)>> {
     let mut symlinks = Vec::new();
     // Bin links point into this tree, so its parent measures ownership.
     let packages_root = install_dir.parent().unwrap_or(install_dir);
-    remove_stale_links(bin_dir, install_dir);
+    clear_stale_commands(bin_dir, install_dir, pending.as_deref_mut());
 
     // A package laid out by its file list keeps only what the list and its
     // extras placed, so its `bin/` holds exactly its commands, whether they
@@ -386,24 +624,21 @@ pub async fn mangle_package_symlinks(
                     continue;
                 }
                 let link_path = bin_dir.join(name);
-                if link_path.exists() || link_path.is_symlink() {
-                    if !replaceable_link(&link_path, packages_root) {
-                        warn!(
-                            path = %link_path.display(),
-                            "leaving a file soar does not own"
-                        );
-                        continue;
-                    }
-                    std::fs::remove_file(&link_path).with_context(|| {
-                        format!("removing existing file/symlink at {}", link_path.display())
-                    })?;
+                if !publish_command(
+                    &link_path,
+                    &source_path,
+                    packages_root,
+                    pending.as_deref_mut(),
+                    || {
+                        set_executable(&source_path, install_dir)?;
+                        if source_path != real_path {
+                            set_executable(&real_path, install_dir)?;
+                        }
+                        Ok(())
+                    },
+                )? {
+                    continue;
                 }
-                set_executable(&source_path, install_dir)?;
-                if source_path != real_path {
-                    set_executable(&real_path, install_dir)?;
-                }
-                unix::fs::symlink(&source_path, &link_path)
-                    .with_context(|| format!("creating symlink {}", link_path.display()))?;
                 symlinks.push((source_path, link_path));
             }
         }
@@ -510,26 +745,15 @@ pub async fn mangle_package_symlinks(
 
                 set_executable(&source_path, install_dir)?;
 
-                if link_path.exists() || link_path.is_symlink() {
-                    if !replaceable_link(&link_path, packages_root) {
-                        warn!(
-                            path = %link_path.display(),
-                            "leaving a file soar does not own"
-                        );
-                        continue;
-                    }
-                    std::fs::remove_file(&link_path).with_context(|| {
-                        format!("removing existing file/symlink at {}", link_path.display())
-                    })?;
+                if !publish_command(
+                    &link_path,
+                    &source_path,
+                    packages_root,
+                    pending.as_deref_mut(),
+                    || Ok(()),
+                )? {
+                    continue;
                 }
-
-                unix::fs::symlink(&source_path, &link_path).with_context(|| {
-                    format!(
-                        "creating symlink {} -> {}",
-                        source_path.display(),
-                        link_path.display()
-                    )
-                })?;
                 symlinks.push((source_path, link_path));
             }
         }
@@ -537,7 +761,12 @@ pub async fn mangle_package_symlinks(
     }
 
     let provides = provides.unwrap_or_default();
-    symlinks.extend(create_provide_symlinks(install_dir, bin_dir, provides)?);
+    symlinks.extend(create_provide_symlinks(
+        install_dir,
+        bin_dir,
+        provides,
+        pending.as_deref_mut(),
+    )?);
 
     if provides.is_empty() {
         let soar_syms = install_dir.join("SOAR_SYMS");
@@ -559,28 +788,15 @@ pub async fn mangle_package_symlinks(
                 )));
             }
             let symlink_name = bin_dir.join(pkg_name);
-            if symlink_name.exists() || symlink_name.is_symlink() {
-                if !replaceable_link(&symlink_name, packages_root) {
-                    warn!(
-                        path = %symlink_name.display(),
-                        "leaving a file soar does not own"
-                    );
-                    return Ok(symlinks);
-                }
-                std::fs::remove_file(&symlink_name).with_context(|| {
-                    format!(
-                        "removing existing file/symlink at {}",
-                        symlink_name.display()
-                    )
-                })?;
+            if !publish_command(
+                &symlink_name,
+                &executable,
+                packages_root,
+                pending,
+                || Ok(()),
+            )? {
+                return Ok(symlinks);
             }
-            unix::fs::symlink(&executable, &symlink_name).with_context(|| {
-                format!(
-                    "creating symlink {} -> {}",
-                    executable.display(),
-                    symlink_name.display()
-                )
-            })?;
             symlinks.push((executable, symlink_name));
         } else {
             warn!("{pkg_name}: no executable found to link into the bin directory");
