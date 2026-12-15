@@ -1256,6 +1256,13 @@ fn is_other_download(installed: &InstalledPackage, url: &str) -> bool {
         .is_some_and(|from| !from.is_empty() && from != url)
 }
 
+/// Whether `installed` recorded a checksum other than the declared `bsum`.
+/// An install that recorded none is not known to differ.
+fn is_other_checksum(installed: &InstalledPackage, bsum: Option<&str>) -> bool {
+    bsum.zip(installed.checksum.as_deref())
+        .is_some_and(|(want, have)| !want.trim().eq_ignore_ascii_case(have))
+}
+
 /// Adds a URL package to the diff by how it compares with what is installed.
 fn push_url_status(
     url_pkg: &UrlPackage,
@@ -1309,7 +1316,10 @@ fn check_url_package_status(
     .cloned();
 
     if let Some(existing) = installed {
-        if url_pkg.version != existing.version || is_other_download(&existing, &url_pkg.url) {
+        if url_pkg.version != existing.version
+            || is_other_download(&existing, &url_pkg.url)
+            || is_other_checksum(&existing, pkg.bsum.as_deref())
+        {
             let target = create_url_install_target(url_pkg, pkg, Some(existing));
             Ok(UrlPackageStatus::ToUpdate(target))
         } else {

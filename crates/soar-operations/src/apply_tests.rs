@@ -2267,3 +2267,55 @@ async fn an_install_of_the_declared_url_under_an_older_family_is_in_sync() {
     assert!(diff.to_install.is_empty() && diff.to_update.is_empty());
     assert_eq!(diff.in_sync.len(), 1);
 }
+
+#[tokio::test]
+async fn an_install_of_the_declared_url_with_another_checksum_is_updated() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/files/foo-1.0.AppImage";
+    for (family, checksum) in [
+        ("example.com.files.foo-1.0.appimage", "aa"),
+        ("example.com.files", "aa"),
+    ] {
+        let id = fx
+            .ctx
+            .diesel_core_db()
+            .unwrap()
+            .with_conn(|conn| {
+                CoreRepository::insert(
+                    conn,
+                    &NewPackage {
+                        repo_name: "local",
+                        pkg_name: "foo",
+                        pkg_family: Some(family),
+                        version: "1.0",
+                        checksum: Some(checksum),
+                        download_url: Some(url),
+                        installed_path: "/packages/foo",
+                        installed_date: "2026-12-12 00:00:00",
+                        profile: "default",
+                        is_installed: true,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let declared_with = |bsum: &str| {
+            ResolvedPackage {
+                url: Some(url.to_owned()),
+                bsum: Some(bsum.to_owned()),
+                ..declared(None)
+            }
+        };
+
+        let same = diff_of(&fx, declared_with("AA")).await;
+        assert_eq!(same.in_sync.len(), 1, "{family}");
+        let other = diff_of(&fx, declared_with("bb")).await;
+        assert_eq!(other.to_update.len(), 1, "{family}");
+
+        fx.ctx
+            .diesel_core_db()
+            .unwrap()
+            .with_conn(|conn| CoreRepository::delete(conn, id))
+            .unwrap();
+    }
+}
