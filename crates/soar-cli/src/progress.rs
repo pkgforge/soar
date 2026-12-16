@@ -15,7 +15,7 @@ use soar_events::{
     UpdateCleanupStage, VerifyStage,
 };
 
-use crate::utils::{Colored, color_enabled, display_settings, progress_enabled};
+use crate::utils::{Colored, color_enabled, display_settings, errln, progress_enabled};
 
 /// Shared MultiProgress instance for suspend/stop from other modules.
 static MULTI: LazyLock<Arc<MultiProgress>> = LazyLock::new(|| Arc::new(MultiProgress::new()));
@@ -423,7 +423,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                                 pb.finish_and_clear();
                             }
                             MULTI.suspend(|| {
-                                eprintln!(
+                                errln!(
                                     " {} {}: {}",
                                     Colored(Cyan, "⚙"),
                                     Colored(Cyan, &pkg_name),
@@ -516,7 +516,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                                 "synced"
                             };
                             MULTI.suspend(|| {
-                                eprintln!(
+                                errln!(
                                     " {} {}: {}",
                                     Colored(Green, "✓"),
                                     Colored(Cyan, &repo_name),
@@ -578,7 +578,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     set_fetches.remove(&op_id);
                     if !remove_ops.remove(&op_id) {
                         MULTI.suspend(|| {
-                            eprintln!(
+                            errln!(
                                 " {} {}: {}",
                                 Colored(Green, "✓"),
                                 Colored(Cyan, &pkg_name),
@@ -599,7 +599,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     remove_ops.remove(&op_id);
                     set_fetches.remove(&op_id);
                     MULTI.suspend(|| {
-                        eprintln!(
+                        errln!(
                             " {} {}: {}",
                             Colored(Red, "✗"),
                             Colored(Cyan, &pkg_name),
@@ -625,10 +625,10 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     MULTI.suspend(|| {
                         match level {
                             LogLevel::Error => {
-                                eprintln!(" {} {}", Colored(Red, "✗"), Colored(Red, &message))
+                                errln!(" {} {}", Colored(Red, "✗"), Colored(Red, &message))
                             }
-                            LogLevel::Warning => eprintln!(" {} {}", Colored(Yellow, "!"), message),
-                            LogLevel::Info => eprintln!(" {message}"),
+                            LogLevel::Warning => errln!(" {} {}", Colored(Yellow, "!"), message),
+                            LogLevel::Info => errln!(" {message}"),
                             LogLevel::Debug => {}
                         }
                     });

@@ -1,3 +1,5 @@
+use std::io::Write as _;
+
 use nu_ansi_term::Color::{Blue, Magenta, Red, Yellow};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::{
@@ -140,11 +142,12 @@ impl Drop for SuspendingWriter {
         let use_stderr = self.use_stderr;
         let output = output.to_string();
         crate::progress::suspend(|| {
-            if use_stderr {
-                eprintln!("{}", output);
+            let written = if use_stderr {
+                writeln!(std::io::stderr(), "{output}")
             } else {
-                println!("{}", output);
-            }
+                writeln!(std::io::stdout(), "{output}")
+            };
+            crate::utils::ignore_broken_pipe(written);
         });
     }
 }

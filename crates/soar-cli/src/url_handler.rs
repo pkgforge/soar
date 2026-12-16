@@ -25,7 +25,7 @@ use tracing::info;
 
 use crate::{
     install::install_packages,
-    utils::{Colored, interactive_ask, is_yes, json_enabled},
+    utils::{Colored, interactive_ask, is_yes, json_enabled, outln},
 };
 
 const MAX_URL_LEN: usize = 512;
@@ -285,10 +285,10 @@ pub async fn handle(ctx: &SoarContext, url: Option<String>, register_only: bool)
     // Printed rather than logged: this is the context for the prompt below, and
     // `--quiet` or `--json` would filter it out while leaving the prompt behind.
     // The browser never says which page sent the link, so it claims no more.
-    println!("\n{}\n", Colored(Blue, "Install request from a link"));
-    println!("    {}\n", Colored(Yellow, &spec));
-    println!("A page you opened asked for this, rather than you typing it.");
-    println!("Continue only if you trust where the link came from.");
+    outln!("\n{}\n", Colored(Blue, "Install request from a link"));
+    outln!("    {}\n", Colored(Yellow, &spec));
+    outln!("A page you opened asked for this, rather than you typing it.");
+    outln!("Continue only if you trust where the link came from.");
 
     let answer = interactive_ask(&format!("\nInstall {spec}? [y/N]: "))?;
     if !is_yes(&answer) {

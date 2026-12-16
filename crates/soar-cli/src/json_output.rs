@@ -14,6 +14,8 @@ use soar_core::{
 };
 use soar_operations::{ApplyDiff, InstalledEntry, PackageListEntry, SearchEntry, UpdateInfo};
 
+use crate::utils::outln;
+
 /// A package as published by a repository.
 #[derive(Serialize)]
 pub struct PackageJson {
@@ -288,6 +290,6 @@ impl<T: Serialize> Listing<T> {
 pub fn emit<T: Serialize>(value: &T) -> SoarResult<()> {
     let json = serde_json::to_string(value)
         .map_err(|err| SoarError::Custom(format!("serializing JSON output: {err}")))?;
-    println!("{json}");
+    outln!("{json}");
     Ok(())
 }

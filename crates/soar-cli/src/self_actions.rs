@@ -19,7 +19,7 @@ use tracing::{debug, error, info};
 use crate::{
     cli::SelfAction,
     progress::{create_download_job, handle_download_progress},
-    utils::confirm_action,
+    utils::{confirm_action, errln, outln},
 };
 
 pub async fn process_self_action(action: &SelfAction) -> SoarResult<()> {
@@ -89,14 +89,14 @@ pub async fn process_self_action(action: &SelfAction) -> SoarResult<()> {
 
                 if let Some(body) = release.body() {
                     if !body.is_empty() {
-                        println!("\nRelease Notes for {}:\n", new_version);
-                        println!("{}", body);
-                        println!();
+                        outln!("\nRelease Notes for {}:\n", new_version);
+                        outln!("{}", body);
+                        outln!();
                     } else {
-                        println!("No release notes available for this update.");
+                        outln!("No release notes available for this update.");
                     }
                 } else {
-                    println!("No release notes available for this update.");
+                    outln!("No release notes available for this update.");
                 }
 
                 if !yes && !confirm_action(&format!("Update to {new_version}?"))? {
@@ -187,7 +187,7 @@ pub async fn process_self_action(action: &SelfAction) -> SoarResult<()> {
                     }
                 }
             } else {
-                eprintln!("No updates found.");
+                errln!("No updates found.");
             }
         }
         SelfAction::Uninstall => {

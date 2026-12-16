@@ -1,6 +1,6 @@
 use std::{
     fmt::Display,
-    io::{BufRead, Write},
+    io::{self, BufRead, Write},
     sync::{LazyLock, RwLock},
 };
 
@@ -89,16 +89,58 @@ pub fn json_enabled() -> bool {
     *JSON.read().unwrap()
 }
 
+/// Drops output that a closed pipe refused, as stdout is once `head` has read
+/// enough. The command still finishes its work, since stopping part way
+/// through an install would leave it half done. Any other write error panics,
+/// as it does in `println!`.
+pub fn ignore_broken_pipe(result: io::Result<()>) {
+    if let Err(err) = result
+        && err.kind() != io::ErrorKind::BrokenPipe
+    {
+        panic!("failed printing output: {err}");
+    }
+}
+
+/// Prints a line to stdout as `println!` does, but drops it once the reader has
+/// closed the pipe. See [`ignore_broken_pipe`].
+macro_rules! outln {
+    () => {
+        $crate::utils::outln!("")
+    };
+    ($($arg:tt)*) => {
+        $crate::utils::ignore_broken_pipe(std::io::Write::write_fmt(
+            &mut std::io::stdout(),
+            format_args!("{}\n", format_args!($($arg)*)),
+        ))
+    };
+}
+pub(crate) use outln;
+
+/// Prints a line to stderr as `eprintln!` does, but drops it once the reader
+/// has closed the pipe. See [`ignore_broken_pipe`].
+macro_rules! errln {
+    () => {
+        $crate::utils::errln!("")
+    };
+    ($($arg:tt)*) => {
+        $crate::utils::ignore_broken_pipe(std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("{}\n", format_args!($($arg)*)),
+        ))
+    };
+}
+pub(crate) use errln;
+
 /// Prints `ques` and reads one line of answer from stdin, trimmed.
 ///
 /// A closed stdin is an error rather than an empty answer, so a prompt that
-/// repeats until it gets a valid answer stops instead of spinning.
+/// repeats until it gets a valid answer stops instead of spinning. A prompt
+/// that cannot be shown is an error too, so nothing is answered unseen.
 pub fn interactive_ask(ques: &str) -> SoarResult<String> {
-    print!("{ques}");
-
-    std::io::stdout()
-        .flush()
-        .with_context(|| "flushing stdout stream".to_string())?;
+    let mut stdout = std::io::stdout();
+    write!(stdout, "{ques}")
+        .and_then(|()| stdout.flush())
+        .with_context(|| "writing a prompt to stdout".to_string())?;
 
     read_answer(&mut std::io::stdin().lock())
 }

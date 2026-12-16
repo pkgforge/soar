@@ -50,3 +50,15 @@ fn a_missing_package_fails_the_command() {
     let err = check_requested("not done", 3, 1).unwrap_err().to_string();
     assert!(err.contains("not done: 3 failed, 1 not found"), "{err}");
 }
+
+#[test]
+fn a_closed_pipe_drops_output_without_a_panic() {
+    ignore_broken_pipe(Ok(()));
+    ignore_broken_pipe(Err(io::ErrorKind::BrokenPipe.into()));
+}
+
+#[test]
+#[should_panic(expected = "failed printing output")]
+fn other_output_errors_still_panic() {
+    ignore_broken_pipe(Err(io::ErrorKind::StorageFull.into()));
+}

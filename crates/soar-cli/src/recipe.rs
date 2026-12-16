@@ -17,7 +17,10 @@ use soar_recipe::{
     verify::verify,
 };
 
-use crate::cli::RecipeAction;
+use crate::{
+    cli::RecipeAction,
+    utils::{errln, outln},
+};
 
 /// Runs a `soar recipe` command.
 pub fn handle_recipe_action(action: RecipeAction) -> SoarResult<()> {
@@ -43,7 +46,7 @@ pub fn handle_recipe_action(action: RecipeAction) -> SoarResult<()> {
                 .map_err(|e| SoarError::Custom(format!("writing the index: {e}")))?;
             match output {
                 Some(path) => write_index(&path, &json)?,
-                None => println!("{json}"),
+                None => outln!("{json}"),
             }
             Ok(())
         }
@@ -124,7 +127,7 @@ fn run_verify(root: &Path, jobs: usize, packages: Vec<String>) -> SoarResult<()>
         let pin = recipe.pins.first().ok_or("nothing is pinned")?;
         let problems = verify(pin)?;
         if problems.is_empty() {
-            println!("{name}: {} matches its pin", pin.version);
+            outln!("{name}: {} matches its pin", pin.version);
             return Ok(());
         }
         Err(format!(
@@ -170,7 +173,7 @@ fn in_parallel(
                         break;
                     };
                     if let Err(message) = work(name) {
-                        eprintln!("error: {name}: {message}");
+                        errln!("error: {name}: {message}");
                         if message.contains(RATE_LIMITED) {
                             limited.store(true, Ordering::Relaxed);
                         }
@@ -186,7 +189,7 @@ fn in_parallel(
     let mut failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
     let tried = next.load(Ordering::Relaxed).min(packages.len());
     if limited.load(Ordering::Relaxed) && tried < packages.len() {
-        eprintln!(
+        errln!(
             "stopped, with {} packages not tried",
             packages.len() - tried
         );
@@ -206,15 +209,15 @@ fn report(name: &str, outcome: &Outcome) {
     match outcome {
         Outcome::Current {
             version,
-        } => println!("{name}: {version} is pinned"),
+        } => outln!("{name}: {version} is pinned"),
         Outcome::Pinned {
             version,
             path,
             replaced,
         } => {
-            println!("{name}: pinned {version} in {}", path.display());
+            outln!("{name}: pinned {version} in {}", path.display());
             for old in replaced {
-                println!(
+                outln!(
                     "{name}: removed {}, whose URL now serves {version}",
                     old.display()
                 );
@@ -231,13 +234,13 @@ fn run_check(root: &Path, strict: bool, packages: &[String]) -> SoarResult<()> {
     errors.extend(report.errors);
     report.warnings.extend(stale_interfaces(root));
     for warning in &report.warnings {
-        eprintln!("warning: {warning}");
+        errln!("warning: {warning}");
     }
     for error in &errors {
-        eprintln!("error: {error}");
+        errln!("error: {error}");
     }
     let failed = errors.len() + if strict { report.warnings.len() } else { 0 };
-    eprintln!(
+    errln!(
         "{} packages, {} errors, {} warnings",
         repo.recipes.len(),
         errors.len(),
@@ -296,7 +299,7 @@ fn load(root: &Path, only: &[String]) -> SoarResult<Repo> {
 /// Prints `problems` and returns the error that stops the command.
 fn fail(problems: &[Problem]) -> SoarError {
     for problem in problems {
-        eprintln!("error: {problem}");
+        errln!("error: {problem}");
     }
     SoarError::Custom(format!("{} problems", problems.len()))
 }

@@ -268,8 +268,10 @@ pub async fn apply_packages(
     }
 
     if !yes {
-        print!("\nProceed? [y/N] ");
-        io::stdout().flush().ok();
+        let mut stdout = io::stdout();
+        write!(stdout, "\nProceed? [y/N] ")
+            .and_then(|()| stdout.flush())
+            .map_err(|err| SoarError::Custom(format!("writing a prompt to stdout: {err}")))?;
         let mut input = String::new();
         io::stdin().read_line(&mut input).ok();
         if !input.trim().eq_ignore_ascii_case("y") {
