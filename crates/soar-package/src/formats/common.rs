@@ -300,7 +300,12 @@ fn desktop_command(install_dir: &Path, old: &str, bin_path: &str, pkg_name: &str
 /// when the group has none. A class that a desktop entry cannot hold as it
 /// is leaves `content` unchanged.
 pub(crate) fn with_wm_class(content: &str, class: &str) -> String {
-    if class.is_empty() || class.contains(|c: char| c.is_control() || c == '\\') {
+    // A parser drops the spaces around a value, so such a class cannot be
+    // written as it is.
+    if class.is_empty()
+        || class.trim() != class
+        || class.contains(|c: char| c.is_control() || c == '\\')
+    {
         return content.to_owned();
     }
     let lines: Vec<&str> = content.split_inclusive('\n').collect();
@@ -353,12 +358,17 @@ fn applications_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether one of `dirs` has an entry with the file name `class`. A desktop
-/// matches the windows of `class` to that entry already, and a
-/// `StartupWMClass` claim would take them from it.
+/// Whether one of `dirs` has an entry with the file name `class`, or with
+/// the lowercase form a desktop also tries. A desktop matches the windows of
+/// `class` to that entry already, and a `StartupWMClass` claim would take
+/// them from it.
 pub(crate) fn named_elsewhere(class: &str, dirs: &[PathBuf]) -> bool {
-    dirs.iter()
-        .any(|dir| dir.join(format!("{class}.desktop")).exists())
+    let canonical = class.to_ascii_lowercase().replace(' ', "-");
+    dirs.iter().any(|dir| {
+        [class, canonical.as_str()]
+            .iter()
+            .any(|name| dir.join(format!("{name}.desktop")).exists())
+    })
 }
 
 /// Creates a symlink for a desktop file with modified fields.

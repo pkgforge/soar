@@ -778,7 +778,7 @@ fn an_entry_keeps_its_own_wm_class() {
 #[test]
 fn a_wm_class_is_only_added_where_it_can_be_written() {
     let entry = "[Desktop Entry]\nName=A\n";
-    for class in ["", "a\nExec=evil", "a\\b"] {
+    for class in ["", "a\nExec=evil", "a\\b", " a", "a "] {
         assert_eq!(with_wm_class(entry, class), entry);
     }
     assert_eq!(with_wm_class("Name=A\n", "a"), "Name=A\n");
@@ -806,6 +806,9 @@ fn a_class_another_entry_is_named_after_is_taken() {
     let dirs = [dir.path().join("missing"), dir.path().to_path_buf()];
 
     assert!(named_elsewhere("editor", &dirs));
+    assert!(named_elsewhere("Editor", &dirs));
+    fs::write(dir.path().join("éditor.desktop"), "").unwrap();
+    assert!(!named_elsewhere("Éditor", &dirs));
     assert!(!named_elsewhere("org.example.Editor", &dirs));
 }
 
