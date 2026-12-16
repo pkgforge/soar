@@ -73,7 +73,7 @@ When you run `soar use <package>`, soar:
 2. Prompts you to select a variant when several are installed.
 3. Marks the selected variant active in the database and the others inactive.
 4. Removes the links of the other variants: commands, manual pages, completions, desktop entries and icons.
-5. Links the primary binary and every provides symlink (for example `cat`, `ls`, `chmod`) of the selected variant. If a regular file already has the name of a command, Soar leaves the file in place and does not link that command.
+5. Links the primary binary and every provides symlink (for example `cat`, `ls`, `chmod`) of the selected variant. If a regular file, or a link that Soar does not own, already has the name of a command, Soar leaves it in place and does not link that command. Soar replaces such a link only when its target is missing.
 6. Links the desktop entries and icons of the selected variant, when desktop integration is on for it.
 
 The steps below walk through the interactive selection.
@@ -161,7 +161,7 @@ With `--system`, these links are in `/usr/local/share/applications` and
 `/usr/local/share/icons/hicolor`.
 
 ::: warning Switching affects every provided binary
-Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously. Only a command whose name a regular file already has stays as it is.
+Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously. Only a command whose name a regular file or a link that Soar does not own already has stays as it is.
 :::
 
 ## Practical Examples
