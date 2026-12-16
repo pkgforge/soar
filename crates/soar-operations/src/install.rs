@@ -29,7 +29,7 @@ use soar_core::{
         onelf_sets,
         query::PackageQuery,
         remove::make_tree_writable,
-        update::{remove_old_versions, remove_old_versions_with, remove_replaced_build},
+        update::{remove_old_versions_with, remove_replaced_build},
         url::UrlPackage,
     },
 };
@@ -263,6 +263,12 @@ fn resolve_synthetic_target(
         })?
         .into_iter()
         .map(Into::into)
+        .filter(|ip: &InstalledPackage| {
+            match (&ip.pkg_family, &package.pkg_family) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (a, b) => a == b,
+            }
+        })
         .collect();
 
     // Releases of one URL share a family, and old ones can stay installed.
@@ -272,21 +278,21 @@ fn resolve_synthetic_target(
         .iter()
         .filter(|ip| ip.is_installed)
         .min_by_key(|ip| {
-            let same_family = ip.pkg_family == package.pkg_family;
             (
                 ip.download_url.as_deref() != Some(package.download_url.as_str()),
-                !(same_family && ip.version == package.version),
-                !same_family,
+                ip.version != package.version,
                 ip.unlinked,
             )
         });
+    if let Some(installed) = installed_pkg {
+        package.pkg_family = installed.pkg_family.clone();
+    }
 
     let same_identity = |ip: &InstalledPackage| {
-        ip.pkg_family == package.pkg_family
-            && match (&ip.pkg_id, &package.pkg_id) {
-                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                (a, b) => a == b,
-            }
+        match (&ip.pkg_id, &package.pkg_id) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (a, b) => a == b,
+        }
     };
 
     if let Some(installed) = installed_pkg
@@ -904,15 +910,11 @@ fn cleanup(
         return Ok(());
     }
     let clean = || {
-        if mode != InstallMode::Install {
-            // A new layout of the same version has the same identity.
-            // Recording did not unlink its predecessor, but cleanup can
-            // still remove that directory while a command is shadowed.
-            let bin = config.get_bin_path()?;
-            remove_old_versions_with(pkg, db, false, config, |dir| retire_commands(&bin, dir))?;
-        } else {
-            remove_old_versions(pkg, db, false, config)?;
-        }
+        // A new layout of the same version has the same identity.
+        // Recording did not unlink its predecessor, but cleanup can still
+        // remove that directory while a command is shadowed.
+        let bin = config.get_bin_path()?;
+        remove_old_versions_with(pkg, db, false, config, |dir| retire_commands(&bin, dir))?;
         if let Some(existing) = &target.existing_install {
             remove_stale_links(&config.get_bin_path()?, Path::new(&existing.installed_path));
         }
@@ -1224,10 +1226,11 @@ async fn install_single_package(
     let replaced = target.existing_install.as_ref().filter(|e| e.is_installed);
     // Every publisher in an apply or update batch shares the journal.
     // Even a target without a family can retire a hidden command. An install
-    // beside kept versions replaces no install that would put back the
-    // command it takes.
+    // beside kept versions or another family replaces no install that would
+    // put back the command it takes.
     let mut pending_commands =
-        (mode != InstallMode::Install || target.keep_others).then(PendingCommands::default);
+        (mode != InstallMode::Install || target.keep_others || replaced.is_none())
+            .then(PendingCommands::default);
     let mut kept_links = replaced
         .filter(|_| pending_commands.is_none())
         .map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
@@ -1450,9 +1453,9 @@ async fn install_single_package(
 
     installer.keep_downloaded_checksum(downloaded_checksum);
 
-    if pending_commands.is_some() {
-        installer.on_command_retirement(retire_commands);
-    }
+    // Another target's journal can still hold a command of an install this
+    // record deactivates.
+    installer.on_command_retirement(retire_commands);
     let recorded = installer
         .record(
             unlinked,

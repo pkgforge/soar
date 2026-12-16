@@ -245,6 +245,10 @@ token in the URL does not show in the package list. The name comes from the
 path of the URL, not from the query. Use `--name` to give such a package a
 better name.
 
+A URL with another identity installs as another package, even when it gives
+the same name. The new install runs, and the other one stays installed.
+[`soar use`](./use.md) switches between them.
+
 ### Local file
 
 You can install a file that is already on disk. Soar copies it into its packages directory. The path must look like a path, so a file in the current directory is written as `./file`.
