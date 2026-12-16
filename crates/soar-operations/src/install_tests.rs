@@ -1103,6 +1103,15 @@ fn keeping_asks_for_the_version_being_installed() {
 
 #[tokio::test]
 async fn a_failed_kept_install_leaves_the_working_command() {
+    a_failed_install_leaves_the_working_command(true, None).await;
+}
+
+#[tokio::test]
+async fn a_failed_install_of_another_family_leaves_the_working_command() {
+    a_failed_install_leaves_the_working_command(false, Some("other")).await;
+}
+
+async fn a_failed_install_leaves_the_working_command(keep_others: bool, pkg_family: Option<&str>) {
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");
     let packages = root.path().join("packages");
@@ -1127,12 +1136,13 @@ async fn a_failed_kept_install_leaves_the_working_command() {
             pkg_name: "tool".into(),
             version: "2.0".into(),
             repo_name: "local".into(),
+            pkg_family: pkg_family.map(Into::into),
             download_url: format!("file://{}", source.display()),
             desktop_integration: Some(false),
             ..Default::default()
         },
         profile: Some("default".into()),
-        keep_others: true,
+        keep_others,
         portable_home: Some(not_a_dir.display().to_string()),
         ..Default::default()
     };
@@ -1151,6 +1161,131 @@ async fn a_failed_kept_install_leaves_the_working_command() {
 
     assert!(result.is_err(), "the install was expected to fail");
     assert_eq!(fs::read_link(bin.join("tool")).unwrap(), old.join("tool"));
+}
+
+#[tokio::test]
+async fn a_reinstall_retires_the_commands_another_install_shadows() {
+    a_shadowed_command_is_retired_by_a_reinstall_beside("2.0").await;
+}
+
+#[tokio::test]
+async fn a_new_layout_of_a_version_retires_the_commands_another_install_shadows() {
+    a_shadowed_command_is_retired_by_a_reinstall_beside("1.0").await;
+}
+
+async fn a_shadowed_command_is_retired_by_a_reinstall_beside(active_version: &str) {
+    let elf = || {
+        let mut bytes = [0u8; 809];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes
+    };
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let packages = root.path().join("packages");
+    let source = root.path().join("tool");
+    let package = Package {
+        pkg_name: "tool".into(),
+        version: "1.0".into(),
+        repo_name: "local".into(),
+        download_url: format!("file://{}", source.display()),
+        desktop_integration: Some(false),
+        ..Default::default()
+    };
+    let old = packages.join(install_dir_name(&package));
+    let active = packages.join(format!("tool-{active_version}-abc"));
+    let shadow = packages.join("legacy-1.0-abc");
+    let mut rows = vec![(active_version, &active, false)];
+    if active_version != "1.0" {
+        rows.push(("1.0", &old, true));
+    }
+    for (dir, name) in [(&old, "tool"), (&active, "legacy"), (&shadow, "legacy")] {
+        if rows.iter().any(|(_, row, _)| *row == dir) || *dir == shadow {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(name), elf()).unwrap();
+        }
+    }
+    fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(active.join("legacy"), bin.join("legacy")).unwrap();
+    fs::write(&source, elf()).unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    for (version, dir, unlinked) in rows {
+        let path = dir.display().to_string();
+        db.with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &soar_db::models::core::NewPackage {
+                    repo_name: "local",
+                    pkg_name: "tool",
+                    version,
+                    installed_path: &path,
+                    installed_date: "2026-06-05 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    unlinked,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    }
+    let existing_install: Option<InstalledPackage> = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(
+                conn,
+                None,
+                Some("tool"),
+                None,
+                Some("1.0"),
+                None,
+                None,
+                None,
+                None,
+            )
+        })
+        .unwrap()
+        .into_iter()
+        .map(Into::into)
+        .next();
+    let mut config = Config::default_config_for_mode(&["none"], false);
+    config.bin_path = Some(bin.display().to_string());
+    config.profile.get_mut("default").unwrap().packages_path = Some(packages.display().to_string());
+    let target = InstallTarget {
+        package,
+        existing_install,
+        profile: Some("default".into()),
+        ..Default::default()
+    };
+    let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
+    let mut shadowing = PendingCommands::default();
+    link_commands(
+        &shadow,
+        &bin,
+        None,
+        "legacy",
+        "1.0",
+        None,
+        None,
+        None,
+        None,
+        Some(&mut shadowing),
+    )
+    .unwrap();
+
+    install_single_package(
+        &ctx,
+        &target,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Install,
+    )
+    .await
+    .unwrap();
+    cleanup(InstallMode::Install, &target, &db, &ctx).unwrap();
+    drop(shadowing);
+
+    assert!(!bin.join("legacy").is_symlink());
 }
 
 #[test]
