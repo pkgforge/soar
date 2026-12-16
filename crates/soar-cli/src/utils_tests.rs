@@ -66,5 +66,7 @@ fn other_output_errors_still_panic() {
 #[test]
 fn a_prompt_is_refused_once_output_was_lost() {
     ignore_broken_pipe(Err(io::ErrorKind::BrokenPipe.into()));
-    assert!(interactive_ask("Proceed? ").is_err());
+    let mut shown = Vec::new();
+    assert!(ask("Proceed? ", &mut shown, &mut "y\n".as_bytes()).is_err());
+    assert!(shown.is_empty());
 }

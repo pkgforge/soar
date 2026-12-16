@@ -141,25 +141,35 @@ macro_rules! errln {
 }
 pub(crate) use errln;
 
-/// Prints `ques` and reads one line of answer from stdin, trimmed.
-///
-/// A closed stdin is an error rather than an empty answer, so a prompt that
-/// repeats until it gets a valid answer stops instead of spinning. A prompt
-/// that cannot be shown is an error too, so nothing is answered unseen. For
-/// the same reason, a prompt after output was dropped is an error, since the
-/// plan or list that the answer refers to may be missing.
-pub fn interactive_ask(ques: &str) -> SoarResult<String> {
+/// Fails once output was dropped, since the user may not have seen the plan
+/// or list that a prompt refers to. Call it before asking anything.
+pub fn ensure_output_shown() -> SoarResult<()> {
     if OUTPUT_LOST.load(Ordering::Relaxed) {
         return Err(SoarError::Custom(
             "output was lost to a closed pipe, so the prompt cannot be answered".into(),
         ));
     }
-    let mut stdout = std::io::stdout();
-    write!(stdout, "{ques}")
-        .and_then(|()| stdout.flush())
+    Ok(())
+}
+
+/// Prints `ques` and reads one line of answer from stdin, trimmed.
+///
+/// A closed stdin is an error rather than an empty answer, so a prompt that
+/// repeats until it gets a valid answer stops instead of spinning. A prompt
+/// that cannot be shown is an error too, so nothing is answered unseen. For
+/// the same reason, a prompt after output was dropped is an error. See
+/// [`ensure_output_shown`].
+pub fn interactive_ask(ques: &str) -> SoarResult<String> {
+    ask(ques, &mut std::io::stdout(), &mut std::io::stdin().lock())
+}
+
+fn ask(ques: &str, output: &mut impl Write, input: &mut impl BufRead) -> SoarResult<String> {
+    ensure_output_shown()?;
+    write!(output, "{ques}")
+        .and_then(|()| output.flush())
         .with_context(|| "writing a prompt to stdout".to_string())?;
 
-    read_answer(&mut std::io::stdin().lock())
+    read_answer(input)
 }
 
 fn read_answer(input: &mut impl BufRead) -> SoarResult<String> {

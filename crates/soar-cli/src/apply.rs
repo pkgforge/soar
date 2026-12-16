@@ -26,7 +26,8 @@ use crate::{
     json_output::{self, ApplyDiffJson},
     progress::create_wait_job,
     utils::{
-        Colored, Icons, check_requested, display_settings, icon_or, json_enabled, progress_enabled,
+        Colored, Icons, check_requested, display_settings, ensure_output_shown, icon_or,
+        json_enabled, progress_enabled,
     },
 };
 
@@ -268,6 +269,7 @@ pub async fn apply_packages(
     }
 
     if !yes {
+        ensure_output_shown()?;
         let mut stdout = io::stdout();
         write!(stdout, "\nProceed? [y/N] ")
             .and_then(|()| stdout.flush())
