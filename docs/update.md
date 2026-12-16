@@ -165,6 +165,16 @@ Soar decides what to update to in this order.
 A feed that cannot be resolved at all, because the tag it names was deleted,
 falls through to the release source rather than leaving the package stuck.
 
+The update keeps the name and family that the package was installed under, even
+when the feed or the release is on another host. It replaces the installed
+release. With `--keep`, the installed release stays when the new version is a
+different one. An update from the release source takes the
+release tag as its version, without a leading `v`. An update from the feed does
+the same when the new artifact is an asset of a forge release with a tag such
+as `v1.2.3`. Otherwise it takes the version in the artifact's filename, or else
+the build date of the artifact, such as `20261209`. When the feed gives
+neither, the installed version stays.
+
 ::: tip
 Checking a release uses the forge's API, which is rate limited. GitHub's limit
 of 60 requests an hour is the one you are likely to meet; setting

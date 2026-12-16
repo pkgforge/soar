@@ -19,7 +19,7 @@ use soar_core::{
         install::{InstallTarget, ZsyncSeed},
         local::LocalPackage,
         query::PackageQuery,
-        release_source::{ReleaseSource, run_version_command},
+        release_source::{ReleaseSource, run_version_command, version_from_release_url},
         update_info::{self, UpdateInfo as ArtifactUpdateInfo},
         url::UrlPackage,
     },
@@ -822,7 +822,8 @@ fn check_release(
     )?;
     updated.size = release.size;
 
-    let package = updated.to_package();
+    let mut package = updated.to_package();
+    package.pkg_family = pkg.pkg_family.clone();
     let Some(existing) = local_replacement(pkg, &package, ctx, |_| true)? else {
         return Ok(None);
     };
@@ -915,19 +916,21 @@ fn plan_feed_update(
         return Ok(FeedOutcome::NoUpdate);
     }
 
-    // The checksum already settled that this is a different artifact, so the
-    // version is only a label for it. Rolling builds keep one version across
-    // every build, and refusing to update those would leave a package pinned
-    // to whichever build happened to be installed first.
-    let new_version =
-        update_info::version_from_feed(target.filename.as_deref(), target.mtime.as_deref())
-            .unwrap_or_else(|| pkg.version.clone());
-
     // The feed's own location is what the new artifact is fetched from, so a
     // release that renamed its file is still followed.
     let artifact_url = target
         .artifact_url(&zsync_url)
         .unwrap_or_else(|| pkg.download_url.clone().unwrap_or_default());
+
+    // The checksum already settled that this is a different artifact, so the
+    // version is only a label for it. Rolling builds keep one version across
+    // every build, and refusing to update those would leave a package pinned
+    // to whichever build happened to be installed first.
+    let new_version = version_from_release_url(&artifact_url)
+        .or_else(|| {
+            update_info::version_from_feed(target.filename.as_deref(), target.mtime.as_deref())
+        })
+        .unwrap_or_else(|| pkg.version.clone());
     let mut updated = UrlPackage::from_remote(
         &artifact_url,
         Some(&pkg.pkg_name),
@@ -936,7 +939,8 @@ fn plan_feed_update(
         pkg.pkg_id.as_deref(),
     )?;
     updated.size = Some(target.length);
-    let package = updated.to_package();
+    let mut package = updated.to_package();
+    package.pkg_family = pkg.pkg_family.clone();
 
     let Some(existing) = local_replacement(pkg, &package, ctx, |row| {
         // The selected artifact was already checked above.
