@@ -5,8 +5,8 @@ use tempfile::TempDir;
 
 use super::{
     create_portable_link, desktop_command, desktop_entry_name, exec_line, integrate_package,
-    integrate_pending_package, managed_icon_name, named_elsewhere, setup_portable_dir,
-    symlink_desktop_with_config, symlink_icon_with_mode, with_wm_class,
+    integrate_pending_package, managed_icon_name, setup_portable_dir, symlink_desktop_with_config,
+    symlink_icon_with_mode, with_wm_class,
 };
 use crate::traits::PackageExt;
 
@@ -797,19 +797,6 @@ fn an_indented_group_header_still_bounds_the_desktop_entry() {
         with_wm_class("  [Desktop Entry]\nName=A\n", "a"),
         "  [Desktop Entry]\nName=A\nStartupWMClass=a\n"
     );
-}
-
-#[test]
-fn a_class_another_entry_is_named_after_is_taken() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("editor.desktop"), "").unwrap();
-    let dirs = [dir.path().join("missing"), dir.path().to_path_buf()];
-
-    assert!(named_elsewhere("editor", &dirs));
-    assert!(named_elsewhere("Editor", &dirs));
-    fs::write(dir.path().join("éditor.desktop"), "").unwrap();
-    assert!(!named_elsewhere("Éditor", &dirs));
-    assert!(!named_elsewhere("org.example.Editor", &dirs));
 }
 
 /// Integrates a package whose binary has `magic` and which ships an entry

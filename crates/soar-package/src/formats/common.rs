@@ -346,31 +346,6 @@ pub(crate) fn with_wm_class(content: &str, class: &str) -> String {
     out
 }
 
-/// The applications directories that desktops read entries from.
-fn applications_dirs() -> Vec<PathBuf> {
-    let data_dirs = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|dirs| !dirs.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
-    std::iter::once(soar_utils::path::xdg_data_home())
-        .chain(data_dirs.split(':').map(PathBuf::from))
-        .map(|dir| dir.join("applications"))
-        .collect()
-}
-
-/// Whether one of `dirs` has an entry with the file name `class`, or with
-/// the lowercase form a desktop also tries. A desktop matches the windows of
-/// `class` to that entry already, and a `StartupWMClass` claim would take
-/// them from it.
-pub(crate) fn named_elsewhere(class: &str, dirs: &[PathBuf]) -> bool {
-    let canonical = class.to_ascii_lowercase().replace(' ', "-");
-    dirs.iter().any(|dir| {
-        [class, canonical.as_str()]
-            .iter()
-            .any(|name| dir.join(format!("{name}.desktop")).exists())
-    })
-}
-
 /// Creates a symlink for a desktop file with modified fields.
 ///
 /// Updates the Exec and TryExec fields in the desktop file to point to the
@@ -384,7 +359,7 @@ pub(crate) fn named_elsewhere(class: &str, dirs: &[PathBuf]) -> bool {
 /// Soar links the entry under a new name. A desktop that finds no
 /// `StartupWMClass` in an entry matches a window to it by its file name, so
 /// an entry without one gets `StartupWMClass` set to its upstream name
-/// (`wm_class`), unless another entry already has that name.
+/// (`wm_class`).
 ///
 /// # Arguments
 ///
@@ -464,8 +439,7 @@ pub fn symlink_desktop_with_config<P: AsRef<Path>, Q: AsRef<Path>, T: PackageExt
             })
             .to_string()
     };
-    let final_content = match wm_class.filter(|class| !named_elsewhere(class, &applications_dirs()))
-    {
+    let final_content = match wm_class {
         Some(class) => with_wm_class(&final_content, class),
         None => final_content,
     };
