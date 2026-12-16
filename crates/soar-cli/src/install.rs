@@ -10,10 +10,12 @@ use tracing::{debug, error, info, warn};
 use crate::{
     progress::create_wait_job,
     utils::{
-        Colored, Icons, ask_target_action, display_settings, icon_or, select_package_interactively,
-        select_package_interactively_with_installed,
+        Colored, Icons, ask_target_action, check_requested, display_settings, icon_or,
+        select_package_interactively, select_package_interactively_with_installed,
     },
 };
+
+const INSTALL_SUMMARY: &str = "some packages were not installed";
 
 #[allow(clippy::too_many_arguments)]
 pub async fn install_packages(
@@ -70,6 +72,7 @@ pub async fn install_packages(
     let results = resolution?;
 
     let mut install_targets = Vec::new();
+    let mut not_found = 0;
     for result in results {
         match result {
             ResolveResult::Resolved(targets) => {
@@ -91,6 +94,7 @@ pub async fn install_packages(
                 }
             }
             ResolveResult::NotFound(name) => {
+                not_found += 1;
                 error!("Package {} not found", name);
                 if let Ok(suggestions) = search::suggest_similar(ctx, &name, 3).await
                     && !suggestions.is_empty()
@@ -109,19 +113,19 @@ pub async fn install_packages(
 
     if install_targets.is_empty() {
         info!("No packages to install");
-        return Ok(());
+        return check_requested(INSTALL_SUMMARY, 0, not_found);
     }
 
     debug!(targets = install_targets.len(), "resolved install targets");
 
     if ask && !ask_target_action(&install_targets, "install")? {
-        return Ok(());
+        return check_requested(INSTALL_SUMMARY, 0, not_found);
     }
 
     let report = install::perform_installation(ctx, install_targets, &options).await?;
     display_install_report(&report, no_notes);
 
-    Ok(())
+    check_requested(INSTALL_SUMMARY, report.failed.len(), not_found)
 }
 
 async fn install_with_show(
@@ -142,6 +146,7 @@ async fn install_with_show(
     let metadata_mgr = ctx.metadata_manager().await?;
     let diesel_db = ctx.diesel_core_db()?;
     let mut install_targets = Vec::new();
+    let mut not_found = 0;
 
     for package in packages {
         // Local files and remote URLs/GHCR refs aren't registry queries and
@@ -162,7 +167,10 @@ async fn install_with_show(
                         version,
                         requested,
                     } => warn_already_installed(&pkg_name, &repo_name, &version, requested, false),
-                    ResolveResult::NotFound(name) => error!("Package {} not found", name),
+                    ResolveResult::NotFound(name) => {
+                        not_found += 1;
+                        error!("Package {} not found", name);
+                    }
                     ResolveResult::Ambiguous(_) => {}
                 }
             }
@@ -193,6 +201,7 @@ async fn install_with_show(
                         }
                     }
                     ResolveResult::NotFound(name) => {
+                        not_found += 1;
                         error!("Package {} not found", name);
                         if let Ok(suggestions) = search::suggest_similar(ctx, &name, 3).await
                             && !suggestions.is_empty()
@@ -264,6 +273,7 @@ async fn install_with_show(
         };
 
         if repo_pkgs.is_empty() {
+            not_found += 1;
             let name = query.name.as_ref().unwrap();
             error!("Package {} not found", name);
             if let Ok(suggestions) = search::suggest_similar(ctx, name, 3).await
@@ -363,17 +373,17 @@ async fn install_with_show(
 
     if install_targets.is_empty() {
         info!("No packages to install");
-        return Ok(());
+        return check_requested(INSTALL_SUMMARY, 0, not_found);
     }
 
     if ask && !ask_target_action(&install_targets, "install")? {
-        return Ok(());
+        return check_requested(INSTALL_SUMMARY, 0, not_found);
     }
 
     let report = install::perform_installation(ctx, install_targets, options).await?;
     display_install_report(&report, no_notes);
 
-    Ok(())
+    check_requested(INSTALL_SUMMARY, report.failed.len(), not_found)
 }
 
 fn display_install_report(report: &InstallReport, no_notes: bool) {

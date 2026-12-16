@@ -1125,3 +1125,22 @@ async fn an_install_that_replaced_itself_is_not_updated() {
     let plan = check_updates(&ctx, None).await.unwrap();
     assert!(plan.updates.is_empty());
 }
+
+#[tokio::test]
+async fn a_named_package_that_is_not_installed_is_reported() {
+    let Some(ctx) = update_fixture("a_named_package_that_is_not_installed_is_reported") else {
+        return;
+    };
+    add(&ctx, "main", "a", "10", None);
+    let named = [
+        "tool".to_owned(),
+        "nosuchpkg".to_owned(),
+        "https://example.invalid/none".to_owned(),
+    ];
+    let plan = check_updates(&ctx, Some(&named)).await.unwrap();
+    assert!(plan.updates.is_empty());
+    assert_eq!(
+        plan.not_installed,
+        ["nosuchpkg", "https://example.invalid/none"]
+    );
+}

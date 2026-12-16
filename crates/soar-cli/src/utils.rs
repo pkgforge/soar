@@ -117,6 +117,27 @@ fn read_answer(input: &mut impl BufRead) -> SoarResult<String> {
     Ok(response.trim().to_owned())
 }
 
+/// Fails with `summary` when any package the user named failed or was not
+/// found.
+///
+/// A command handles every package it can before it calls this, so one bad
+/// package does not stop the others, and the exit status still shows that the
+/// command fell short.
+pub fn check_requested(summary: &str, failed: usize, not_found: usize) -> SoarResult<()> {
+    let problems: Vec<String> = [(failed, "failed"), (not_found, "not found")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(SoarError::Custom(format!(
+        "{summary}: {}",
+        problems.join(", ")
+    )))
+}
+
 /// Whether `answer` is an explicit yes. Anything else, an empty answer
 /// included, is a no.
 pub fn is_yes(answer: &str) -> bool {

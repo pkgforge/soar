@@ -382,6 +382,14 @@ soar add bat:soarpkgs
 soar update bat
 ```
 
+## Exit Status
+
+Soar updates every package that it can. If an update fails, or a package
+named on the command line is not installed, soar exits with status 1 after it
+handles the other packages. This also applies to `soar update --check`. A
+package that is already up to date is not a failure. See
+[Exit Status](./cli-reference.md#exit-status).
+
 ## Troubleshooting
 
 ### Update Fails with a Signature Error

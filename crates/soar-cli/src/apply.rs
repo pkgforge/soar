@@ -25,7 +25,9 @@ use crate::{
     cli::Args,
     json_output::{self, ApplyDiffJson},
     progress::create_wait_job,
-    utils::{Colored, Icons, display_settings, icon_or, json_enabled, progress_enabled},
+    utils::{
+        Colored, Icons, check_requested, display_settings, icon_or, json_enabled, progress_enabled,
+    },
 };
 
 /// The arguments `args` without `-c`/`--config`: the system pass reads the
@@ -241,7 +243,7 @@ pub async fn apply_packages(
             apply_system(deferred_system.len())
         };
         if !dry_run {
-            check_applied(diff.not_found.len(), 0)?;
+            check_requested(APPLY_SUMMARY, 0, diff.not_found.len())?;
         }
         return system;
     }
@@ -286,27 +288,13 @@ pub async fn apply_packages(
     } else {
         apply_system(deferred_system.len())
     };
-    check_applied(not_found, report.failed.len())?;
+    check_requested(APPLY_SUMMARY, report.failed.len(), not_found)?;
     system
 }
 
-/// Fails when a declared package was not found or did not install, so that
-/// scripts and CI see an apply that left the system short of its declaration.
-/// The system pass still runs first, since its packages do not depend on these.
-fn check_applied(not_found: usize, failed: usize) -> SoarResult<()> {
-    let problems: Vec<String> = [(failed, "failed to apply"), (not_found, "not found")]
-        .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, what)| format!("{count} {what}"))
-        .collect();
-    if problems.is_empty() {
-        return Ok(());
-    }
-    Err(SoarError::Custom(format!(
-        "declared packages were not applied: {}",
-        problems.join(", ")
-    )))
-}
+/// Reported when a declared package was not found or did not install. The
+/// system pass still runs first, since its packages do not depend on these.
+const APPLY_SUMMARY: &str = "declared packages were not applied";
 
 fn display_diff(diff: &ApplyDiff, prune: bool) {
     let settings = display_settings();

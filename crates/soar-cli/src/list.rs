@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use nu_ansi_term::Color::{Blue, Cyan, Green, LightRed, Magenta, Red, Yellow};
-use soar_core::SoarResult;
+use soar_core::{SoarResult, error::SoarError};
 use soar_operations::{SoarContext, list, search};
 use soar_utils::bytes::format_bytes;
 use tabled::{
@@ -141,12 +141,17 @@ pub async fn query_package(ctx: &SoarContext, query_str: String) -> SoarResult<(
     debug!(query = query_str, "querying package info");
 
     let packages = search::query_package(ctx, &query_str).await?;
+    let missing = || SoarError::Custom(format!("no package matches {query_str}"));
 
     if json_enabled() {
         let items: Vec<PackageDetailJson> = packages.iter().map(Into::into).collect();
         let total = items.len();
         json_output::emit(&Listing::new(items, total))?;
-        return Ok(());
+        return if total == 0 { Err(missing()) } else { Ok(()) };
+    }
+
+    if packages.is_empty() {
+        return Err(missing());
     }
 
     for package in packages {

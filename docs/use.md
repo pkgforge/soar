@@ -205,14 +205,13 @@ soar remove --all python
 
 ### Must be installed first
 
-You can only switch between installed variants. If no variants are installed:
+You can only switch between installed variants. If no variants are installed,
+the command shows an error and exits with status 1:
 
 ```sh
 $ soar use python
-Package is not installed
+  × package python is not installed
 ```
-
-The command displays this message and exits gracefully with no error code.
 
 ### No automatic rollback
 
@@ -289,7 +288,7 @@ If you do not see any variants when running `soar use`:
 
 ```sh
 $ soar use python
-Package is not installed
+  × package python is not installed
 ```
 
 Install at least one variant of the package first:

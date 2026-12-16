@@ -1,5 +1,5 @@
 use nu_ansi_term::Color::{Blue, Cyan, Magenta, Red};
-use soar_core::SoarResult;
+use soar_core::{SoarResult, error::SoarError};
 use soar_operations::{SoarContext, switch};
 use soar_utils::bytes::format_bytes;
 use tracing::info;
@@ -10,8 +10,9 @@ pub async fn use_alternate_package(ctx: &SoarContext, name: &str) -> SoarResult<
     let variants = switch::list_variants(ctx, name)?;
 
     if variants.is_empty() {
-        info!("Package is not installed");
-        return Ok(());
+        return Err(SoarError::Custom(format!(
+            "package {name} is not installed"
+        )));
     }
 
     for (idx, variant) in variants.iter().enumerate() {

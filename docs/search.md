@@ -178,6 +178,9 @@ For example:
 soar query bat
 ```
 
+When no package matches the query, `soar query` exits with status 1. With
+`--json`, it writes the empty result to stdout first.
+
 ### Query Syntax
 
 The `query` command supports a detailed syntax for specific lookups:
