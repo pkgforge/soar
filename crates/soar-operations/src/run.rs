@@ -20,6 +20,7 @@ use soar_db::repository::metadata::MetadataRepository;
 use soar_dl::{download::Download, oci::OciDownload, types::OverwriteMode};
 use soar_utils::{
     hash::{calculate_checksum, hash_string},
+    lock::FileLock,
     path::is_safe_component,
     version::compare_versions,
 };
@@ -173,10 +174,8 @@ pub async fn prepare_run(
             ))[..12]
                 .to_string()
         });
-    let cache_dir = cache_bin.join(format!(
-        "{}-{}-{}",
-        package.pkg_name, package.version, suffix
-    ));
+    let entry = format!("{}-{}-{}", package.pkg_name, package.version, suffix);
+    let cache_dir = cache_bin.join(&entry);
     let output_path = cache_dir.join(&package.pkg_name);
 
     // Refuse to execute a package whose integrity cannot be checked. OCI
@@ -187,6 +186,9 @@ pub async fn prepare_run(
             package.pkg_name
         )));
     }
+
+    let _lock = FileLock::acquire(&format!("run-{}", hash_string(&entry)))
+        .map_err(|err| SoarError::Custom(format!("locking the cache of {entry}: {err}")))?;
 
     // A laid-out package keeps its binary, not the artifact it came from, so a
     // cache hit is that binary. Where the binary is the artifact itself the
@@ -247,32 +249,23 @@ pub async fn prepare_run(
         }
     }
 
-    // Reuse a cached binary only after re-verifying it against the expected
-    // checksum, so a stale or tampered cache entry is never executed blindly.
+    let laid_out = package.files.as_deref().is_some_and(|f| !f.is_empty());
+    let marker = extracted_marker(&cache_dir);
     if output_path.is_file() {
-        match package.bsum {
-            Some(ref bsum) if !no_verify => {
-                let checksum = calculate_checksum(&output_path)?;
-                if checksum == *bsum {
-                    return Ok(PrepareRunResult::Ready {
-                        path: output_path,
-                        downloaded: false,
-                    });
-                }
-                debug!(
-                    package = %package.pkg_name,
-                    "cached binary checksum mismatch; re-downloading"
-                );
-                fs::remove_file(&output_path).ok();
-            }
-            _ => {
-                return Ok(PrepareRunResult::Ready {
-                    path: output_path,
-                    downloaded: false,
-                });
-            }
+        let marker = (!laid_out).then_some(marker.as_path());
+        if cached_binary_is_valid(&output_path, marker, package.bsum.as_deref(), no_verify)? {
+            return Ok(PrepareRunResult::Ready {
+                path: output_path,
+                downloaded: false,
+            });
         }
+        debug!(
+            package = %package.pkg_name,
+            "cached binary checksum mismatch; re-downloading"
+        );
+        fs::remove_file(&output_path).ok();
     }
+    fs::remove_file(&marker).ok();
 
     if output_path.is_dir() {
         fs::remove_dir_all(&cache_dir).ok();
@@ -284,7 +277,7 @@ pub async fn prepare_run(
     let progress_callback =
         create_progress_bridge(ctx.events().clone(), op_id, package.pkg_name.clone());
 
-    download_to_cache(
+    let from_archive = download_to_cache(
         &package,
         &output_path,
         &cache_dir,
@@ -293,6 +286,19 @@ pub async fn prepare_run(
         progress_callback,
     )?;
     mark_elfs_executable(&cache_dir);
+
+    if let Some(bsum) = package.bsum.as_deref()
+        && from_archive
+        && !laid_out
+        && !no_verify
+        && output_path.is_file()
+    {
+        fs::write(
+            &marker,
+            extracted_record(bsum, &calculate_checksum(&output_path)?),
+        )
+        .ok();
+    }
 
     // The artifact may be an archive, in which case the thing to execute is
     // wherever the package says it is rather than the download itself.
@@ -317,6 +323,39 @@ pub async fn prepare_run(
     })
 }
 
+/// The file next to `cache_dir` that holds the checksum of the binary a
+/// verified archive gave. It lies outside the directory, so an archive cannot
+/// supply it. A hash names it, so a long directory name still fits.
+fn extracted_marker(cache_dir: &Path) -> PathBuf {
+    let name = cache_dir.file_name().unwrap_or_default().to_string_lossy();
+    cache_dir.with_file_name(format!(".{}.extracted", hash_string(&name)))
+}
+
+/// The content of an extracted marker: the checksum of the archive and that of
+/// the binary it gave.
+fn extracted_record(bsum: &str, checksum: &str) -> String {
+    format!("{bsum} {checksum}")
+}
+
+/// Whether the cached binary at `binary` can run without a new download.
+///
+/// A binary that is the download itself must match the published checksum.
+/// A binary taken out of a verified archive must match the record in
+/// `marker`, written at extraction for the same archive checksum.
+fn cached_binary_is_valid(
+    binary: &Path,
+    marker: Option<&Path>,
+    bsum: Option<&str>,
+    no_verify: bool,
+) -> SoarResult<bool> {
+    let Some(bsum) = bsum.filter(|_| !no_verify) else {
+        return Ok(true);
+    };
+    let checksum = calculate_checksum(binary)?;
+    let recorded = marker.and_then(|marker| fs::read_to_string(marker).ok());
+    Ok(checksum == bsum || recorded.is_some_and(|r| r == extracted_record(bsum, &checksum)))
+}
+
 /// Execute a binary with the given arguments.
 pub fn execute_binary(path: &Path, args: &[String]) -> SoarResult<RunResult> {
     debug!(path = %path.display(), args = ?args, "executing binary");
@@ -338,7 +377,7 @@ fn download_to_cache(
     no_verify: bool,
     connections: usize,
     progress_callback: Arc<dyn Fn(soar_dl::types::Progress) + Send + Sync>,
-) -> SoarResult<()> {
+) -> SoarResult<bool> {
     if let Some(ref url) = package.ghcr_blob {
         let cb = progress_callback.clone();
         let mut dl = OciDownload::new(url.as_str())
@@ -351,6 +390,11 @@ fn download_to_cache(
         dl.execute()?;
     } else {
         let extract_dir = get_extract_dir(cache_bin);
+        if let Err(err) = fs::remove_dir_all(&extract_dir)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err).with_context(|| format!("removing {}", extract_dir.display()));
+        }
         let cb = progress_callback.clone();
         let mut dl = Download::new(&package.download_url)
             .connections(connections)
@@ -428,10 +472,11 @@ fn download_to_cache(
                     )));
                 }
             }
+            return Ok(true);
         }
     }
 
-    Ok(())
+    Ok(false)
 }
 
 /// Moves the contents of `root` into `dir`, which holds it, and returns their
