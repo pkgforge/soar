@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     config::Config,
     packages_stav,
-    test_utils::{EnvVar, in_config_dir},
+    test_utils::{EnvVar, in_config_dir, with_env},
 };
 
 #[test]
@@ -326,6 +326,30 @@ fn the_template_documents_the_defaults() {
     let packages = packages_stav::load(&plain).unwrap();
     assert!(packages.packages.is_empty());
     assert!(packages.defaults.is_none());
+}
+
+#[test]
+fn the_template_shows_the_default_bin_directory() {
+    let home = TempDir::new().unwrap();
+    let data = home.path().join(".local/share");
+    with_env(
+        vec![
+            ("HOME", home.path().to_str().unwrap()),
+            ("XDG_DATA_HOME", data.to_str().unwrap()),
+        ],
+        || {
+            let written = home.path().join("written.stav");
+            fs::write(&written, template_with_settings()).unwrap();
+            let mut config = crate::config_stav::load(&written, false).unwrap();
+            config.resolve().unwrap();
+
+            let defaults = Config::default_config::<&str>(&[]);
+            assert_eq!(
+                config.get_bin_path().unwrap(),
+                defaults.get_bin_path().unwrap()
+            );
+        },
+    );
 }
 
 #[test]

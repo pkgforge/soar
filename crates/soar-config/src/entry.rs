@@ -81,7 +81,7 @@ pub const TEMPLATE: &str = r#"# Soar's settings and the packages it keeps instal
 #   sync_interval    = "3h"
 #
 #   paths {
-#     bin = "~/.local/bin"
+#     bin = "~/.local/share/soar/bin"
 #   }
 #
 #   display {

@@ -16,7 +16,7 @@ Soar lets you run packages without installing them permanently on your system. T
 | **Persistence** | ✅ Files stored for reuse | ✅ Permanently installed |
 | **Symlinks** | ❌ No symlinks created | ✅ Symlinks for `provides` entries |
 | **Quick Access** | Must use full command | Available from anywhere |
-| **Cleanup** | Manual removal from cache directory | Managed via `soar remove` |
+| **Cleanup** | `soar clean --cache`, or removal from the cache directory | Managed via `soar remove` |
 | **Use Case** | Try before installing, one-off tasks | Daily use applications |
 
 ::: tip When to use run
@@ -99,14 +99,19 @@ soar run node -- --eval "console.log('Node.js via Soar')"
 ## Storage and Caching
 
 Soar caches run packages in `~/.local/share/soar/cache/bin` to avoid re-downloading.
+Each package version gets its own directory there, named
+`<name>-<version>-<hash>`, as in `jq-1.8.2-4311c64431be`. The hash is the
+first 12 characters of the checksum the package publishes. A package without a
+checksum gets a hash of its repository, family, name, version and source
+instead.
 
 - **Downloads once.** The package is downloaded on first run.
-- **Reuses cached binary.** Subsequent runs use the cached copy.
-- **Validates checksums.** Soar validates checksums after download and prompts for confirmation on mismatch.
+- **Reuses cached binary.** Subsequent runs use the cached copy. When the cached binary is the downloaded file itself and the package publishes a checksum, soar first checks it against that checksum, unless you pass `--no-verify`. It downloads the file again if it no longer matches.
+- **Validates checksums.** A download that does not match the published checksum is an error. An OCI download is checked against its digest instead. A package with neither a checksum nor an OCI digest runs only with `--no-verify`.
 - **Separate from installed packages.** Run packages use the cache directory, not the packages directory.
 
 ::: info Cached binaries persist
-Cached binaries persist for faster subsequent execution. Clean them manually from `~/.local/share/soar/cache/bin` or use `soar clean --cache` when no longer needed.
+Cached binaries persist for faster subsequent execution. When you no longer need them, run `soar clean --cache`, or delete their directories from `~/.local/share/soar/cache/bin`.
 :::
 
 ## Practical Examples
@@ -168,12 +173,16 @@ Run packages are stored in the cache directory and are not tracked in the instal
 # Clean all cached run packages
 soar clean --cache
 
-# Or manually remove specific packages from cache directory
-rm ~/.local/share/soar/cache/bin/<package-name>
+# Or remove the directory of one package version
+rm -r ~/.local/share/soar/cache/bin/<name>-<version>-<hash>
 ```
 
+`soar clean --cache` deletes the whole cache directory of the current profile.
+With the default paths, only `soar run` keeps files there, so this removes the
+cached run packages of that profile and nothing that is installed.
+
 ::: warning Run packages are not tracked by soar remove
-Use `soar clean --cache` to remove cached run packages, or delete them manually from `~/.local/share/soar/cache/bin`.
+Use `soar clean --cache` to remove cached run packages, or delete their directories from `~/.local/share/soar/cache/bin`.
 :::
 
 ## Tips and Best Practices

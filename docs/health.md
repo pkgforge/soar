@@ -21,6 +21,10 @@ soar health
 When executed, the command:
 
 - Checks whether Soar's binary path is included in the `PATH` environment variable.
+- Checks whether `man` searches the manual pages Soar links into `share/man`
+  beside the bin directory, which is `~/.local/share/soar/share/man` by
+  default. Soar looks for that directory in `MANPATH`, and else in the output
+  of the `manpath` command.
 - Lists **broken packages**, which are incomplete package installations.
 - Lists **broken symlinks**, which are dangling symlinks created by Soar that no longer point to valid files.
   - **bin directory**: detects all broken symlinks.
@@ -42,6 +46,14 @@ category.
 **Table categories:**
 
 - **PATH**: checks whether Soar's binary directory is in your `PATH`.
+- **MANPATH**: checks whether `man` finds the manual pages of installed
+  packages. This row is shown once the `share/man` directory exists, which is
+  after a package has installed a manual page. The directory stays when that
+  package is removed. When it shows `not searched by man`, neither `MANPATH`
+  nor the output of `manpath` lists the reported path. A `MANPATH` you set
+  often causes this, because it replaces the default search path. Add the
+  reported path to `MANPATH`. Removing `MANPATH` also works where `man` finds
+  the directory through `PATH`, as man-db does.
 - **Broken Packages**: lists incomplete package installations.
 - **Broken Symlinks**: lists dangling symlinks created by Soar.
 - **Modified Packages**: lists packages whose files changed after Soar
