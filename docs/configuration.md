@@ -92,9 +92,13 @@ error, and `false` turns the check off.
 
 ### Paths
 
-A path that is not set lies under the root of the default profile, which is
-`~/.local/share/soar`, or `/opt/soar` in system mode. The cache is the
-exception. It lies under the root of the profile in use.
+A path that is not set lies under the root of the profile that
+`settings.profile` names. For the built-in `default` profile, this root is
+`~/.local/share/soar`, or `/opt/soar` in system mode. There are two
+exceptions. The cache lies under the root of the profile in use. Desktop
+entries go to `$XDG_DATA_HOME/applications`, usually
+`~/.local/share/applications`, or to `/usr/local/share/applications` in
+system mode.
 
 In `settings.paths` and a profile's `root` and `packages`, `~/bin`, `$HOME/bin`
 and `${HOME}/bin` mean the same thing. Soar expands variables once, when it

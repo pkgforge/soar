@@ -420,17 +420,8 @@ impl PackageRemover {
             debug!("removed symlink: {}", symlink.display());
         }
 
-        // The sets this package pinned go once nothing else pins them. An
-        // older release kept them in the store of the recorded profile.
-        let mut stores = vec![profile.as_str()];
-        if self.package.profile != profile {
-            stores.push(&self.package.profile);
-        }
-        for store in stores {
-            if let Err(err) = super::onelf_sets::prune_sets(&self.config, Some(store)) {
-                warn!("could not remove unused onelf sets: {err}");
-            }
-        }
+        // The sets this package pinned go once nothing else pins them.
+        super::onelf_sets::prune_sets(&self.config);
 
         debug!(
             "removed {}:{} ({}) - reclaimed {}",

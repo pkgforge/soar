@@ -48,10 +48,30 @@ fn only_unrecorded_builds_and_their_own_links_are_pruned() {
     fs::write(&elsewhere, b"build").unwrap();
     symlink(&elsewhere, &foreign_link).unwrap();
 
-    prune_store(&store, &links, &HashSet::from([kept]));
+    prune_store(&store, &links, &HashSet::from([kept.clone()]), || {
+        HashSet::from([kept.clone()])
+    });
 
     assert!(kept_stored.is_file() && kept_link.is_file());
     assert!(!gone_stored.exists() && gone_link.symlink_metadata().is_err());
-    assert!(!lone_stored.exists() && !store.join("qt6").exists());
+    assert!(!lone_stored.exists() && store.join("qt6").is_dir());
     assert!(foreign_link.is_file(), "a link that is not soar's stays");
+}
+
+/// A build that an install pins while the prune runs is read again under
+/// the set lock and kept.
+#[test]
+fn a_build_pinned_during_the_prune_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, links) = (dir.path().join("store"), dir.path().join("links"));
+    let relative = format!("gtk3/{}.onelf", "d".repeat(64));
+    let stored = store.join(&relative);
+    fs::create_dir_all(stored.parent().unwrap()).unwrap();
+    fs::write(&stored, b"build").unwrap();
+
+    prune_store(&store, &links, &HashSet::new(), || {
+        HashSet::from([relative.clone()])
+    });
+
+    assert!(stored.is_file());
 }

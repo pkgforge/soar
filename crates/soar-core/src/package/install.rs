@@ -758,6 +758,7 @@ pub struct PackageInstaller {
     events: EventSinkHandle,
     retire_commands: Option<fn(&Path, &Path)>,
     op_id: OperationId,
+    profile: String,
 }
 
 /// A zsync feed and the installed copy to rebuild the new artifact from.
@@ -958,6 +959,7 @@ impl PackageInstaller {
             integrate: target.integrate,
             events,
             op_id,
+            profile,
         })
     }
 
@@ -1758,6 +1760,7 @@ impl PackageInstaller {
                 checksum,
                 &installed_date,
                 &installed_path,
+                &self.profile,
             )
         })?;
 

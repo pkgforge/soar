@@ -407,6 +407,7 @@ impl CoreRepository {
 
     /// Updates an installed package after successful installation.
     /// Only updates the record with is_installed=false (the newly created one).
+    /// A resumed install records the profile of the attempt that finished it.
     #[allow(clippy::too_many_arguments)]
     pub fn record_installation(
         conn: &mut SqliteConnection,
@@ -419,6 +420,7 @@ impl CoreRepository {
         checksum: Option<&str>,
         installed_date: &str,
         installed_path: &str,
+        profile: &str,
     ) -> QueryResult<Option<i32>> {
         let provides = provides.map(|v| serde_json::to_value(v).unwrap_or_default());
         diesel::update(
@@ -436,6 +438,7 @@ impl CoreRepository {
             packages::provides.eq(provides),
             packages::checksum.eq(checksum),
             packages::installed_path.eq(installed_path),
+            packages::profile.eq(profile),
         ))
         .returning(packages::id)
         .get_result(conn)
