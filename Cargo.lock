@@ -2601,6 +2601,7 @@ name = "soar-utils"
 version = "0.6.0"
 dependencies = [
  "blake3",
+ "jiff",
  "miette",
  "nix 0.32.0",
  "serial_test",

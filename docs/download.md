@@ -52,10 +52,15 @@ soar download neovim@0.9.5
 ```
 
 ```sh [From a specific repo]
-soar download repo/neovim
+soar download neovim:soarpkgs
 ```
 
 :::
+
+A plain name downloads the newest version, as `soar install` does. Name a
+version with `@` to download another one. When several repositories or
+families publish the name, Soar asks which one to download. With `--yes` it
+takes the first one.
 
 ## Download Command Options
 
