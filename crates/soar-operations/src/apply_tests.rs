@@ -1497,7 +1497,7 @@ async fn retry_archive(hook: &str) {
             r#"package hello {{
   url = "http://127.0.0.1:{port}/hello.gz"
   version = "1"
-  hooks {{ {hook} = "test -f {flag} || {{ : > {flag} && exit 13; }}" }}
+  hooks {{ {hook} = "test -f '{flag}' || {{ : > '{flag}' && exit 13; }}" }}
 }}
 "#
         ),

@@ -1230,11 +1230,9 @@ async fn install_single_package(
     // Even a target without a family can retire a hidden command. An install
     // beside kept versions or another family replaces no install that would
     // put back the command it takes.
-    let mut pending_commands =
-        (mode != InstallMode::Install || target.keep_others || replaced.is_none())
-            .then(PendingCommands::default);
+    let journaled = mode != InstallMode::Install || target.keep_others || replaced.is_none();
     let mut kept_links = replaced
-        .filter(|_| pending_commands.is_none())
+        .filter(|_| !journaled)
         .map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
     let mut set_aside = None;
     if replaced.is_some() {
@@ -1286,6 +1284,7 @@ async fn install_single_package(
     .await?;
     let mut pending_install = (set_aside.is_none() && owns_dir)
         .then(|| PendingInstall::new(&install_dir, core_db.clone(), config.clone()));
+    let mut pending_commands = journaled.then(PendingCommands::default);
 
     let downloaded_checksum = installer.download_package().await?;
 
@@ -1395,8 +1394,14 @@ async fn install_single_package(
         true,
     )?;
 
-    let portable_links = if (!symlinks.is_empty() || install_dir.join(&pkg.pkg_name).exists())
-        && (!unlinked || has_desktop_integration(pkg, ctx.config()))
+    let integrable = !symlinks.is_empty() || install_dir.join(&pkg.pkg_name).exists();
+    if !integrable && portable != PortableConfig::default() {
+        return Err(SoarError::Custom(format!(
+            "{}: portable setup needs a linked command",
+            pkg.pkg_name
+        )));
+    }
+    let portable_links = if integrable && (!unlinked || has_desktop_integration(pkg, ctx.config()))
     {
         events.emit(SoarEvent::Installing {
             op_id,

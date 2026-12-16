@@ -2027,8 +2027,11 @@ async fn a_failed_update_leaves_only_the_working_install() {
     assert_eq!(fs::read_to_string(old.join("tool")).unwrap(), "old");
 }
 
-#[test]
-fn a_failed_install_keeps_a_download_it_can_resume() {
+/// A failed install with a partial download and the given checkpoint ETag.
+/// Returns `None` where the filesystem cannot store a checkpoint.
+fn fail_with_checkpoint(
+    etag: Option<&str>,
+) -> Option<(tempfile::TempDir, PathBuf, DieselDatabase)> {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("foo-1.0-abc");
     fs::create_dir(&dir).unwrap();
@@ -2037,21 +2040,39 @@ fn a_failed_install_keeps_a_download_it_can_resume() {
     let resume = soar_dl::types::ResumeInfo {
         downloaded: 4,
         total: 8,
-        etag: None,
+        etag: etag.map(String::from),
         last_modified: None,
         segments: None,
     };
     if let Err(err) = soar_dl::xattr::write_resume(&partial, &resume) {
         eprintln!("skipping: no extended attributes here: {err}");
-        return;
+        return None;
     }
     let db = pending_at(root.path(), &dir);
 
     let config = Config::default_config_for_mode(&["none"], false);
     drop(PendingInstall::new(&dir, db.clone(), config));
+    Some((root, dir, db))
+}
 
-    assert_eq!(fs::read_to_string(&partial).unwrap(), "part");
+#[test]
+fn a_failed_install_keeps_a_download_it_can_resume() {
+    let Some((_root, dir, db)) = fail_with_checkpoint(Some("\"v1\"")) else {
+        return;
+    };
+    assert_eq!(fs::read_to_string(dir.join("foo")).unwrap(), "part");
     assert_eq!(pending_count(&db), 1);
+}
+
+#[test]
+fn a_failed_install_drops_a_checkpoint_without_a_strong_etag() {
+    for etag in [None, Some("W/\"v1\"")] {
+        let Some((_root, dir, db)) = fail_with_checkpoint(etag) else {
+            return;
+        };
+        assert!(!dir.exists(), "{etag:?}");
+        assert_eq!(pending_count(&db), 0, "{etag:?}");
+    }
 }
 
 #[tokio::test]
@@ -2245,4 +2266,100 @@ async fn a_blocked_command_keeps_the_portable_setup_of_its_binary() {
         "mine"
     );
     assert!(dir.join("tool.home").is_symlink());
+}
+
+#[tokio::test]
+async fn a_blocked_command_fails_a_portable_install_with_no_default_binary() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    target.package.files = Some(vec![soar_db::models::types::PackageFile {
+        source: String::new(),
+        to: "bin/tl".into(),
+        alias: Vec::new(),
+        env: Vec::new(),
+    }]);
+    let mine = root.path().join("bin/tl");
+    fs::write(&mine, "mine").unwrap();
+    target.portable_home = Some(root.path().join("data").display().to_string());
+
+    let error = install_single_package(
+        &ctx,
+        &target,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Install,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("portable setup"), "{error}");
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+    assert_eq!(db.with_conn(CoreRepository::count).unwrap(), 0);
+    assert_eq!(
+        entries(&root.path().join("packages")),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[tokio::test]
+async fn an_install_records_itself_when_its_pending_snapshot_is_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    let dir = root
+        .path()
+        .join("packages")
+        .join(install_dir_name(&target.package));
+    let path = dir.display().to_string();
+    let id = db
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &soar_db::models::core::NewPackage {
+                    repo_name: "local",
+                    pkg_name: "tool",
+                    version: "1.0",
+                    installed_path: &path,
+                    installed_date: "2026-12-16 00:00:00",
+                    profile: "default",
+                    is_installed: false,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let existing: InstalledPackage = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into();
+    target.existing_install = Some(existing);
+    db.with_conn(|conn| CoreRepository::delete(conn, id))
+        .unwrap();
+
+    install_single_package(
+        &ctx,
+        &target,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Install,
+    )
+    .await
+    .unwrap();
+
+    let rows = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].is_installed);
 }
