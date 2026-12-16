@@ -304,8 +304,8 @@ impl CoreRepository {
             // COUNT(DISTINCT) skips it, so every package without an id went
             // uncounted.
             .select(sql::<diesel::sql_types::BigInt>(
-                "COUNT(DISTINCT COALESCE(pkg_id, '') || '\x00' \
-                 || COALESCE(pkg_family, '') || '\x00' || pkg_name)",
+                "COUNT(DISTINCT COALESCE(pkg_id, '') || char(0) \
+                 || COALESCE(pkg_family, '') || char(0) || pkg_name)",
             ))
             .first(conn)
     }
