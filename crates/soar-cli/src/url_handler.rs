@@ -315,7 +315,6 @@ pub async fn handle(ctx: &SoarContext, url: Option<String>, register_only: bool)
         None,
         None,
         None,
-        None,
         false,
     )
     .await;

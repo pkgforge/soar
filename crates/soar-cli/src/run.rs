@@ -9,7 +9,6 @@ pub async fn run_package(
     yes: bool,
     no_verify: bool,
     repo_name: Option<&str>,
-    pkg_id: Option<&str>,
 ) -> SoarResult<i32> {
     let package_name = &command[0];
     let args = if command.len() > 1 {
@@ -18,7 +17,7 @@ pub async fn run_package(
         &[]
     };
 
-    let result = run::prepare_run(ctx, package_name, repo_name, pkg_id, no_verify).await?;
+    let result = run::prepare_run(ctx, package_name, repo_name, None, no_verify).await?;
 
     let downloaded;
     let output_path = match result {

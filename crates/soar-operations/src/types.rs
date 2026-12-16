@@ -24,7 +24,6 @@ pub struct InstallOptions {
     pub name_override: Option<String>,
     pub version_override: Option<String>,
     pub pkg_type_override: Option<String>,
-    pub pkg_id_override: Option<String>,
 }
 
 /// Result of resolving a single package query.

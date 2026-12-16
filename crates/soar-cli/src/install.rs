@@ -35,7 +35,6 @@ pub async fn install_packages(
     name_override: Option<String>,
     version_override: Option<String>,
     pkg_type_override: Option<String>,
-    pkg_id_override: Option<String>,
     show: bool,
 ) -> SoarResult<()> {
     debug!(
@@ -58,7 +57,6 @@ pub async fn install_packages(
         name_override,
         version_override,
         pkg_type_override,
-        pkg_id_override,
     };
 
     if show {
