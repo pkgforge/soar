@@ -251,6 +251,28 @@ such as an AppImage that updated itself. An update could put an older build
 over the newer one. Soar shows a warning instead. See
 [Modified Packages](./health.md#modified-packages).
 
+### Pinned Packages
+
+A package installed with a version, such as `soar install bat@0.26.1`, is
+pinned. A version written in `soar.stav` pins a repository package too.
+`soar update` skips a pinned package, also when you name it, and also with
+`--keep`. When you name it, Soar shows a warning that tells you how to get
+a newer version:
+
+```sh
+soar update bat
+# [WARN] bat: pinned to 0.26.1, not updating it. Run `soar install bat:soarpkgs --keep` to install the newest version beside it.
+```
+
+`soar install bat:soarpkgs --keep` installs the newest version beside the
+pinned one and makes it active. The pinned version stays installed, and
+[`soar use bat`](./use.md) switches back to it. Later updates of `bat`
+update the active version. If the newest version is already installed, the
+install skips it. Run `soar use bat` to switch to it instead.
+
+When the version comes from `soar.stav`, the warning names that file instead.
+Write the new version there and run `soar apply`.
+
 ### Batch Updates
 
 Update multiple packages in one command, optionally with confirmation:

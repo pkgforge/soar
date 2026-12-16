@@ -150,8 +150,13 @@ Example: install the `soar` package and pin it at version `0.5.2`.
 soar add soar@0.5.2
 ```
 
+`soar update` skips a pinned package. See
+[Pinned Packages](./update.md#pinned-packages).
+
 ::: warning No unpin yet
 Currently there is no way to unpin the package. This will be introduced gradually.
+To get a newer version, install it beside the pinned one with
+`soar add <package> --keep`.
 :::
 
 ### URL

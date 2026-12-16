@@ -571,6 +571,85 @@ async fn an_unpublished_install_cannot_update_to_another_family() {
 }
 
 #[tokio::test]
+async fn a_named_update_skips_a_pinned_package_and_says_how_to_move_it() {
+    let Some(ctx) = update_fixture("a_named_update_skips_a_pinned_package_and_says_how_to_move_it")
+    else {
+        return;
+    };
+    let events = std::sync::Arc::new(soar_events::CollectorSink::default());
+    let ctx = SoarContext::new(ctx.config().clone(), events.clone());
+    let id = add(&ctx, "main", "a", "1", None);
+    let db = ctx.diesel_core_db().unwrap();
+    db.with_conn(|conn| CoreRepository::set_pinned(conn, id as i32, true))
+        .unwrap();
+
+    assert!(targets(&ctx, "tool").await.is_empty());
+    assert!(targets(&ctx, "a/tool:main").await.is_empty());
+    assert!(check_updates(&ctx, None).await.unwrap().updates.is_empty());
+    let pinned = events
+        .events()
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                SoarEvent::UpdateCheck {
+                    status: UpdateCheckStatus::Skipped { reason },
+                    ..
+                } if reason == "pinned"
+            )
+        })
+        .count();
+    assert_eq!(pinned, 2);
+
+    let pkg: InstalledPackage = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .remove(0)
+        .into();
+    let hint = |stav: &str| {
+        std::fs::write("packages.stav", stav).unwrap();
+        pinned_hint(&pkg, &declared_here().unwrap())
+    };
+    let keep = "`soar install a/tool:main --keep`";
+    assert!(hint("packages = []\n").contains(keep));
+    assert!(
+        hint("package tool {\n url = \"https://example.invalid/tool\"\n pinned = true\n}\n")
+            .contains(keep)
+    );
+    assert!(hint("package tool {\n version = \"1\"\n repo = \"other\"\n}\n").contains(keep));
+    assert!(hint("package tool {\n version = \"2\"\n}\n").contains(keep));
+    let locked = |version: &str| {
+        let declarations = Declarations {
+            path: "packages.stav".into(),
+            packages: vec![ResolvedPackage {
+                pinned: true,
+                locked: Some(Locked {
+                    version: version.to_owned(),
+                    repo: None,
+                    pkg_id: None,
+                    family: None,
+                    url: None,
+                    bsum: None,
+                    layout: None,
+                }),
+                name: "tool".to_owned(),
+                ..Default::default()
+            }],
+        };
+        pinned_hint(&pkg, &declarations)
+    };
+    assert!(locked("2").contains(keep));
+    assert!(locked("1").contains("`soar apply`"));
+    let declared = hint("package tool {\n version = \"1\"\n}\n");
+    assert!(
+        declared.contains("packages.stav") && declared.contains("`soar apply`"),
+        "{declared}"
+    );
+}
+
+#[tokio::test]
 async fn keep_upgrades_and_leaves_the_old_version_switchable() {
     if let Some(ctx) = update_fixture("keep_upgrades_and_leaves_the_old_version_switchable") {
         upgrade(&ctx, true, false).await;
