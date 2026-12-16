@@ -124,6 +124,14 @@ and check which project you want. Use `soar install --show tool` to select
 the intended variant. A `family/name` query cannot select an installed
 record with no family.
 
+Some packages use a commit hash as their version. Commit hashes have no
+order, so Soar compares the dates that the repository publishes for the
+builds. The build with the later date is newer, and a build without a date
+is older than a build with a date. Soar never offers an older build as an
+update. If neither build has a date, Soar treats a build with a different
+checksum as an update. `soar install` and `soar download` use the same
+dates to pick the newest build.
+
 ### Packages Installed From a URL
 
 A package installed from a URL records where it came from, so it can be checked

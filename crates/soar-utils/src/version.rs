@@ -11,9 +11,8 @@
 //! (`1.05`, `7.1-2`, `r1287.fef2b38-1`) are not valid semver at all.
 //!
 //! A version built from a commit hash has no order to recover: hashes carry no
-//! time. Those compare equal to each other and below any ordinary version, so a
-//! repository that wants upgrades between snapshots has to publish something
-//! ordered, such as a date.
+//! time. Those compare equal to each other and below any ordinary version.
+//! [`compare_releases`] orders them by the date they were published instead.
 
 use std::cmp::Ordering;
 
@@ -66,6 +65,27 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
             }
         }
     }
+}
+
+/// Compare two releases, each a version and the date it was published.
+///
+/// The versions decide where they can. Where they cannot, as between two
+/// commit hashes, the later RFC 3339 date wins. A release with a missing or
+/// unreadable date ranks below one with a date, and two such releases are
+/// equal.
+///
+/// ```
+/// use std::cmp::Ordering;
+/// use soar_utils::version::compare_releases;
+///
+/// let older = ("f532be3d3", Some("2026-10-22T17:17:34Z"));
+/// let newer = ("639a8dfb4", Some("2026-12-02T07:45:22Z"));
+/// assert_eq!(compare_releases(newer, older), Ordering::Greater);
+/// assert_eq!(compare_releases(("1.0", newer.1), ("2.0", older.1)), Ordering::Less);
+/// ```
+pub fn compare_releases(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> Ordering {
+    let time = |date: Option<&str>| date.and_then(|d| d.parse::<jiff::Timestamp>().ok());
+    compare_versions(a.0, b.0).then_with(|| time(a.1).cmp(&time(b.1)))
 }
 
 /// Whether `candidate` supersedes `current`.

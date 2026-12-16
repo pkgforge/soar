@@ -12,7 +12,7 @@ use serde_json::json;
 use soar_registry::RemotePackage;
 use soar_utils::{
     path::is_safe_component,
-    version::{compare_versions, is_newer, is_ordered},
+    version::{compare_releases, is_newer, is_ordered},
 };
 use tracing::{debug, trace, warn};
 
@@ -106,21 +106,29 @@ fn update_candidates(
     rows
 }
 
+fn release(p: &Package) -> (&str, Option<&str>) {
+    (&p.version, p.build_date.as_deref())
+}
+
 /// Whether a candidate supersedes an installed copy whose versions cannot be
 /// ordered against each other.
 ///
 /// Two commit hashes carry no order, so no version comparison can ever offer
-/// one over the other. What the artifact is settles it instead: a different
-/// checksum is a different build, and following the repository is the only
-/// coherent thing to do for a package versioned this way. Where either side
-/// keeps no checksum there is nothing to go on, and it is left alone.
+/// one over the other. Their publish dates order them, so an older build is
+/// never offered. A build without a date ranks below a dated one. Between
+/// builds of the same rank, what the artifact is
+/// settles it: a different checksum is a different build, and following the
+/// repository is the only coherent thing to do for a package versioned this
+/// way. Where either side keeps no checksum there is nothing to go on, and it
+/// is left alone.
 fn supersedes_unordered(
-    offered_version: &str,
+    offered: (&str, Option<&str>),
     offered_checksum: Option<&str>,
-    current_version: &str,
+    current: (&str, Option<&str>),
     current_checksum: Option<&str>,
 ) -> bool {
-    if is_ordered(offered_version) || is_ordered(current_version) {
+    if is_ordered(offered.0) || is_ordered(current.0) || compare_releases(offered, current).is_lt()
+    {
         return false;
     }
 
@@ -650,18 +658,25 @@ impl MetadataRepository {
             return Ok(UpdateLookup::IdentityConflict);
         }
 
+        let current_date = candidates
+            .iter()
+            .filter(|p| p.version.eq_ignore_ascii_case(current_version))
+            .min_by_key(|p| current_checksum.is_none() || p.bsum.as_deref() != current_checksum)
+            .and_then(|p| p.build_date.clone());
+        let current = (current_version, current_date.as_deref());
         let newest = candidates
-            .into_iter()
+            .iter()
             .filter(|p| {
                 is_newer(&p.version, current_version)
                     || supersedes_unordered(
-                        &p.version,
+                        release(p),
                         p.bsum.as_deref(),
-                        current_version,
+                        current,
                         current_checksum,
                     )
             })
-            .max_by(|a, b| compare_versions(&a.version, &b.version));
+            .max_by(|a, b| compare_releases(release(a), release(b)))
+            .cloned();
         let Some(package) = newest else {
             return Ok(UpdateLookup::NoUpdate);
         };

@@ -10,9 +10,9 @@ const OFFERED: &str = "0f3a21b";
 #[test]
 fn a_different_artifact_supersedes_a_version_carrying_no_order() {
     assert!(supersedes_unordered(
-        OFFERED,
+        (OFFERED, None),
         Some("bsum-new"),
-        HELD,
+        (HELD, None),
         Some("bsum-old")
     ));
 }
@@ -20,9 +20,9 @@ fn a_different_artifact_supersedes_a_version_carrying_no_order() {
 #[test]
 fn the_same_artifact_supersedes_nothing() {
     assert!(!supersedes_unordered(
-        OFFERED,
+        (OFFERED, None),
         Some("bsum-same"),
-        HELD,
+        (HELD, None),
         Some("bsum-same")
     ));
 }
@@ -33,23 +33,33 @@ fn a_version_that_can_be_ordered_is_left_to_the_version() {
     // publishing a new checksum under the same version is not an update
     // this decides.
     assert!(!supersedes_unordered(
-        "3.5.2",
+        ("3.5.2", None),
         Some("bsum-new"),
-        "3.5.2",
+        ("3.5.2", None),
         Some("bsum-old")
     ));
     assert!(!supersedes_unordered(
-        "3.5.3",
+        ("3.5.3", None),
         Some("bsum-new"),
-        HELD,
+        (HELD, None),
         Some("bsum-old")
     ));
 }
 
 #[test]
 fn nothing_is_claimed_where_a_checksum_is_missing() {
-    assert!(!supersedes_unordered(OFFERED, None, HELD, Some("bsum-old")));
-    assert!(!supersedes_unordered(OFFERED, Some("bsum-new"), HELD, None));
+    assert!(!supersedes_unordered(
+        (OFFERED, None),
+        None,
+        (HELD, None),
+        Some("bsum-old")
+    ));
+    assert!(!supersedes_unordered(
+        (OFFERED, None),
+        Some("bsum-new"),
+        (HELD, None),
+        None
+    ));
 }
 
 fn db_with(entries: &str) -> DbConnection {
@@ -327,4 +337,122 @@ fn case_sensitive_search_has_no_wildcards() {
             .collect();
         assert_eq!(found, [expected], "{term}");
     }
+}
+
+const OCTOBER: &str = "2026-10-22T17:17:34Z";
+const NOVEMBER: &str = "2026-11-22T18:51:17Z";
+const DECEMBER: &str = "2026-12-02T07:45:22Z";
+
+#[test]
+fn an_older_dated_build_does_not_supersede_a_newer_one() {
+    assert!(!supersedes_unordered(
+        (OFFERED, Some(OCTOBER)),
+        Some("bsum-new"),
+        (HELD, Some(DECEMBER)),
+        Some("bsum-old")
+    ));
+    assert!(supersedes_unordered(
+        (OFFERED, Some(DECEMBER)),
+        Some("bsum-new"),
+        (HELD, Some(OCTOBER)),
+        Some("bsum-old")
+    ));
+}
+
+fn hash_update(catalog: &[(&str, Option<&str>)], installed: &str) -> Option<String> {
+    let entries: Vec<_> = catalog
+        .iter()
+        .map(|(version, date)| {
+            serde_json::json!({
+                "pkg_name": "basiliskii", "version": version, "date": date,
+                "bsum": format!("bsum-{version}"), "description": "fixture",
+                "download_url": "https://example.invalid/basiliskii"
+            })
+        })
+        .collect();
+    let mut db = db_with(&serde_json::to_string(&entries).unwrap());
+    let checksum = format!("bsum-{installed}");
+    MetadataRepository::find_newer_version(
+        db.conn(),
+        "basiliskii",
+        None,
+        None,
+        installed,
+        Some(&checksum),
+    )
+    .unwrap()
+    .map(|p| p.version)
+}
+
+#[test]
+fn the_latest_dated_commit_hash_is_the_update() {
+    let catalog = [
+        ("0407cbd51", Some(NOVEMBER)),
+        ("639a8dfb4", Some(DECEMBER)),
+        ("f532be3d3", Some(OCTOBER)),
+    ];
+    assert_eq!(
+        hash_update(&catalog, "f532be3d3").as_deref(),
+        Some("639a8dfb4")
+    );
+    assert_eq!(hash_update(&catalog, "639a8dfb4"), None);
+}
+
+#[test]
+fn undated_commit_hashes_still_follow_a_changed_checksum() {
+    let catalog = [("0407cbd51", None), ("639a8dfb4", None)];
+    assert_eq!(
+        hash_update(&catalog, "639a8dfb4").as_deref(),
+        Some("0407cbd51")
+    );
+}
+
+#[test]
+fn an_undated_commit_hash_is_not_an_update_to_a_dated_one() {
+    let catalog = [
+        ("0407cbd51", None),
+        ("639a8dfb4", Some(DECEMBER)),
+        ("f532be3d3", Some(OCTOBER)),
+    ];
+    assert_eq!(hash_update(&catalog, "639a8dfb4"), None);
+}
+
+#[test]
+fn an_undated_candidate_does_not_hide_the_latest_dated_one() {
+    let catalog = [
+        ("0f3a21b", Some(DECEMBER)),
+        ("0407cbd51", None),
+        ("f532be3d3", Some(NOVEMBER)),
+        ("89c99d2a9", Some(OCTOBER)),
+    ];
+    assert_eq!(
+        hash_update(&catalog, "89c99d2a9").as_deref(),
+        Some("0f3a21b")
+    );
+}
+
+#[test]
+fn the_installed_build_is_dated_by_its_row_in_any_case() {
+    let catalog = [("639a8dfb4", Some(DECEMBER)), ("f532be3d3", Some(OCTOBER))];
+    let entries: Vec<_> = catalog
+        .iter()
+        .map(|(version, date)| {
+            serde_json::json!({
+                "pkg_name": "basiliskii", "version": version, "date": date,
+                "bsum": format!("bsum-{version}"), "description": "fixture",
+                "download_url": "https://example.invalid/basiliskii"
+            })
+        })
+        .collect();
+    let mut db = db_with(&serde_json::to_string(&entries).unwrap());
+    let newer = MetadataRepository::find_newer_version(
+        db.conn(),
+        "basiliskii",
+        None,
+        None,
+        "639A8DFB4",
+        Some("bsum-639a8dfb4"),
+    )
+    .unwrap();
+    assert!(newer.is_none());
 }

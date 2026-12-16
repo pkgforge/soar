@@ -137,3 +137,52 @@ fn text_segments_rank_below_numeric() {
         Ordering::Greater
     );
 }
+
+#[test]
+fn commit_hashes_are_ordered_by_their_dates() {
+    let november = ("0407cbd51", Some("2026-11-22T18:51:17Z"));
+    let december = ("639a8dfb4", Some("2026-12-02T07:45:22Z"));
+    assert_eq!(compare_releases(december, november), Ordering::Greater);
+    assert_eq!(compare_releases(november, december), Ordering::Less);
+}
+
+#[test]
+fn dates_in_other_offsets_are_compared_as_instants() {
+    let utc = ("0407cbd51", Some("2026-11-22T18:51:17Z"));
+    let later_in_kathmandu = ("639a8dfb4", Some("2026-11-23T00:40:00+05:45"));
+    assert_eq!(compare_releases(later_in_kathmandu, utc), Ordering::Greater);
+}
+
+#[test]
+fn an_undated_commit_hash_ranks_below_a_dated_one() {
+    let dated = ("639a8dfb4", Some("2026-12-02T07:45:22Z"));
+    let undated = ("0407cbd51", None);
+    assert_eq!(compare_releases(dated, undated), Ordering::Greater);
+    assert_eq!(compare_releases(undated, dated), Ordering::Less);
+    assert_eq!(
+        compare_releases(("0407cbd51", Some("yesterday")), dated),
+        Ordering::Less
+    );
+}
+
+#[test]
+fn undated_commit_hashes_are_equal() {
+    assert_eq!(
+        compare_releases(("639a8dfb4", None), ("0407cbd51", Some("yesterday"))),
+        Ordering::Equal
+    );
+}
+
+#[test]
+fn versions_that_can_be_ordered_ignore_dates() {
+    let old_but_late = ("1.0.0", Some("2026-12-02T07:45:22Z"));
+    let new_but_early = ("2.0.0", Some("2026-10-22T17:17:34Z"));
+    assert_eq!(
+        compare_releases(new_but_early, old_but_late),
+        Ordering::Greater
+    );
+    assert_eq!(
+        compare_releases(("1.0.0", None), ("639a8dfb4", Some("2026-12-02T07:45:22Z"))),
+        Ordering::Greater
+    );
+}

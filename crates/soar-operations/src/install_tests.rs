@@ -1655,3 +1655,46 @@ fn a_reinstall_from_a_url_installed_twice_keeps_the_active_install() {
     };
     assert_eq!(targets[0].package.pkg_id.as_deref(), Some("retained"));
 }
+
+fn build(version: &str, date: Option<&str>) -> Package {
+    Package {
+        pkg_name: "basiliskii".into(),
+        repo_name: "soarpkgs".into(),
+        version: version.into(),
+        build_date: date.map(String::from),
+        ..Default::default()
+    }
+}
+
+fn newest_version(packages: Vec<Package>) -> Vec<String> {
+    newest_per_identity(packages)
+        .into_iter()
+        .map(|p| p.version)
+        .collect()
+}
+
+#[test]
+fn the_latest_dated_commit_hash_stands_for_the_package() {
+    let builds = vec![
+        build("0407cbd51", Some("2026-11-22T18:51:17Z")),
+        build("639a8dfb4", Some("2026-12-02T07:45:22Z")),
+        build("f532be3d3", Some("2026-10-22T17:17:34Z")),
+    ];
+    assert_eq!(newest_version(builds), ["639a8dfb4"]);
+}
+
+#[test]
+fn undated_commit_hashes_keep_the_first_row() {
+    let builds = vec![build("0407cbd51", None), build("639a8dfb4", None)];
+    assert_eq!(newest_version(builds), ["0407cbd51"]);
+}
+
+#[test]
+fn an_undated_commit_hash_ranks_below_dated_ones() {
+    let builds = vec![
+        build("0407cbd51", None),
+        build("f532be3d3", Some("2026-10-22T17:17:34Z")),
+        build("639a8dfb4", Some("2026-12-02T07:45:22Z")),
+    ];
+    assert_eq!(newest_version(builds), ["639a8dfb4"]);
+}

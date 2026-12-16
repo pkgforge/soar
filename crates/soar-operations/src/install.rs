@@ -47,7 +47,7 @@ use soar_utils::{
     lock::FileLock,
     path::{is_safe_component, is_same_path},
     pattern::apply_sig_variants,
-    version::compare_versions,
+    version::compare_releases,
 };
 use tokio::sync::Semaphore;
 use tracing::{debug, trace, warn};
@@ -805,7 +805,8 @@ fn is_requested_version(
 /// A name can carry several versions within a repository and appear in more
 /// than one. Only the repository, family and id make two of them different
 /// packages worth choosing between; the versions within one are that package
-/// over time, and the newest stands for it.
+/// over time, and the newest stands for it. Versions that carry no order,
+/// such as commit hashes, are told apart by the date they were published.
 pub fn newest_per_identity(packages: Vec<Package>) -> Vec<Package> {
     let mut newest: Vec<Package> = Vec::new();
     for pkg in packages {
@@ -816,12 +817,16 @@ pub fn newest_per_identity(packages: Vec<Package>) -> Vec<Package> {
                 && p.repo_name == pkg.repo_name
         });
         match known {
-            Some(known) if compare_versions(&pkg.version, &known.version).is_gt() => *known = pkg,
+            Some(known) if compare_releases(release(&pkg), release(known)).is_gt() => *known = pkg,
             Some(_) => {}
             None => newest.push(pkg),
         }
     }
     newest
+}
+
+fn release(pkg: &Package) -> (&str, Option<&str>) {
+    (&pkg.version, pkg.build_date.as_deref())
 }
 
 fn find_packages(
