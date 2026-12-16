@@ -25,7 +25,7 @@ use soar_dl::{
     filter::Filter,
     oci::OciDownload,
     types::{OverwriteMode, Progress},
-    xattr::read_usable_resume,
+    xattr::{can_resume, read_usable_resume},
 };
 use soar_events::{BuildStage, EventSinkHandle, InstallStage, OperationId, SoarEvent};
 use soar_utils::{
@@ -568,6 +568,12 @@ fn walk_dir_files(dir: &Path, skip: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Whether `dir` holds a download that a retry can resume, which makes a
+/// failed install there worth keeping.
+pub fn holds_resumable_download(dir: &Path) -> bool {
+    walk_dir_files(dir, dir).iter().any(|path| can_resume(path))
+}
+
 /// Find a listed source among the extracted files.
 ///
 /// An empty source means the artifact is itself the file, which is the case for
@@ -872,21 +878,9 @@ impl PackageInstaller {
             "checking for pending install"
         );
 
-        let needs_new_record = if has_pending {
+        if has_pending {
             trace!("resuming existing pending install");
-            false
         } else {
-            match &target.existing_install {
-                None => true,
-                Some(existing) => {
-                    existing.version != package.version
-                        || existing.is_installed
-                        || Path::new(&existing.installed_path) != install_dir
-                }
-            }
-        };
-
-        if needs_new_record {
             trace!(
                 "inserting new package record for version {}",
                 package.version

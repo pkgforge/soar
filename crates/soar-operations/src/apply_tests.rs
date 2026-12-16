@@ -1167,7 +1167,8 @@ async fn replace_with_failed_mapping(
             Some(&mappings),
             None,
             None,
-            pending.as_mut()
+            pending.as_mut(),
+            false,
         )
         .is_err()
     );
@@ -1437,11 +1438,7 @@ async fn retrying_apply_without_portable_paths_leaves_no_failed_home_link() {
     let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
     assert_eq!(report.failed.len(), 1);
     let db = fx.ctx.diesel_core_db().unwrap();
-    let pending = db
-        .with_conn(CoreRepository::list_broken)
-        .unwrap()
-        .pop()
-        .unwrap();
+    assert_eq!(db.with_conn(CoreRepository::count).unwrap(), 0);
     let data = fx.root.path().join("data/hello.home");
     assert!(
         data.is_dir(),
@@ -1454,10 +1451,8 @@ async fn retrying_apply_without_portable_paths_leaves_no_failed_home_link() {
     let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
     assert_eq!(report.installed_count, 1);
     let installed = installed_local(db, "hello", None, None).unwrap().unwrap();
-    assert_eq!(installed.id, pending.id as u64);
-    assert_eq!(installed.installed_path, pending.installed_path);
     assert!(
-        db.with_conn(|c| CoreRepository::get_portable(c, pending.id))
+        db.with_conn(|c| CoreRepository::get_portable(c, installed.id as i32))
             .unwrap()
             .is_none()
     );
@@ -1471,18 +1466,16 @@ async fn retrying_apply_without_portable_paths_leaves_no_failed_home_link() {
 }
 
 #[tokio::test]
-async fn retrying_apply_can_replace_its_own_extraction_scratch() {
-    if rerun_with_fixture_paths("retrying_apply_can_replace_its_own_extraction_scratch") {
+async fn a_failed_post_download_hook_leaves_nothing_for_the_retry() {
+    if rerun_with_fixture_paths("a_failed_post_download_hook_leaves_nothing_for_the_retry") {
         return;
     }
     retry_archive("post_download").await;
 }
 
 #[tokio::test]
-async fn retrying_apply_can_download_after_promoting_a_directory_with_the_package_name() {
-    if rerun_with_fixture_paths(
-        "retrying_apply_can_download_after_promoting_a_directory_with_the_package_name",
-    ) {
+async fn a_failed_post_extract_hook_leaves_nothing_for_the_retry() {
+    if rerun_with_fixture_paths("a_failed_post_extract_hook_leaves_nothing_for_the_retry") {
         return;
     }
     retry_archive("post_extract").await;
@@ -1496,13 +1489,15 @@ async fn retry_archive(hook: &str) {
     let port = serve_with_head(gzip.to_vec(), false);
     let entry = fx.root.path().join("soar.stav");
     let entry = entry.to_str().unwrap();
+    let flag = fx.root.path().join("retry");
+    let flag = flag.display();
     fs::write(
         entry,
         format!(
             r#"package hello {{
   url = "http://127.0.0.1:{port}/hello.gz"
   version = "1"
-  hooks {{ {hook} = "test -f .retry || {{ : > .retry && exit 13; }}" }}
+  hooks {{ {hook} = "test -f '{flag}' || {{ : > '{flag}' && exit 13; }}" }}
 }}
 "#
         ),
@@ -1513,41 +1508,27 @@ async fn retry_archive(hook: &str) {
             .unwrap()
             .resolved_packages()
     };
+    let packages = fx.root.path().join("packages");
+    let entries = || {
+        fs::read_dir(&packages)
+            .map(|d| d.count())
+            .unwrap_or_default()
+    };
 
     let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
     let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
     assert_eq!(report.failed.len(), 1);
     let db = fx.ctx.diesel_core_db().unwrap();
-    let pending = db
-        .with_conn(CoreRepository::list_broken)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let dir = Path::new(&pending.installed_path);
-    assert!(dir.join(".retry").is_file());
-    let cache = dir.join("hello");
-    let extracted = dir.join("SOAR_AUTOEXTRACT/hello");
-    if hook == "post_download" {
-        assert_eq!(fs::read(&cache).unwrap(), gzip);
-        assert_eq!(fs::read(&extracted).unwrap(), program);
-        fs::write(&extracted, b"stale").unwrap();
-    } else {
-        // Model a post-extraction layout that has taken the archive's
-        // former place. A retry must still use "hello" as the gzip basename.
-        assert_eq!(fs::read(&cache).unwrap(), program);
-        fs::rename(&cache, dir.join("runner")).unwrap();
-        fs::create_dir(&cache).unwrap();
-        fs::rename(dir.join("runner"), cache.join("runner")).unwrap();
-    }
+    assert_eq!(db.with_conn(CoreRepository::count).unwrap(), 0);
+    assert_eq!(entries(), 0);
 
     let diff = compute_diff(&fx.ctx, &resolve(), false).await.unwrap();
     let report = execute_apply(&fx.ctx, diff, false, entry).await.unwrap();
     assert_eq!(report.installed_count, 1);
     let installed = installed_local(db, "hello", None, None).unwrap().unwrap();
-    assert_eq!(installed.id, pending.id as u64);
+    let dir = Path::new(&installed.installed_path);
     assert_eq!(fs::read(fx.root.path().join("bin/hello")).unwrap(), program);
-    assert_eq!(fs::read(cache).unwrap(), program);
-    assert!(!extracted.exists());
+    assert_eq!(fs::read(dir.join("hello")).unwrap(), program);
     assert!(
         !fs::read_dir(dir)
             .unwrap()

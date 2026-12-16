@@ -1,10 +1,11 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use soar_config::packages::BinaryMapping;
+use soar_core::SoarResult;
 use soar_db::models::types::{PackageFile, PackageProvide};
 use tempfile::{TempDir, tempdir};
 
@@ -238,6 +239,7 @@ fn command_rollback_restores_the_exact_displaced_link_for_every_layout() {
             None,
             None,
             Some(&mut pending),
+            false,
         )
         .unwrap();
         assert_eq!(fs::read_link(&link).unwrap(), source, "{layout}");
@@ -277,6 +279,7 @@ fn command_rollback_leaves_a_later_owner_alone() {
         None,
         None,
         Some(&mut pending),
+        false,
     )
     .unwrap();
     assert!(!stale.is_symlink());
@@ -989,4 +992,104 @@ async fn a_link_left_by_an_earlier_layout_is_removed() {
     assert!(!bin.join("old").is_symlink());
     assert!(bin.join("new").is_symlink());
     assert!(bin.join("foreign").is_symlink());
+}
+
+fn link_for_install(
+    install: &Path,
+    bin: &Path,
+    provides: Option<&[PackageProvide]>,
+) -> SoarResult<Vec<(PathBuf, PathBuf)>> {
+    super::link_commands(
+        install, bin, provides, "tool", "1", None, None, None, None, None, true,
+    )
+}
+
+#[test]
+fn an_install_with_no_executable_fails() {
+    let (_root, install, bin) = setup();
+    fs::write(install.join("README"), b"text\n").unwrap();
+
+    let err = link_for_install(&install, &bin, None).unwrap_err();
+
+    assert!(err.to_string().contains("no executable found"), "{err}");
+}
+
+#[test]
+fn an_install_whose_provide_is_missing_fails() {
+    let (_root, install, bin) = setup();
+    let provides = [PackageProvide::from_string("tool")];
+
+    let err = link_for_install(&install, &bin, Some(&provides)).unwrap_err();
+
+    assert!(err.to_string().contains("no executable found"), "{err}");
+}
+
+#[test]
+fn an_install_with_only_directories_in_bin_fails() {
+    let (_root, install, bin) = setup();
+    fs::create_dir_all(install.join("bin/lib")).unwrap();
+
+    let err = link_for_install(&install, &bin, None).unwrap_err();
+
+    assert!(err.to_string().contains("no executable found"), "{err}");
+}
+
+#[test]
+fn an_install_whose_command_is_blocked_still_succeeds() {
+    let (_root, install, bin) = setup();
+    fs::write(install.join("tool"), [0x7f, b'E', b'L', b'F']).unwrap();
+    fs::write(bin.join("tool"), b"mine").unwrap();
+
+    let created = link_for_install(&install, &bin, None).unwrap();
+
+    assert!(created.is_empty());
+    assert_eq!(fs::read(bin.join("tool")).unwrap(), b"mine");
+}
+
+#[test]
+fn an_install_whose_provide_is_a_dangling_link_fails() {
+    let (_root, install, bin) = setup();
+    std::os::unix::fs::symlink(install.join("gone"), install.join("tool")).unwrap();
+    let provides = [PackageProvide::from_string("tool")];
+
+    let err = link_for_install(&install, &bin, Some(&provides)).unwrap_err();
+
+    assert!(err.to_string().contains("no executable found"), "{err}");
+}
+
+#[test]
+fn a_bin_dir_with_no_commands_falls_back_to_the_package_binary() {
+    let (_root, install, bin) = setup();
+    fs::create_dir_all(install.join("bin/assets")).unwrap();
+    fs::write(install.join("tool"), [0x7f, b'E', b'L', b'F']).unwrap();
+
+    let created = link_for_install(&install, &bin, None).unwrap();
+
+    assert_eq!(created, [(install.join("tool"), bin.join("tool"))]);
+}
+
+#[tokio::test]
+async fn a_switch_also_looks_past_a_bin_dir_with_no_files() {
+    let (_root, install, bin) = setup();
+    fs::create_dir_all(install.join("bin/assets")).unwrap();
+    fs::write(install.join("tool"), [0x7f, b'E', b'L', b'F']).unwrap();
+
+    let created =
+        mangle_package_symlinks(&install, &bin, None, "tool", "1", None, None, None, None)
+            .await
+            .unwrap();
+
+    assert_eq!(created, [(install.join("tool"), bin.join("tool"))]);
+}
+
+#[test]
+fn an_install_whose_only_provide_is_a_directory_fails() {
+    let (_root, install, bin) = setup();
+    fs::create_dir_all(install.join("runner")).unwrap();
+    fs::write(bin.join("runner"), b"mine").unwrap();
+    let provides = [PackageProvide::from_string("runner")];
+
+    let err = link_for_install(&install, &bin, Some(&provides)).unwrap_err();
+
+    assert!(err.to_string().contains("no executable found"), "{err}");
 }

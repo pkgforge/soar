@@ -141,7 +141,12 @@ Repositories configured with `sync_interval = "always"` sync every time
 
 ### Cleanup After Failed Installations
 
-Failed installations can leave broken packages and symlinks behind:
+A failed install removes its own files and record. An install that was
+interrupted, such as by a system crash, can leave a broken package behind. A
+download that stopped part way is also kept as a broken package if the next
+install can continue it. This needs a checkpoint with downloaded data and a
+strong ETag from the server. Otherwise soar removes the partial download. To
+find and remove these:
 
 ```sh
 # Check for issues
@@ -154,7 +159,7 @@ soar clean --broken-symlinks
 
 **When to run:**
 
-- After any installation failure.
+- After a download that stopped part way, if you do not retry the install.
 - After system crashes during installations.
 - Before major system updates.
 
@@ -267,7 +272,7 @@ Perform these tasks manually every one to three months.
 | Full Clean | Monthly | `soar clean` | Clean cache, broken packages, and symlinks |
 | Sync Metadata | Automatic | `soar sync` | Get latest package info |
 | Update Soar | Quarterly | `soar self update` | Get latest features |
-| Broken Cleanup | As needed | `soar clean --broken --broken-symlinks` | Fix failed installs |
+| Broken Cleanup | As needed | `soar clean --broken --broken-symlinks` | Fix interrupted installs |
 | Full Maintenance | Quarterly | All commands above | Complete system checkup |
 
 ## Troubleshooting Maintenance Issues

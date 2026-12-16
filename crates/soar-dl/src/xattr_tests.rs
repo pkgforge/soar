@@ -56,3 +56,20 @@ fn stale_resume_state_is_discarded() {
         assert!(read_resume(&path).is_none(), "stale state kept: {stale:?}");
     }
 }
+
+#[test]
+fn only_a_checkpoint_with_a_strong_etag_can_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial");
+    std::fs::write(&path, b"abc").unwrap();
+    if write_resume(&path, &resume(1, 10, Some("\"v1\""))).is_err() {
+        eprintln!("skipping: filesystem lacks user xattrs");
+        return;
+    }
+    assert!(can_resume(&path));
+
+    for (downloaded, etag) in [(1, None), (1, Some("W/\"v1\"")), (0, Some("\"v1\""))] {
+        write_resume(&path, &resume(downloaded, 10, etag)).unwrap();
+        assert!(!can_resume(&path), "{downloaded} {etag:?}");
+    }
+}

@@ -4,7 +4,7 @@ use tracing::warn;
 use ureq::http::HeaderValue;
 use xattr::FileExt as _;
 
-use crate::types::ResumeInfo;
+use crate::{http::strong_etag, types::ResumeInfo};
 
 const XATTR_RESUME_KEY: &str = "user.soar.resume";
 
@@ -79,6 +79,17 @@ pub fn read_usable_resume(path: &Path) -> Option<ResumeInfo> {
         warn!(path = %path.display(), %err, "failed to clear resume state");
     }
     None
+}
+
+/// Whether a later download can continue from the resume state of `path`.
+///
+/// Every downloader resumes only with a strong ETag to send in `If-Range`.
+/// A checkpoint without one, or one written before any byte arrived, marks
+/// the partial file as soar's, but the next download has nothing to keep.
+pub fn can_resume(path: &Path) -> bool {
+    read_usable_resume(path).is_some_and(|info| {
+        info.downloaded > 0 && info.etag.as_deref().and_then(strong_etag).is_some()
+    })
 }
 
 /// Writes the provided `ResumeInfo` into the file's extended attribute `user.soar.resume`.

@@ -193,9 +193,12 @@ This is the normal and expected removal process.
 
 A partial or incomplete installation can occur when:
 
-- The installation process was interrupted (network failure, system crash)
-- Disk space ran out during installation
+- The installation process was interrupted, such as by a system crash
+- A download stopped part way, and soar kept it so the next install can continue it
 - The package was manually deleted from the filesystem
+
+Any other install that fails with an error removes its own files and record,
+so it does not leave a broken package.
 
 These are marked as **broken packages** in Soar's database (`is_installed = false`).
 

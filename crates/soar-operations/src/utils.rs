@@ -256,6 +256,13 @@ impl Drop for PendingCommands {
     }
 }
 
+/// Runs `f` while no install in this process can publish a command, so links
+/// that `f` reads are still the ones it removes.
+pub(crate) fn with_command_slots<R>(f: impl FnOnce() -> R) -> R {
+    let _slots = COMMAND_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
 /// An install can retire a command while a different target temporarily
 /// shadows it. Forget that destination in the undo chain, or unlink the
 /// command if rollback just restored it. An alias of the package store
@@ -319,7 +326,7 @@ fn publish_command(
     let mut changes = COMMAND_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
     let occupied = link.exists() || link.is_symlink();
     if occupied && !replaceable_link(link, packages_root) {
-        warn!(path = %link.display(), "leaving a file soar does not own");
+        warn!(path = %link.display(), "not linking a command over a file soar does not own");
         return Ok(false);
     }
     prepare()?;
@@ -545,6 +552,7 @@ pub async fn mangle_package_symlinks(
         arch_map,
         files,
         None,
+        false,
     )
 }
 
@@ -560,8 +568,12 @@ pub(crate) fn link_commands(
     arch_map: Option<&HashMap<String, String>>,
     files: Option<&[PackageFile]>,
     mut pending: Option<&mut PendingCommands>,
+    require_command: bool,
 ) -> SoarResult<Vec<(PathBuf, PathBuf)>> {
     let mut symlinks = Vec::new();
+    let mut found = false;
+    let no_command =
+        || SoarError::Custom(format!("{pkg_name}: no executable found in the package"));
     // Bin links point into this tree, so its parent measures ownership.
     let packages_root = install_dir.parent().unwrap_or(install_dir);
     clear_stale_commands(bin_dir, install_dir, pending.as_deref_mut());
@@ -584,6 +596,7 @@ pub(crate) fn link_commands(
                 .into_iter()
                 .flatten()
                 .flatten()
+                .filter(|e| e.path().is_file())
                 .map(|e| format!("bin/{}", e.file_name().to_string_lossy()))
                 .collect();
             // The first command stands for the package in desktop
@@ -624,6 +637,7 @@ pub(crate) fn link_commands(
                 if !source_path.is_file() {
                     continue;
                 }
+                found = true;
                 let link_path = bin_dir.join(name);
                 if !publish_command(
                     &link_path,
@@ -642,6 +656,9 @@ pub(crate) fn link_commands(
                 }
                 symlinks.push((source_path, link_path));
             }
+        }
+        if require_command && !laid_out && !found {
+            return Err(no_command());
         }
         return Ok(symlinks);
     }
@@ -762,6 +779,9 @@ pub(crate) fn link_commands(
     }
 
     let provides = provides.unwrap_or_default();
+    found = provides
+        .iter()
+        .any(|p| p.is_safe() && install_dir.join(&p.name).is_file());
     symlinks.extend(create_provide_symlinks(
         install_dir,
         bin_dir,
@@ -780,6 +800,7 @@ pub(crate) fn link_commands(
         if let Some(executable) =
             find_executable(install_dir, binaries_dir, is_syms, pkg_name, entrypoint)?
         {
+            found = true;
             set_executable(&executable, install_dir)?;
 
             // Upstream refuses these too; this holds for direct callers.
@@ -802,6 +823,9 @@ pub(crate) fn link_commands(
         } else {
             warn!("{pkg_name}: no executable found to link into the bin directory");
         }
+    }
+    if require_command && !found {
+        return Err(no_command());
     }
     Ok(symlinks)
 }
