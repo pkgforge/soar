@@ -42,6 +42,10 @@ as a script of your own or a link to another location. The install continues
 without that command, and soar shows a warning that names the file. To use the
 command from the package, move your file away and reinstall the package.
 
+An install with portable directories needs a command to set them up. If your
+file blocks every command of the package and the package has no binary at its
+default path, the install fails with "portable setup needs a linked command".
+
 A desktop entry is linked into the desktop directory (`desktop_path`, for a
 user by default `~/.local/share/applications`) with `-soar` added to its name,
 as in `nvim-soar.desktop`, and its `Exec` runs the installed command. A desktop

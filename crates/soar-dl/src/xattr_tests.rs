@@ -68,8 +68,8 @@ fn only_a_checkpoint_with_a_strong_etag_can_resume() {
     }
     assert!(can_resume(&path));
 
-    for etag in [None, Some("W/\"v1\"")] {
-        write_resume(&path, &resume(1, 10, etag)).unwrap();
-        assert!(!can_resume(&path), "{etag:?}");
+    for (downloaded, etag) in [(1, None), (1, Some("W/\"v1\"")), (0, Some("\"v1\""))] {
+        write_resume(&path, &resume(downloaded, 10, etag)).unwrap();
+        assert!(!can_resume(&path), "{downloaded} {etag:?}");
     }
 }

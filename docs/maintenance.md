@@ -143,8 +143,10 @@ Repositories configured with `sync_interval = "always"` sync every time
 
 A failed install removes its own files and record. An install that was
 interrupted, such as by a system crash, can leave a broken package behind. A
-download that stopped part way is also kept as a broken package, so that the
-next install can continue it. To find and remove these:
+download that stopped part way is also kept as a broken package if the next
+install can continue it. This needs a checkpoint with downloaded data and a
+strong ETag from the server. Otherwise soar removes the partial download. To
+find and remove these:
 
 ```sh
 # Check for issues

@@ -1143,7 +1143,11 @@ async fn install_single_package(
             ip.is_installed
                 && ip.pkg_family.as_deref() == pkg.pkg_family.as_deref()
                 && Some(u64::from(ip.id.unsigned_abs()))
-                    != target.existing_install.as_ref().map(|e| e.id)
+                    != target
+                        .existing_install
+                        .as_ref()
+                        .filter(|e| e.is_installed)
+                        .map(|e| e.id)
         });
 
     if freshly_installed.is_some() {

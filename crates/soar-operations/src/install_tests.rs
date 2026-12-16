@@ -2363,3 +2363,58 @@ async fn an_install_records_itself_when_its_pending_snapshot_is_gone() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].is_installed);
 }
+
+#[tokio::test]
+async fn a_pending_install_finished_by_another_run_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    let dir = root
+        .path()
+        .join("packages")
+        .join(install_dir_name(&target.package));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("tool"), "installed").unwrap();
+    let path = dir.display().to_string();
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: "tool",
+                version: "1.0",
+                installed_path: &path,
+                installed_date: "2026-12-16 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let mut snapshot: InstalledPackage = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into();
+    snapshot.is_installed = false;
+    target.existing_install = Some(snapshot);
+
+    let (installed_dir, _, _) = install_single_package(
+        &ctx,
+        &target,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Install,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(installed_dir, PathBuf::new());
+    assert_eq!(fs::read_to_string(dir.join("tool")).unwrap(), "installed");
+}
