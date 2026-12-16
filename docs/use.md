@@ -161,7 +161,7 @@ With `--system`, these links are in `/usr/local/share/applications` and
 `/usr/local/share/icons/hicolor`.
 
 ::: warning Switching affects every provided binary
-Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously. Only a command whose name a regular file or a link that Soar does not own already has stays as it is.
+Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously. Only a command whose name a regular file, or a link that Soar does not own, already has stays as it is. Soar replaces such a link if its target is missing.
 :::
 
 ## Practical Examples
