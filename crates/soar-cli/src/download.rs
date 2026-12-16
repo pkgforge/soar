@@ -16,6 +16,7 @@ use soar_dl::{
     releasekit::Asset,
     types::{OverwriteMode, Progress},
 };
+use soar_operations::install::newest_per_identity;
 use soar_utils::bytes::format_bytes;
 use tokio::time::sleep;
 use tracing::{error, info};
@@ -229,14 +230,7 @@ async fn download_link(ctx: &DownloadContext, link: &str) -> SoarResult<()> {
                 })?
             };
 
-            let packages: Vec<Package> = if let Some(ref version) = query.version {
-                packages
-                    .into_iter()
-                    .filter(|p| p.has_version(version))
-                    .collect()
-            } else {
-                packages
-            };
+            let mut packages = download_candidates(packages, query.version.as_deref());
 
             if packages.is_empty() {
                 return Err(SoarError::Custom(format!(
@@ -244,7 +238,6 @@ async fn download_link(ctx: &DownloadContext, link: &str) -> SoarResult<()> {
                 )));
             }
 
-            let mut packages = packages;
             let package = if packages.len() == 1 || ctx.yes {
                 packages.swap_remove(0)
             } else {
@@ -287,6 +280,24 @@ async fn download_link(ctx: &DownloadContext, link: &str) -> SoarResult<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// The packages a download by name chooses from.
+///
+/// Like an install, a plain name stands for the newest version of each
+/// package. A named `version` keeps every row that offers it, so a row
+/// published for exactly that version is not traded for a newer row that
+/// only lists it as a snapshot.
+fn download_candidates(packages: Vec<Package>, version: Option<&str>) -> Vec<Package> {
+    match version {
+        Some(version) => {
+            packages
+                .into_iter()
+                .filter(|p| p.has_version(version))
+                .collect()
+        }
+        None => newest_per_identity(packages),
     }
 }
 

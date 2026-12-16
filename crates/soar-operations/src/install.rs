@@ -806,7 +806,7 @@ fn is_requested_version(
 /// than one. Only the repository, family and id make two of them different
 /// packages worth choosing between; the versions within one are that package
 /// over time, and the newest stands for it.
-pub(crate) fn newest_per_identity(packages: Vec<Package>) -> Vec<Package> {
+pub fn newest_per_identity(packages: Vec<Package>) -> Vec<Package> {
     let mut newest: Vec<Package> = Vec::new();
     for pkg in packages {
         let known = newest.iter_mut().find(|p| {
