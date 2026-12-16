@@ -20,6 +20,7 @@ pub async fn install_packages(
     ctx: &SoarContext,
     packages: &[String],
     force: bool,
+    keep: bool,
     yes: bool,
     portable: Option<String>,
     portable_home: Option<String>,
@@ -45,6 +46,7 @@ pub async fn install_packages(
 
     let options = InstallOptions {
         force,
+        keep,
         portable: portable.clone(),
         portable_home: portable_home.clone(),
         portable_config: portable_config.clone(),
@@ -86,7 +88,8 @@ pub async fn install_packages(
                     // Install the package that was chosen. Re-resolving it by
                     // name would ask the same ambiguous question again and
                     // answer it with nothing.
-                    install_targets.push(install::target_for(ctx, pkg, &options)?);
+                    let version = amb.version.as_deref();
+                    chosen_target(ctx, pkg, version, &options, false, &mut install_targets)?;
                 }
             }
             ResolveResult::NotFound(name) => {
@@ -187,7 +190,8 @@ async fn install_with_show(
                         };
 
                         if let Some(pkg) = pkg {
-                            install_targets.push(install::target_for(ctx, pkg, options)?);
+                            let version = amb.version.as_deref();
+                            chosen_target(ctx, pkg, version, options, true, &mut install_targets)?;
                         }
                     }
                     ResolveResult::NotFound(name) => {
@@ -319,8 +323,16 @@ async fn install_with_show(
             // same name would otherwise stand in for the installed one.
             .filter(|ip| ip.pkg_family.as_deref() == pkg.pkg_family.as_deref())
             // Naming a version asks for that one, which another version
-            // already installed does not satisfy.
-            .find(|ip| ip.is_installed && query.version.as_deref().is_none_or(|v| ip.version == v))
+            // already installed does not satisfy. So does `--keep`, for the
+            // version that the selection installs.
+            .find(|ip| {
+                ip.is_installed
+                    && query
+                        .version
+                        .as_deref()
+                        .or(options.keep.then_some(pkg.version.as_str()))
+                        .is_none_or(|v| ip.version == v)
+            })
             .map(Into::into);
 
         if let Some(ref existing) = existing_install
@@ -345,7 +357,7 @@ async fn install_with_show(
             package: pkg,
             existing_install,
             pinned: query.version.is_some(),
-            keep_others: query.version.is_some(),
+            keep_others: query.version.is_some() || options.keep,
             profile: None,
             ..Default::default()
         });
@@ -498,6 +510,29 @@ fn display_install_report(report: &InstallReport, no_notes: bool) {
 
 /// Says that a package is installed and is skipped, and what `--force` does
 /// about it. `show` mentions `--show` for a query that has other variants.
+/// Adds the install of a package chosen from several to `targets` at the
+/// `version` its query names, or warns that it is installed already.
+fn chosen_target(
+    ctx: &SoarContext,
+    pkg: soar_core::database::models::Package,
+    version: Option<&str>,
+    options: &InstallOptions,
+    show: bool,
+    targets: &mut Vec<InstallTarget>,
+) -> SoarResult<()> {
+    match install::target_for(ctx, pkg, version, options)? {
+        ResolveResult::Resolved(resolved) => targets.extend(resolved),
+        ResolveResult::AlreadyInstalled {
+            pkg_name,
+            repo_name,
+            version,
+            requested,
+        } => warn_already_installed(&pkg_name, &repo_name, &version, requested, show),
+        ResolveResult::Ambiguous(_) | ResolveResult::NotFound(_) => {}
+    }
+    Ok(())
+}
+
 fn warn_already_installed(
     pkg_name: &str,
     repo_name: &str,

@@ -920,7 +920,12 @@ impl PackageInstaller {
                 installed_path: &installed_path,
                 installed_date: &installed_date,
                 profile: &profile,
-                pinned: target.pinned,
+                // A new build of a pinned version replaces it and keeps the pin.
+                pinned: target.pinned
+                    || target
+                        .existing_install
+                        .as_ref()
+                        .is_some_and(|old| old.pinned && old.version == package.version),
                 is_installed: false,
                 detached: false,
                 unlinked: false,

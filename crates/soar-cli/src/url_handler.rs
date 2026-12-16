@@ -301,6 +301,7 @@ pub async fn handle(ctx: &SoarContext, url: Option<String>, register_only: bool)
         &[spec],
         false,
         false,
+        false,
         None,
         None,
         None,
