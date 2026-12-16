@@ -527,6 +527,81 @@ fn a_recorded_feed_compares_the_retained_build_by_checksum() {
     ));
 }
 
+#[test]
+fn a_feed_update_keeps_the_family_and_takes_the_release_tag_as_version() {
+    use std::fs;
+
+    let Some(ctx) =
+        update_fixture("a_feed_update_keeps_the_family_and_takes_the_release_tag_as_version")
+    else {
+        return;
+    };
+    let db = ctx.diesel_core_db().unwrap();
+    let id = add(&ctx, "local", "127.0.0.1:8000.app", "0.11.4", None);
+    let source: InstalledPackage = db
+        .with_conn(|conn| CoreRepository::find_by_id_with_portable(conn, id as i32))
+        .unwrap()
+        .unwrap()
+        .into();
+    fs::create_dir_all(&source.installed_path).unwrap();
+    fs::write(Path::new(&source.installed_path).join("tool"), "0.11.4").unwrap();
+    fs::write("published", "0.13.0").unwrap();
+    let target = zsync::ZsyncTarget {
+        filename: Some("tool-linux-x86_64.appimage".into()),
+        urls: vec!["tool-linux-x86_64.appimage".into()],
+        sha1: Some(zsync::file_sha1("published").unwrap()),
+        length: 6,
+        mtime: Some("Wed, 09 Dec 2026 12:00:00 GMT".into()),
+    };
+
+    let FeedOutcome::Update(update) = plan_feed_update(
+        &source,
+        &ctx,
+        "https://github.com/org/tool/releases/download/v0.13.0/tool-linux-x86_64.appimage.zsync"
+            .into(),
+        target,
+    )
+    .unwrap() else {
+        panic!("the changed feed was ignored")
+    };
+
+    assert_eq!(
+        update.target.package.pkg_family.as_deref(),
+        Some("127.0.0.1:8000.app")
+    );
+    assert_eq!(update.target.package.version, "0.13.0");
+    assert_eq!(update.target.existing_install.unwrap().id, source.id);
+}
+
+#[tokio::test]
+async fn a_release_update_keeps_the_family_of_the_install() {
+    let Some(ctx) = update_fixture("a_release_update_keeps_the_family_of_the_install") else {
+        return;
+    };
+    let port = crate::test_http::serve_response(true, |port| {
+        let url = format!("http://127.0.0.1:{port}/org/tool/releases/download/v2/tool");
+        serde_json::to_vec(&serde_json::json!([{
+            "tag_name":"v2", "published_at":"2026-01-01T00:00:00Z",
+            "assets":[{"name":"tool","size":1,"browser_download_url":url}]
+        }]))
+        .unwrap()
+    });
+    let url = format!("http://127.0.0.1:{port}/org/tool/releases/download/v1/tool");
+    let id = add(&ctx, "local", "example.app", "1", None);
+    ctx.diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| CoreRepository::set_install_source(conn, id as i32, Some(&url), None))
+        .unwrap();
+
+    let targets = targets(&ctx, "tool").await;
+
+    assert_eq!(
+        targets[0].package.pkg_family.as_deref(),
+        Some("example.app")
+    );
+    assert_eq!(targets[0].existing_install.as_ref().unwrap().id, id);
+}
+
 #[tokio::test]
 async fn an_unpublished_install_cannot_update_to_another_family() {
     let Some(ctx) = update_fixture("an_unpublished_install_cannot_update_to_another_family") else {
