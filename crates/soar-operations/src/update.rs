@@ -102,6 +102,9 @@ pub async fn check_updates(
             };
             let update = if pkg.repo_name == "local" {
                 check_local_update(&pkg, &declarations, query.family.as_deref(), ctx)?
+            } else if pkg.pinned {
+                skip_pinned(&pkg, &declarations, ctx);
+                None
             } else {
                 check_repo_update(&pkg, metadata_mgr, &diesel_db, ctx)?
             };
@@ -354,6 +357,61 @@ fn skip_modified(pkg: &InstalledPackage, ctx: &SoarContext) -> bool {
         },
     });
     true
+}
+
+/// Leaves a pinned repository package alone, as an update of all packages
+/// does, and says how to get a newer version.
+fn skip_pinned(pkg: &InstalledPackage, declarations: &Declarations, ctx: &SoarContext) {
+    warn!(
+        "{}: pinned to {}, not updating it. {}",
+        pkg.pkg_name,
+        pkg.version,
+        pinned_hint(pkg, declarations)
+    );
+    ctx.events().emit(SoarEvent::UpdateCheck {
+        pkg_name: pkg.pkg_name.clone(),
+        status: UpdateCheckStatus::Skipped {
+            reason: "pinned".into(),
+        },
+    });
+}
+
+/// How to get a newer version of a pinned package. A version pinned by a
+/// declaration is moved in the declaration, and any other pin is kept beside
+/// a new install of the same repository and family.
+fn pinned_hint(pkg: &InstalledPackage, declarations: &Declarations) -> String {
+    let package = Package {
+        repo_name: pkg.repo_name.clone(),
+        pkg_name: pkg.pkg_name.clone(),
+        pkg_family: pkg.pkg_family.clone(),
+        pkg_id: pkg.pkg_id.clone(),
+        ..Default::default()
+    };
+    let system = if is_system_mode() { "--system " } else { "" };
+    let version = |r: &ResolvedPackage| {
+        r.version
+            .clone()
+            .or_else(|| r.locked.as_ref().map(|l| l.version.clone()))
+    };
+    if declarations
+        .packages
+        .iter()
+        .any(|r| r.pinned && version(r).is_none_or(|v| v == pkg.version) && declares(r, &package))
+    {
+        return format!(
+            "To move it, declare the new version in {} and run `soar {system}apply`.",
+            declarations.path.display()
+        );
+    }
+    let family = pkg
+        .pkg_family
+        .as_ref()
+        .map(|f| format!("{f}/"))
+        .unwrap_or_default();
+    format!(
+        "Run `soar {system}install {family}{}:{} --keep` to install the newest version beside it.",
+        pkg.pkg_name, pkg.repo_name
+    )
 }
 
 fn check_repo_update(
