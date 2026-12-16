@@ -88,9 +88,18 @@ fn the_extracted_marker_lies_outside_the_cache_directory() {
     let cache_dir = Path::new("/cache/bin/ncdu-2.9.1-8a33bf4ee11e");
 
     assert_eq!(
-        extracted_marker(cache_dir),
-        Path::new("/cache/bin/.ncdu-2.9.1-8a33bf4ee11e.extracted")
+        extracted_marker(cache_dir).parent(),
+        Some(Path::new("/cache/bin"))
     );
+}
+
+#[test]
+fn the_extracted_marker_of_a_long_entry_fits_a_file_name() {
+    let cache_dir = PathBuf::from("/cache/bin").join("x".repeat(255));
+    let marker = extracted_marker(&cache_dir);
+
+    assert!(marker.file_name().unwrap().len() <= 255);
+    assert_ne!(marker, extracted_marker(Path::new("/cache/bin/other")));
 }
 
 #[test]

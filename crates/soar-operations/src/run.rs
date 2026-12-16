@@ -187,7 +187,7 @@ pub async fn prepare_run(
         )));
     }
 
-    let _lock = FileLock::acquire(&format!("run-{entry}"))
+    let _lock = FileLock::acquire(&format!("run-{}", hash_string(&entry)))
         .map_err(|err| SoarError::Custom(format!("locking the cache of {entry}: {err}")))?;
 
     // A laid-out package keeps its binary, not the artifact it came from, so a
@@ -325,10 +325,10 @@ pub async fn prepare_run(
 
 /// The file next to `cache_dir` that holds the checksum of the binary a
 /// verified archive gave. It lies outside the directory, so an archive cannot
-/// supply it.
+/// supply it. A hash names it, so a long directory name still fits.
 fn extracted_marker(cache_dir: &Path) -> PathBuf {
     let name = cache_dir.file_name().unwrap_or_default().to_string_lossy();
-    cache_dir.with_file_name(format!(".{name}.extracted"))
+    cache_dir.with_file_name(format!(".{}.extracted", hash_string(&name)))
 }
 
 /// The content of an extracted marker: the checksum of the archive and that of
