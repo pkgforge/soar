@@ -319,9 +319,7 @@ impl MetadataRepository {
         if let Some(name) = pkg_name {
             query = query.filter(packages::pkg_name.eq(name));
         }
-        if let Some(id) = pkg_id
-            && id != "all"
-        {
+        if let Some(id) = pkg_id {
             query = query.filter(packages::pkg_id.eq(id));
         }
         if let Some(ver) = version {
@@ -539,14 +537,10 @@ impl MetadataRepository {
         if let Some(name) = pkg_name {
             query = query.filter(packages::pkg_name.eq(name));
         }
-        if let Some(family) = pkg_family
-            && family != "all"
-        {
+        if let Some(family) = pkg_family {
             query = query.filter(packages::pkg_family.eq(family));
         }
-        if let Some(id) = pkg_id
-            && id != "all"
-        {
+        if let Some(id) = pkg_id {
             query = query.filter(packages::pkg_id.eq(id));
         }
         if let Some(ver) = version {

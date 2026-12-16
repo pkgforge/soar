@@ -121,6 +121,8 @@ soar add ripgrep/rg
 
 The older `<package>#<pkg_id>` form still works and warns. Repositories
 publishing the declarative format have no package id, so prefer the family.
+The `<package>#all` selector was removed, and soar refuses it with an
+error. Install by name, or use `<family>/<package>` to pick one variant.
 
 ### Specific repository
 
@@ -252,15 +254,6 @@ Example: install the `bat` and `7z` packages.
 
 ```sh
 soar add bat 7z
-```
-
-## Installing Every Variant
-
-To install every variant a repository publishes under one name, use `#all`.
-This finds each package called `cat` and prompts you to choose.
-
-```sh
-soar add 'cat#all'
 ```
 
 ## Portable Installation

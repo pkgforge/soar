@@ -52,21 +52,18 @@ impl TryFrom<&str> for PackageQuery {
         let name = caps.name("name").map(|m| m.as_str().to_string());
         let family = caps.name("family").map(|m| m.as_str().to_string());
         let pkg_id = caps.name("pkg_id").map(|m| m.as_str().to_string());
+        if pkg_id.as_deref() == Some("all") {
+            return Err(SoarError::InvalidPackageQuery(
+                "the #all selector was removed; name the package, or use family/name to pick one"
+                    .into(),
+            ));
+        }
         if pkg_id.is_some() {
             warn!("#pkg_id is deprecated and will be removed; use family/name instead");
         }
         if pkg_id.is_none() && name.is_none() {
             return Err(SoarError::InvalidPackageQuery(
                 "Either package name or pkg_id is required".into(),
-            ));
-        }
-
-        if let Some(ref pkg_id) = pkg_id
-            && pkg_id == "all"
-            && name.is_none()
-        {
-            return Err(SoarError::InvalidPackageQuery(
-                "For all, package name is required.".into(),
             ));
         }
 
