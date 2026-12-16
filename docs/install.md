@@ -46,8 +46,10 @@ upstream name of the entry to an entry that has none, so that the window can
 keep its icon in the dock or taskbar. This works when the app names its windows
 after its entry, as the file name fallback expects. Another entry with that
 name is the same app, so both entries can stay, and the desktop chooses which
-of them represents its windows. An onelf package has no upstream name for its
-entries, so soar leaves them as they are.
+of them represents its windows. An onelf package stores its entries under its
+own names, such as `default.desktop`, not under the name the app uses. Thus
+soar cannot tell the window class from the name, and does not add
+`StartupWMClass` to these entries.
 
 ### onelf dependency sets
 
