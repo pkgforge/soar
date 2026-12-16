@@ -98,7 +98,10 @@ soar run node -- --eval "console.log('Node.js via Soar')"
 
 ## Storage and Caching
 
-Soar caches run packages in `~/.local/share/soar/cache/bin` to avoid re-downloading.
+Soar caches run packages in the `bin` directory of its cache to avoid
+re-downloading. By default that is `~/.local/share/soar/cache/bin`. The
+`cache` entry of `settings { paths }` and the `SOAR_CACHE` variable move it,
+and `soar env` shows the cache directory in use.
 Each package version gets its own directory there, named
 `<name>-<version>-<hash>`, as in `jq-1.8.2-4311c64431be`. The hash is the
 first 12 characters of the checksum the package publishes. A package without a
@@ -107,11 +110,11 @@ instead.
 
 - **Downloads once.** The package is downloaded on first run.
 - **Reuses cached binary.** Subsequent runs use the cached copy. When the cached binary is the downloaded file itself and the package publishes a checksum, soar first checks it against that checksum, unless you pass `--no-verify`. It downloads the file again if it no longer matches.
-- **Validates checksums.** A download that does not match the published checksum is an error. An OCI download is checked against its digest instead. A package with neither a checksum nor an OCI digest runs only with `--no-verify`.
+- **Validates checksums.** A download that does not match the published checksum is an error. With `--no-verify`, Soar skips this check. An OCI download is checked against its digest instead, even with `--no-verify`. A package with neither a checksum nor an OCI digest runs only with `--no-verify`.
 - **Separate from installed packages.** Run packages use the cache directory, not the packages directory.
 
 ::: info Cached binaries persist
-Cached binaries persist for faster subsequent execution. When you no longer need them, run `soar clean --cache`, or delete their directories from `~/.local/share/soar/cache/bin`.
+Cached binaries persist for faster subsequent execution. When you no longer need them, run `soar clean --cache`, or delete their directories from the `bin` directory of the cache.
 :::
 
 ## Practical Examples
@@ -173,16 +176,23 @@ Run packages are stored in the cache directory and are not tracked in the instal
 # Clean all cached run packages
 soar clean --cache
 
-# Or remove the directory of one package version
+# Or remove the directory of one package version, with the default cache path
 rm -r ~/.local/share/soar/cache/bin/<name>-<version>-<hash>
 ```
 
-`soar clean --cache` deletes the whole cache directory of the current profile.
-With the default paths, only `soar run` keeps files there, so this removes the
-cached run packages of that profile and nothing that is installed.
+If you changed the cache path, use the cache directory that `soar env` shows.
+
+`soar clean --cache` deletes the whole cache directory that `soar env` shows.
+It deletes everything under that directory. With the default paths, only
+`soar run` keeps files there, so the command removes cached run packages and
+nothing that is installed. If you set the cache path, use a directory that
+holds nothing else. Profiles can share one cache directory, for
+example when they have the same root or when the cache path is set. The
+command then removes the cached run packages of all of them. Run
+`soar -p <profile> env` to see the cache directory of a profile.
 
 ::: warning Run packages are not tracked by soar remove
-Use `soar clean --cache` to remove cached run packages, or delete their directories from `~/.local/share/soar/cache/bin`.
+Use `soar clean --cache` to remove cached run packages, or delete their directories from the `bin` directory of the cache.
 :::
 
 ## Tips and Best Practices

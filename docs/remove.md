@@ -142,6 +142,17 @@ When you remove a package, Soar performs these cleanup operations.
 Soar removes only the links that point into the removed package, so a link
 that another package or your distribution owns stays in place.
 
+Soar removes only the desktop entries and icons that the package keeps at the
+top of its directory. If the package keeps them in a subdirectory, their links
+can stay after the removal and point to a missing file. This does not occur
+when the variant that Soar links in its place replaces those same links.
+
+The table shows the default locations. If `XDG_DATA_HOME` is set, user mode
+puts desktop entries and icons under it. The `bin` and `desktop` entries of
+`settings { paths }` and the `packages` entry of a profile move the other
+directories. Run `soar env` to see the
+bin and packages directories in use.
+
 | Directory | User mode | System mode (`--system`) |
 |-----------|-----------|--------------------------|
 | Bin | `~/.local/share/soar/bin` | `/opt/soar/bin` |

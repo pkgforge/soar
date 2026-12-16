@@ -73,7 +73,7 @@ When you run `soar use <package>`, soar:
 2. Prompts you to select a variant when several are installed.
 3. Marks the selected variant active in the database and the others inactive.
 4. Removes the links of the other variants: commands, manual pages, completions, desktop entries and icons.
-5. Links the primary binary and every provides symlink (for example `cat`, `ls`, `chmod`) of the selected variant.
+5. Links the primary binary and every provides symlink (for example `cat`, `ls`, `chmod`) of the selected variant. If a regular file already has the name of a command, Soar leaves the file in place and does not link that command.
 6. Links the desktop entries and icons of the selected variant, when desktop integration is on for it.
 
 The steps below walk through the interactive selection.
@@ -147,18 +147,9 @@ All binaries listed in the package's `provides` field:
 
 ### Desktop entries and icons
 
-Soar removes the desktop entries and icons of the other variants and links those of the selected variant. A variant from a repository gets them only when desktop integration is on for that repository. A variant installed from a URL or a local file gets back the ones it had at install. Soar does not remove the entries and icons that a package keeps in a subdirectory. Such a link stays until the selected variant links a file with the same name.
-
-::: warning Switching affects every provided binary
-Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously.
-:::
-
-### Desktop entries and icons
-
-The desktop entry and icon follow the switch too. Soar removes the links of
-the other variants and links the entry and icon of the selected variant in
-their place, when desktop integration is on for it. Thus the application menu
-starts the selected variant:
+Soar removes the desktop entries and icons of the other variants and links those of the selected variant. A variant from a repository gets them only when desktop integration is on for that repository and the package does not turn it off. A variant installed from a URL or a local file gets back the ones it had at install. Soar does not remove the entries and icons that a package keeps in a subdirectory. Such a link stays until the selected variant replaces that same link.
+When the desktop entry of the selected variant starts its own command, the
+application menu starts the selected variant:
 
 ```sh
 # Switching 'dillo' affects:
@@ -168,6 +159,10 @@ starts the selected variant:
 
 With `--system`, these links are in `/usr/local/share/applications` and
 `/usr/local/share/icons/hicolor`.
+
+::: warning Switching affects every provided binary
+Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously. Only a command whose name a regular file already has stays as it is.
+:::
 
 ## Practical Examples
 
