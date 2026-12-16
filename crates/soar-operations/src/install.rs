@@ -241,7 +241,7 @@ fn resolve_synthetic_target(
             .with_conn(|conn| CoreRepository::find_by_download_url(conn, &package.download_url))?
             .into_iter()
             .map(Into::into)
-            .find(|ip: &InstalledPackage| {
+            .filter(|ip: &InstalledPackage| {
                 ip.is_installed
                     && ip.repo_name == "local"
                     && package.pkg_id.as_deref().is_none_or(|wanted| {
@@ -249,7 +249,8 @@ fn resolve_synthetic_target(
                             .as_deref()
                             .is_some_and(|id| id.eq_ignore_ascii_case(wanted))
                     })
-            });
+            })
+            .min_by_key(|ip| (ip.version != package.version, ip.unlinked));
         if let Some(source) = same_source {
             package.pkg_name = source.pkg_name;
             package.pkg_family = source.pkg_family;

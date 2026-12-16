@@ -1602,3 +1602,56 @@ fn a_reinstall_from_the_same_url_keeps_the_package_id() {
         Some("custom")
     );
 }
+
+#[test]
+fn a_reinstall_from_a_url_installed_twice_keeps_the_active_install() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let url = "https://dl.example.com/builds/tool-1.0-x86_64.AppImage";
+    let pkg = UrlPackage::from_url(url, None, None, None, None).unwrap();
+    for (id, version, unlinked) in [
+        ("inactive", pkg.version.as_str(), true),
+        ("active", pkg.version.as_str(), false),
+        ("retained", "0.9", true),
+    ] {
+        db.with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &soar_db::models::core::NewPackage {
+                    repo_name: "local",
+                    pkg_id: Some(id),
+                    pkg_name: &pkg.pkg_name,
+                    pkg_family: pkg.pkg_family.as_deref(),
+                    version,
+                    download_url: Some(url),
+                    installed_path: "/packages/tool",
+                    installed_date: "2026-06-05 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    unlinked,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    }
+    let options = InstallOptions {
+        force: true,
+        ..Default::default()
+    };
+
+    let ResolveResult::Resolved(targets) =
+        resolve_synthetic_target(&db, pkg.to_package(), &options).unwrap()
+    else {
+        panic!("the forced reinstall did not resolve");
+    };
+    assert_eq!(targets[0].package.pkg_id.as_deref(), Some("active"));
+
+    let mut older = pkg.to_package();
+    older.version = "0.9".into();
+    let ResolveResult::Resolved(targets) = resolve_synthetic_target(&db, older, &options).unwrap()
+    else {
+        panic!("the forced reinstall of 0.9 did not resolve");
+    };
+    assert_eq!(targets[0].package.pkg_id.as_deref(), Some("retained"));
+}
