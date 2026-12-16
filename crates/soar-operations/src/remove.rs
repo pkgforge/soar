@@ -1,7 +1,6 @@
 use soar_core::{
     SoarResult,
     database::models::InstalledPackage,
-    error::SoarError,
     package::{local::LocalPackage, query::PackageQuery, remove::PackageRemover, url::UrlPackage},
 };
 use soar_db::repository::core::{CoreRepository, SortDirection};
@@ -56,14 +55,6 @@ pub fn resolve_removals(
         }
 
         let query = PackageQuery::try_from(package.as_str())?;
-
-        // `#all` selected every variant, then removed only the one chosen, so
-        // it did nothing a bare name did not. `--all` is what removes them all.
-        if query.pkg_id.as_deref() == Some("all") {
-            return Err(SoarError::InvalidPackageQuery(
-                "'#all' is not supported when removing; use --all".into(),
-            ));
-        }
 
         let installed_pkgs: Vec<InstalledPackage> = diesel_db
             .with_conn(|conn| {

@@ -18,3 +18,12 @@ fn a_third_segment_is_not_a_query() {
     // Unanchored, this matched from the middle and silently dropped `a`.
     assert!(PackageQuery::try_from("a/b/c").is_err());
 }
+
+#[test]
+fn the_removed_all_selector_is_refused_with_its_replacement() {
+    for query in ["bat#all", "bat#all@1.0:repo", "fam/bat#all"] {
+        let err = PackageQuery::try_from(query).unwrap_err().to_string();
+        assert!(err.contains("#all selector was removed"), "{query}: {err}");
+        assert!(err.contains("family/name"), "{query}: {err}");
+    }
+}
