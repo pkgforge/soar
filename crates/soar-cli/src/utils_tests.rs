@@ -62,3 +62,9 @@ fn a_closed_pipe_drops_output_without_a_panic() {
 fn other_output_errors_still_panic() {
     ignore_broken_pipe(Err(io::ErrorKind::StorageFull.into()));
 }
+
+#[test]
+fn a_prompt_is_refused_once_output_was_lost() {
+    ignore_broken_pipe(Err(io::ErrorKind::BrokenPipe.into()));
+    assert!(interactive_ask("Proceed? ").is_err());
+}

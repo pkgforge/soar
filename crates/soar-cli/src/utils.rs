@@ -1,7 +1,10 @@
 use std::{
     fmt::Display,
     io::{self, BufRead, Write},
-    sync::{LazyLock, RwLock},
+    sync::{
+        LazyLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use nu_ansi_term::Color::{self, Blue, Green, LightRed, Magenta, Red};
@@ -89,15 +92,22 @@ pub fn json_enabled() -> bool {
     *JSON.read().unwrap()
 }
 
+static OUTPUT_LOST: AtomicBool = AtomicBool::new(false);
+
 /// Drops output that a closed pipe refused, as stdout is once `head` has read
 /// enough. The command still finishes its work, since stopping part way
 /// through an install would leave it half done. Any other write error panics,
 /// as it does in `println!`.
+///
+/// Once output is dropped, [`interactive_ask`] refuses to ask, since the user
+/// may not have seen what the question is about.
 pub fn ignore_broken_pipe(result: io::Result<()>) {
-    if let Err(err) = result
-        && err.kind() != io::ErrorKind::BrokenPipe
-    {
-        panic!("failed printing output: {err}");
+    match result {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {
+            OUTPUT_LOST.store(true, Ordering::Relaxed);
+        }
+        Err(err) => panic!("failed printing output: {err}"),
     }
 }
 
@@ -135,8 +145,15 @@ pub(crate) use errln;
 ///
 /// A closed stdin is an error rather than an empty answer, so a prompt that
 /// repeats until it gets a valid answer stops instead of spinning. A prompt
-/// that cannot be shown is an error too, so nothing is answered unseen.
+/// that cannot be shown is an error too, so nothing is answered unseen. For
+/// the same reason, a prompt after output was dropped is an error, since the
+/// plan or list that the answer refers to may be missing.
 pub fn interactive_ask(ques: &str) -> SoarResult<String> {
+    if OUTPUT_LOST.load(Ordering::Relaxed) {
+        return Err(SoarError::Custom(
+            "output was lost to a closed pipe, so the prompt cannot be answered".into(),
+        ));
+    }
     let mut stdout = std::io::stdout();
     write!(stdout, "{ques}")
         .and_then(|()| stdout.flush())
