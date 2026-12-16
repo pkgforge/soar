@@ -1,12 +1,12 @@
-use std::fs;
+use std::{fs, path::Path};
 
 use soar_config::config::Config;
 use tempfile::TempDir;
 
 use super::{
-    create_portable_link, desktop_command, desktop_entry_name, exec_line, integrate_package,
-    integrate_pending_package, managed_icon_name, setup_portable_dir, symlink_desktop_with_config,
-    symlink_icon_with_mode, with_wm_class,
+    create_portable_link, desktop_command, exec_line, integrate_package, integrate_pending_package,
+    managed_icon_name, setup_portable_dir, symlink_desktop_with_config, symlink_icon_with_mode,
+    with_wm_class,
 };
 use crate::traits::PackageExt;
 
@@ -174,8 +174,7 @@ fn an_entry_with_no_shipped_icon_keeps_its_own_icon() {
     assert!(!content.contains("-soar"), "{content}");
 }
 
-/// An entry shaped like the ones that motivated naming icons after the app:
-/// the file it ships as is called `desktop`, but the app is not.
+/// An entry whose file is called `desktop`, while the app is not.
 const ENTRY: &str = "\
 [Desktop Entry]
 Name[de]=NoteBoard Schreibtisch
@@ -187,34 +186,13 @@ Name=New Note
 ";
 
 #[test]
-fn the_app_name_wins_over_localized_and_action_names() {
-    assert_eq!(desktop_entry_name(ENTRY), Some("NoteBoard"));
-    assert_eq!(desktop_entry_name("[Desktop Entry]\nIcon=desktop\n"), None);
-    assert_eq!(desktop_entry_name("Name=Stray\n"), None);
+fn an_icon_is_named_after_its_package() {
+    assert_eq!(managed_icon_name("xed", "xed"), "xed");
+    assert_eq!(managed_icon_name("tool", "gui"), "tool-gui");
     assert_eq!(
-        desktop_entry_name("[Desktop Action open]\nName=Open\n"),
-        None
+        managed_icon_name("gnome-text-editor", "org.gnome.TextEditor"),
+        "gnome-text-editor-org.gnome.TextEditor"
     );
-}
-
-#[test]
-fn an_icon_name_is_a_lowercase_slug_of_the_app_name() {
-    assert_eq!(managed_icon_name("NoteBoard", "desktop"), "noteboard");
-    assert_eq!(
-        managed_icon_name("Note Board Studio", "desktop"),
-        "note-board-studio"
-    );
-    assert_eq!(
-        managed_icon_name("Note  Board / Studio", "desktop"),
-        "note-board-studio"
-    );
-}
-
-#[test]
-fn an_unusable_app_name_falls_back_to_the_file_stem() {
-    assert_eq!(managed_icon_name("", "desktop"), "desktop");
-    assert_eq!(managed_icon_name("///", "desktop"), "desktop");
-    assert_eq!(managed_icon_name("...", "desktop"), "desktop");
 }
 
 struct EvilPackage;
@@ -245,8 +223,14 @@ impl PackageExt for EvilPackage {
 fn an_unsafe_icon_name_is_refused_before_any_file_is_touched() {
     // The source path does not exist: the name check runs first, so the
     // refusal must not depend on image processing succeeding.
-    for name in ["../evil", "a/b", "", "."] {
-        let err = symlink_icon_with_mode("/nonexistent/icon.png", name, false).unwrap_err();
+    for name in ["../evil", "a/b"] {
+        let err = symlink_icon_with_mode(
+            Path::new("/nonexistent"),
+            "/nonexistent/icon.png",
+            name,
+            false,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("unsafe name"), "{err}");
     }
 }
@@ -341,7 +325,7 @@ fn a_symlinked_icon_is_rejected_before_it_is_opened() {
     let link = dir.path().join("evil.png");
     symlink(&victim, &link).unwrap();
 
-    let err = symlink_icon_with_mode(&link, "noteboard", false).unwrap_err();
+    let err = symlink_icon_with_mode(dir.path(), &link, "noteboard", false).unwrap_err();
     assert!(err.to_string().contains("not a regular file"), "{err}");
     assert_eq!(fs::read(&victim).unwrap(), b"not an image");
 }
@@ -493,8 +477,8 @@ fn a_foreign_file_at_the_icon_destination_survives() {
     fs::create_dir_all(occupant.parent().unwrap()).unwrap();
     fs::write(&occupant, b"mine").unwrap();
 
-    let link = symlink_icon_with_mode(&source, "noteboard", false).unwrap();
-    assert_eq!(link, occupant);
+    let link = symlink_icon_with_mode(&dir, &source, "noteboard", false).unwrap();
+    assert_eq!(link, None);
     assert_eq!(fs::read(&occupant).unwrap(), b"mine");
 }
 
@@ -506,12 +490,167 @@ fn an_svg_icon_is_linked_as_scalable() {
     let source = dir.join("noteboard.svg");
     fs::write(&source, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
 
-    let link = symlink_icon_with_mode(&source, "noteboard", false).unwrap();
+    let link = symlink_icon_with_mode(&dir, &source, "noteboard", false)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         link,
         dir.join("data/icons/hicolor/scalable/apps/noteboard-soar.svg")
     );
     assert_eq!(fs::read_link(&link).unwrap(), source);
+}
+
+/// Writes an SVG icon at `path`, creating its directory.
+fn write_svg(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+}
+
+#[test]
+fn an_icon_link_into_another_package_is_kept() {
+    let Some(dir) = icon_test_root("an_icon_link_into_another_package_is_kept") else {
+        return;
+    };
+    let link = dir.join("data/icons/hicolor/scalable/apps/dillo-soar.svg");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let install = dir.join("packages/dillo-3.3.0-aaaaaaaaaaaa");
+    let source = install.join("dillo.svg");
+    write_svg(&source);
+
+    for other in [
+        "packages/mybrowser-1.0-bbbbbbbbbbbb/mybrowser.svg",
+        "packages/dillo-nightly-1.0-cccccccccccc/dillo-nightly.svg",
+        "packages/mybrowser-1.0-bbbbbbbbbbbb/dillo.svg",
+        "other-root/dillo-3.2.0-dddddddddddd/dillo.svg",
+    ] {
+        let other = dir.join(other);
+        write_svg(&other);
+        fs::remove_file(&link).ok();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+
+        let linked = symlink_icon_with_mode(&install, &source, "dillo", false).unwrap();
+        assert_eq!(linked, None);
+        assert_eq!(fs::read_link(&link).unwrap(), other);
+    }
+}
+
+#[test]
+fn an_icon_link_into_another_version_or_nowhere_is_replaced() {
+    let Some(dir) = icon_test_root("an_icon_link_into_another_version_or_nowhere_is_replaced")
+    else {
+        return;
+    };
+    let link = dir.join("data/icons/hicolor/scalable/apps/dillo-soar.svg");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let install = dir.join("packages/dillo-3.3.0-aaaaaaaaaaaa");
+    let source = install.join("dillo.svg");
+    write_svg(&source);
+    let old = dir.join("packages/dillo-3.2.0-bbbbbbbbbbbb/dillo.svg");
+    write_svg(&old);
+    let moved = dir.join("packages/dillo-3.1.0-cccccccccccc/share/dillo.svg");
+    write_svg(&moved);
+
+    for previous in [
+        old,
+        moved,
+        dir.join("packages/gone-1.0-eeeeeeeeeeee/gone.svg"),
+    ] {
+        fs::remove_file(&link).ok();
+        std::os::unix::fs::symlink(&previous, &link).unwrap();
+
+        let linked = symlink_icon_with_mode(&install, &source, "dillo", false).unwrap();
+        assert_eq!(linked.as_deref(), Some(link.as_path()));
+        assert_eq!(fs::read_link(&link).unwrap(), source);
+    }
+}
+
+#[test]
+fn an_icon_name_too_long_for_a_file_is_not_linked() {
+    let Some(dir) = icon_test_root("an_icon_name_too_long_for_a_file_is_not_linked") else {
+        return;
+    };
+    fs::create_dir_all(dir.join("data/icons/hicolor")).unwrap();
+    let source = dir.join("gui.svg");
+    write_svg(&source);
+    let pkg_name = "a".repeat(250);
+
+    let linked = symlink_icon_with_mode(&dir, &source, &pkg_name, false).unwrap();
+    assert_eq!(linked, None);
+}
+
+struct Named(&'static str);
+
+impl PackageExt for Named {
+    fn pkg_name(&self) -> &str {
+        self.0
+    }
+
+    fn pkg_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn pkg_family(&self) -> Option<&str> {
+        None
+    }
+
+    fn version(&self) -> &str {
+        "1.0"
+    }
+
+    fn repo_name(&self) -> &str {
+        "local"
+    }
+}
+
+#[tokio::test]
+async fn packages_sharing_an_app_name_keep_their_own_icons() {
+    let Some(dir) = icon_test_root("packages_sharing_an_app_name_keep_their_own_icons") else {
+        return;
+    };
+    let mut config = Config::default_config::<&str>(&[]);
+    config.bin_path = Some(dir.join("bin").to_string_lossy().into_owned());
+    config.desktop_path = Some(dir.join("applications").to_string_lossy().into_owned());
+    config.desktop_integration = Some(true);
+
+    for name in ["gnome-text-editor", "xed"] {
+        let install = dir.join(format!("packages/{name}-1.0-aaaaaaaaaaaa"));
+        write_svg(&install.join(format!("{name}.svg")));
+        let mut bytes = [0; 809];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        let bin = install.join(name);
+        fs::write(&bin, bytes).unwrap();
+        fs::write(
+            install.join(format!("{name}.desktop")),
+            format!("[Desktop Entry]\nName=Text Editor\nExec={name}\nIcon={name}\n"),
+        )
+        .unwrap();
+
+        integrate_pending_package(
+            &install,
+            &Named(name),
+            Some(&bin),
+            None,
+            None,
+            None,
+            None,
+            None,
+            &config,
+        )
+        .await
+        .unwrap()
+        .keep();
+    }
+
+    for name in ["gnome-text-editor", "xed"] {
+        let install = dir.join(format!("packages/{name}-1.0-aaaaaaaaaaaa"));
+        let link = dir.join(format!("data/icons/hicolor/scalable/apps/{name}-soar.svg"));
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            install.join(format!("{name}.svg"))
+        );
+        let entry = fs::read_to_string(install.join(format!("{name}.desktop"))).unwrap();
+        assert!(entry.contains(&format!("Icon={name}-soar\n")), "{entry}");
+    }
 }
 
 #[test]
@@ -664,12 +803,6 @@ async fn pending_portable_links_use_each_formats_actual_binary_and_suffix() {
         assert!(!link.is_symlink());
         assert!(data.join(target).is_dir());
     }
-}
-
-#[test]
-fn an_app_name_cannot_escape_the_icons_directory() {
-    assert_eq!(managed_icon_name("../../evil", "desktop"), "evil");
-    assert_eq!(managed_icon_name("a/b", "desktop"), "a-b");
 }
 
 #[test]

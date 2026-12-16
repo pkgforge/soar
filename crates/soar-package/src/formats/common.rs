@@ -4,12 +4,12 @@
 //! icon handling, desktop file creation, and portable directory setup.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     env,
     ffi::OsStr,
     fs::{self, File},
     io::{BufReader, BufWriter, ErrorKind, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::LazyLock,
 };
 
@@ -74,27 +74,95 @@ fn normalize_image(image: DynamicImage) -> DynamicImage {
     }
 }
 
-/// Creates a symlink for an icon in the appropriate icons directory.
+/// The name soar gives the icon it links for the file named `stem` in an
+/// install of `pkg_name`.
 ///
-/// A raster icon is normalized to a supported dimension and symlinked to
-/// `~/.local/share/icons/hicolor/{WxH}/apps/{name}-soar.{ext}`. An SVG goes to
-/// `scalable/apps` instead.
+/// The package name keeps the icon apart from the icons of every other
+/// package, and the stem keeps apart the icons of one package. The icon an
+/// AppImage or onelf binary ships is stored under the package name, so it is
+/// named after the package alone, as its desktop entry is.
+pub(crate) fn managed_icon_name(pkg_name: &str, stem: &str) -> String {
+    if stem == pkg_name {
+        pkg_name.to_string()
+    } else {
+        format!("{pkg_name}-{stem}")
+    }
+}
+
+/// Whether the icon link at `link` may be pointed at `source`, an icon in
+/// `install_dir` of `pkg_name`.
+///
+/// A link that leads nowhere, or into this install, is replaced. So is a link
+/// to a file of the same name in another version of the package, which lives
+/// beside this install in a directory named `{pkg_name}-...`. A link anywhere
+/// else belongs to another package and is kept.
+fn may_replace_icon_link(link: &Path, source: &Path, install_dir: &Path, pkg_name: &str) -> bool {
+    let Ok(target) = fs::read_link(link) else {
+        return false;
+    };
+    match fs::metadata(link) {
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    }
+    let Some(inside) = install_dir
+        .parent()
+        .and_then(|root| target.strip_prefix(root).ok())
+    else {
+        return false;
+    };
+    if !inside
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return false;
+    }
+    let Some(Component::Normal(dir)) = inside.components().next() else {
+        return false;
+    };
+    dir == install_dir.file_name().unwrap_or_default()
+        || (target.file_name() == source.file_name()
+            && dir
+                .to_str()
+                .and_then(|name| name.strip_prefix(pkg_name))
+                .is_some_and(|rest| rest.starts_with('-')))
+}
+
+/// Links an icon of a package into the icons directory.
+///
+/// A raster icon is normalized to a supported dimension and linked as
+/// `hicolor/{W}x{H}/apps/{name}-soar.{ext}`, and an SVG as
+/// `hicolor/scalable/apps/{name}-soar.svg`, under
+/// `~/.local/share/icons`, or `/usr/local/share/icons` in system mode. The
+/// name comes from [`managed_icon_name`], and the `-soar` suffix marks the
+/// link as soar-managed. A file soar does not own, or a link into another
+/// package, is left where it is.
 ///
 /// # Arguments
 ///
-/// * `real_path` - Path to the actual icon file
+/// * `install_dir` - Directory the package is installed in
+/// * `real_path` - Path to the icon file inside `install_dir`
+/// * `pkg_name` - Name of the package
+/// * `system_mode` - Whether to link into the system icons directory
 ///
 /// # Returns
 ///
-/// The path to the created symlink.
+/// The path to the link, or `None` when something else holds its place or
+/// the name is too long for a file.
 ///
 /// # Errors
 ///
-/// Returns [`PackageError`] if the icon name cannot be determined from
-/// `real_path`, or if image processing or symlink creation fails.
-pub fn symlink_icon<P: AsRef<Path>>(real_path: P) -> Result<PathBuf> {
+/// Returns [`PackageError`] if the icon name is not a single safe path
+/// component, if `real_path` is not a regular file, or if image processing
+/// or symlink creation fails.
+pub fn symlink_icon_with_mode<P: AsRef<Path>>(
+    install_dir: &Path,
+    real_path: P,
+    pkg_name: &str,
+    system_mode: bool,
+) -> Result<Option<PathBuf>> {
     let real_path = real_path.as_ref();
-    let icon_name = real_path
+    let stem = real_path
         .file_stem()
         .ok_or_else(|| {
             PackageError::Custom(format!(
@@ -102,34 +170,15 @@ pub fn symlink_icon<P: AsRef<Path>>(real_path: P) -> Result<PathBuf> {
                 real_path.display()
             ))
         })?
-        .to_string_lossy()
-        .into_owned();
-    symlink_icon_with_mode(real_path, &icon_name, false)
-}
-
-/// Creates a symlink for an icon in the appropriate icons directory.
-///
-/// The symlink is named `{icon_name}-soar`, and the `-soar` suffix is what marks
-/// the link as soar-managed. Uses the provided `system_mode` flag to determine
-/// the icons directory.
-/// # Errors
-///
-/// Returns [`PackageError`] if `icon_name` is not a single safe path
-/// component, if `real_path` is not a regular file, or if image processing
-/// or symlink creation fails.
-pub fn symlink_icon_with_mode<P: AsRef<Path>>(
-    real_path: P,
-    icon_name: &str,
-    system_mode: bool,
-) -> Result<PathBuf> {
+        .to_string_lossy();
+    let icon_name = managed_icon_name(pkg_name, &stem);
     // The name is interpolated into a path under the icons directory, so
     // `/` or `..` in it would land the symlink outside it.
-    if !is_safe_component(icon_name) {
+    if !is_safe_component(&icon_name) {
         return Err(PackageError::Custom(format!(
             "refusing to create icon symlink with unsafe name: {icon_name}"
         )));
     }
-    let real_path = real_path.as_ref();
     trace!(path = %real_path.display(), icon_name = icon_name, "creating icon symlink");
     // The source comes from package content; only a regular file is
     // integrated, so a shipped symlink is never followed out of the tree.
@@ -142,6 +191,14 @@ pub fn symlink_icon_with_mode<P: AsRef<Path>>(
         )));
     }
     let ext = real_path.extension();
+    let link_name = format!(
+        "{icon_name}-soar.{}",
+        ext.unwrap_or_default().to_string_lossy()
+    );
+    if link_name.len() > 255 {
+        warn!(icon = %real_path.display(), "not linking an icon whose name is too long for a file");
+        return Ok(None);
+    }
 
     let size_dir = if ext == Some(OsStr::new("svg")) {
         "scalable".to_string()
@@ -177,71 +234,19 @@ pub fn symlink_icon_with_mode<P: AsRef<Path>>(
     let final_path = icons_dir(system_mode)
         .join(size_dir)
         .join("apps")
-        .join(format!(
-            "{icon_name}-soar.{}",
-            ext.unwrap_or_default().to_string_lossy()
-        ));
+        .join(link_name);
 
-    // A stranger's file under a managed name is left alone; only a link is
-    // ever replaced.
     if let Ok(meta) = fs::symlink_metadata(&final_path)
-        && !meta.file_type().is_symlink()
+        && (!meta.file_type().is_symlink()
+            || !may_replace_icon_link(&final_path, real_path, install_dir, pkg_name))
     {
-        warn!(path = %final_path.display(), "leaving a file soar does not own");
-        return Ok(final_path);
+        warn!(path = %final_path.display(), "leaving an icon soar does not own for {pkg_name}");
+        return Ok(None);
     }
 
     create_symlink(real_path, &final_path)?;
     debug!(icon = %final_path.display(), "icon symlink created");
-    Ok(final_path)
-}
-
-/// The `Name` of the `[Desktop Entry]` group, if the file declares one.
-///
-/// Localized keys (`Name[de]`) and the `Name` of any other group, such as a
-/// `[Desktop Action ...]`, are not the application's name and are skipped.
-pub(crate) fn desktop_entry_name(content: &str) -> Option<&str> {
-    let mut in_entry = false;
-    for line in content.lines() {
-        let line = line.trim();
-        if let Some(group) = line.strip_prefix('[') {
-            in_entry = group.trim_end_matches(']') == "Desktop Entry";
-            continue;
-        }
-        if !in_entry {
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("Name=") {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Some(value);
-            }
-        }
-    }
-    None
-}
-
-/// The name soar gives the icon it manages for a desktop entry.
-///
-/// Derived from the entry's `Name` so that packages whose file name is a
-/// generic word, such as an AppImage that calls itself `desktop`, don't land in
-/// the namespace the icon theme already uses for its own generic icons.
-/// Falls back to `fallback` when the name yields nothing usable.
-pub(crate) fn managed_icon_name(desktop_name: &str, fallback: &str) -> String {
-    let mut name = String::with_capacity(desktop_name.len());
-    for ch in desktop_name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' {
-            name.extend(ch.to_lowercase());
-        } else if !name.ends_with('-') {
-            name.push('-');
-        }
-    }
-
-    let name = name.trim_matches(['-', '.']);
-    if name.is_empty() || !is_safe_component(name) {
-        return fallback.to_string();
-    }
-    name.to_string()
+    Ok(Some(final_path))
 }
 
 /// An `Exec` or `TryExec` line pointed at the command as installed.
@@ -873,27 +878,16 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
     };
     walk_dir(install_dir, &mut collect_action)?;
 
-    // An icon is named after the app rather than the file it came from, so the
-    // desktop files have to be read before any icon is linked.
-    let mut icon_names: HashMap<String, String> = HashMap::new();
-    for path in &desktop_paths {
-        let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        let name = fs::read_to_string(path)
-            .ok()
-            .and_then(|content| desktop_entry_name(&content).map(|name| name.to_string()))
-            .map(|name| managed_icon_name(&name, &stem))
-            .unwrap_or_else(|| stem.clone());
-        icon_names.insert(stem, name);
-    }
-
     let mut icon_stems: HashSet<String> = HashSet::new();
     for path in &icon_paths {
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let icon_name = icon_names.get(&*stem).map(String::as_str).unwrap_or(&stem);
-        symlink_icon_with_mode(path, icon_name, system_mode)?;
-        icon_stems.insert(stem.into_owned());
+        if symlink_icon_with_mode(install_dir, path, pkg_name, system_mode)?.is_some() {
+            icon_stems.insert(
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
     }
 
     for path in &desktop_paths {
@@ -903,8 +897,7 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
             .file_stem()
             .map(|stem| stem.to_string_lossy())
             .filter(|stem| icon_stems.contains(&**stem))
-            .and_then(|stem| icon_names.get(&*stem))
-            .map(String::as_str);
+            .map(|stem| managed_icon_name(pkg_name, &stem));
         let wm_class = path
             .file_stem()
             .filter(|_| names_upstream)
@@ -913,7 +906,7 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
             install_dir,
             path,
             package,
-            icon_name,
+            icon_name.as_deref(),
             wm_class.as_deref(),
             config,
         )?;
@@ -923,12 +916,7 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
     let has_desktop = !desktop_paths.is_empty();
     // The formats below extract their desktop file as `{pkg_name}.desktop`, so
     // only an icon under that stem can be the one it refers to.
-    let pkg_icon_name = icon_stems.contains(pkg_name).then(|| {
-        icon_names
-            .get(pkg_name)
-            .map(String::as_str)
-            .unwrap_or(pkg_name)
-    });
+    let pkg_icon_name = icon_stems.contains(pkg_name).then_some(pkg_name);
 
     let mut links = PendingPortableLinks::default();
     trace!(file_type = ?file_type, "detected package format");

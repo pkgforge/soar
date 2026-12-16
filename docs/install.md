@@ -51,6 +51,20 @@ own names, such as `default.desktop`, not under the name the app uses. Thus
 soar cannot tell the window class from the name, and does not add
 `StartupWMClass` to these entries.
 
+An icon is linked into the icons directory, which is
+`~/.local/share/icons/hicolor` for a user and `/usr/local/share/icons/hicolor`
+with `--system`. A PNG icon is resized to the nearest supported size and goes
+to that size's directory, as in `128x128/apps`. An SVG icon goes to
+`scalable/apps`. The link is named after the package with `-soar` added, as in
+`xed-soar.png`, and the `Icon` of the desktop entry is set to that name. The
+link to an icon file with a different name, such as the icon of a second
+entry, has the package name and then the file name, as in `tool-gui-soar.svg`
+for the `gui.svg` icon of `tool`. Thus two apps with the same display name
+keep their own icons. Soar replaces an icon link only when it points nowhere,
+into the same install, or to a file of the same name in another version of
+the package, which is a directory named after the package beside it. Soar
+leaves other icon links alone.
+
 ### onelf dependency sets
 
 An onelf package can run on a shared dependency set, such as GTK, instead of
