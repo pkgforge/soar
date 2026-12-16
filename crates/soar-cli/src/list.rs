@@ -22,16 +22,18 @@ pub async fn search_packages(
     ctx: &SoarContext,
     query: String,
     case_sensitive: bool,
+    exact: bool,
     limit: Option<usize>,
 ) -> SoarResult<()> {
     debug!(
         query = query,
         case_sensitive = case_sensitive,
+        exact = exact,
         limit = ?limit,
         "searching packages"
     );
 
-    let result = search::search_packages(ctx, &query, case_sensitive, limit).await?;
+    let result = search::search_packages(ctx, &query, case_sensitive, exact, limit).await?;
 
     if json_enabled() {
         let items: Vec<PackageJson> = result.packages.iter().map(Into::into).collect();

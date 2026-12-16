@@ -681,9 +681,10 @@ async fn handle_cli() -> SoarResult<()> {
                 cli::Commands::Search {
                     query,
                     case_sensitive,
+                    exact,
                     limit,
                 } => {
-                    search_packages(&ctx, query, case_sensitive, limit).await?;
+                    search_packages(&ctx, query, case_sensitive, exact, limit).await?;
                 }
                 cli::Commands::Query {
                     query,
