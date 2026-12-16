@@ -1,7 +1,10 @@
 use std::{
     fmt::Display,
-    io::{BufRead, Write},
-    sync::{LazyLock, RwLock},
+    io::{self, BufRead, Write},
+    sync::{
+        LazyLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use nu_ansi_term::Color::{self, Blue, Green, LightRed, Magenta, Red};
@@ -89,18 +92,84 @@ pub fn json_enabled() -> bool {
     *JSON.read().unwrap()
 }
 
+static OUTPUT_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Drops output that a closed pipe refused, as stdout is once `head` has read
+/// enough. The command still finishes its work, since stopping part way
+/// through an install would leave it half done. Any other write error panics,
+/// as it does in `println!`.
+///
+/// Once output is dropped, [`interactive_ask`] refuses to ask, since the user
+/// may not have seen what the question is about.
+pub fn ignore_broken_pipe(result: io::Result<()>) {
+    match result {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {
+            OUTPUT_LOST.store(true, Ordering::Relaxed);
+        }
+        Err(err) => panic!("failed printing output: {err}"),
+    }
+}
+
+/// Prints a line to stdout as `println!` does, but drops it once the reader has
+/// closed the pipe. See [`ignore_broken_pipe`].
+macro_rules! outln {
+    () => {
+        $crate::utils::outln!("")
+    };
+    ($($arg:tt)*) => {
+        $crate::utils::ignore_broken_pipe(std::io::Write::write_fmt(
+            &mut std::io::stdout(),
+            format_args!("{}\n", format_args!($($arg)*)),
+        ))
+    };
+}
+pub(crate) use outln;
+
+/// Prints a line to stderr as `eprintln!` does, but drops it once the reader
+/// has closed the pipe. See [`ignore_broken_pipe`].
+macro_rules! errln {
+    () => {
+        $crate::utils::errln!("")
+    };
+    ($($arg:tt)*) => {
+        $crate::utils::ignore_broken_pipe(std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("{}\n", format_args!($($arg)*)),
+        ))
+    };
+}
+pub(crate) use errln;
+
+/// Fails once output was dropped, since the user may not have seen the plan
+/// or list that a prompt refers to. Call it before asking anything.
+pub fn ensure_output_shown() -> SoarResult<()> {
+    if OUTPUT_LOST.load(Ordering::Relaxed) {
+        return Err(SoarError::Custom(
+            "output was lost to a closed pipe, so the prompt cannot be answered".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Prints `ques` and reads one line of answer from stdin, trimmed.
 ///
 /// A closed stdin is an error rather than an empty answer, so a prompt that
-/// repeats until it gets a valid answer stops instead of spinning.
+/// repeats until it gets a valid answer stops instead of spinning. A prompt
+/// that cannot be shown is an error too, so nothing is answered unseen. For
+/// the same reason, a prompt after output was dropped is an error. See
+/// [`ensure_output_shown`].
 pub fn interactive_ask(ques: &str) -> SoarResult<String> {
-    print!("{ques}");
+    ask(ques, &mut std::io::stdout(), &mut std::io::stdin().lock())
+}
 
-    std::io::stdout()
-        .flush()
-        .with_context(|| "flushing stdout stream".to_string())?;
+fn ask(ques: &str, output: &mut impl Write, input: &mut impl BufRead) -> SoarResult<String> {
+    ensure_output_shown()?;
+    write!(output, "{ques}")
+        .and_then(|()| output.flush())
+        .with_context(|| "writing a prompt to stdout".to_string())?;
 
-    read_answer(&mut std::io::stdin().lock())
+    read_answer(input)
 }
 
 fn read_answer(input: &mut impl BufRead) -> SoarResult<String> {

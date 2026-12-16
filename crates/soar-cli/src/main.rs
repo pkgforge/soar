@@ -2,7 +2,7 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::{IsTerminal as _, Read},
+    io::{IsTerminal as _, Read, Write as _},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command,
@@ -809,7 +809,10 @@ async fn handle_cli() -> SoarResult<()> {
                 }
                 cli::Commands::PluginManifest => {
                     let profiles: Vec<String> = get_config().profile.keys().cloned().collect();
-                    print!("{}", plugin_manifest::manifest(&profiles));
+                    utils::ignore_broken_pipe(
+                        std::io::stdout()
+                            .write_all(plugin_manifest::manifest(&profiles).as_bytes()),
+                    );
                 }
                 cli::Commands::Url {
                     url,
@@ -906,7 +909,9 @@ async fn handle_cli() -> SoarResult<()> {
                     shell,
                 } => {
                     let mut cmd = cli::Args::command();
-                    clap_complete::generate(shell, &mut cmd, "soar", &mut std::io::stdout());
+                    let mut script = Vec::new();
+                    clap_complete::generate(shell, &mut cmd, "soar", &mut script);
+                    utils::ignore_broken_pipe(std::io::stdout().write_all(&script));
                 }
                 _ => unreachable!(),
             }
@@ -943,7 +948,7 @@ async fn main() {
     .ok();
 
     if let Err(err) = handle_cli().await {
-        eprintln!("{:?}", miette::Report::new(err));
+        utils::errln!("{:?}", miette::Report::new(err));
         // Anything driving soar reads the exit code to know whether the work
         // happened, so a failure has to say so.
         std::process::exit(1);

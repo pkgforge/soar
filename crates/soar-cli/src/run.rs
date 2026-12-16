@@ -1,7 +1,7 @@
 use soar_core::SoarResult;
 use soar_operations::{PrepareRunResult, SoarContext, run};
 
-use crate::utils::select_package_interactively;
+use crate::utils::{errln, select_package_interactively};
 
 pub async fn run_package(
     ctx: &SoarContext,
@@ -75,7 +75,7 @@ pub async fn run_package(
     // The progress bar leaves the cursor mid-line, so a program that writes
     // straight to stdout would start where the bar stopped.
     if downloaded {
-        eprintln!();
+        errln!();
     }
 
     let run_result = run::execute_binary(&output_path, args)?;
