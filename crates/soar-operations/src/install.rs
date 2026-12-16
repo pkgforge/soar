@@ -1392,6 +1392,7 @@ async fn install_single_package(
         target.arch_map.as_ref(),
         pkg.files.as_deref(),
         pending_commands.as_mut(),
+        true,
     )?;
 
     let portable_links = if (!symlinks.is_empty() || install_dir.join(&pkg.pkg_name).exists())

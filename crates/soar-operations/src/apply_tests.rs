@@ -1167,7 +1167,8 @@ async fn replace_with_failed_mapping(
             Some(&mappings),
             None,
             None,
-            pending.as_mut()
+            pending.as_mut(),
+            false,
         )
         .is_err()
     );

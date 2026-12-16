@@ -1268,6 +1268,7 @@ async fn a_shadowed_command_is_retired_by_a_reinstall_beside(active_version: &st
         None,
         None,
         Some(&mut shadowing),
+        false,
     )
     .unwrap();
 
