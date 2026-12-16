@@ -28,21 +28,21 @@ Reach for `run` when testing a new tool, running a security scanner occasionally
 The basic syntax for running a package is:
 
 ```sh
-soar run <package> [command arguments...]
+soar run <package> [-- command arguments...]
 ```
 
-The first argument after `run` is the package name, followed by any arguments to pass to the package's binary.
+The first argument after `run` is the package name. The arguments after `--` go to the package's binary. Without `--`, soar reads an argument that starts with `-` as its own option.
 
 ### Example: run feroxbuster
 
 ```sh
-soar run feroxbuster --url https://example.com --depth 2
+soar run feroxbuster -- --url https://example.com --depth 2
 ```
 
 ### Example: run a specific version
 
 ```sh
-soar run python@3.11 --version
+soar run python@3.11 -- --version
 ```
 
 ## Command Options
@@ -59,14 +59,6 @@ soar run --yes feroxbuster
 
 This is useful for scripting or when you are confident in the default selection.
 
-### `--pkg-id <ID>`
-
-Specify the exact package ID to run. This is useful when multiple packages provide the same binary.
-
-```sh
-soar run --pkg-id coreutils@9.5 ls --version
-```
-
 ### `--repo-name <REPO>` / `-r <REPO>`
 
 Specify which repository to fetch the package from.
@@ -79,10 +71,10 @@ This is helpful when the same package exists in multiple repositories.
 
 ## Command Passing
 
-Any arguments after the package name are passed directly to the package's binary:
+The arguments after `--` are passed directly to the package's binary:
 
 ```sh
-soar run feroxbuster --url https://example.com --depth 2 --threads 10
+soar run feroxbuster -- --url https://example.com --depth 2 --threads 10
 ```
 
 In this example:
@@ -91,17 +83,17 @@ In this example:
 - `--url https://example.com --depth 2 --threads 10` are arguments passed to feroxbuster.
 
 ::: info Argument parsing
-The first non-option argument is treated as the package name. All subsequent arguments are passed to the package.
+The first non-option argument is treated as the package name. Arguments that do not start with `-` can follow it directly, as in `soar run jq '.name' data.json`. Put `--` before the first argument that starts with `-`, because soar reads such an argument as its own option. For example, soar reads `-c` in `soar run python -c 'print(1)'` as its `--config` option.
 :::
 
 ### Example: running with complex arguments
 
 ```sh
-soar run python -c "print('Hello from Soar!')"
+soar run python -- -c "print('Hello from Soar!')"
 ```
 
 ```sh
-soar run node --eval "console.log('Node.js via Soar')"
+soar run node -- --eval "console.log('Node.js via Soar')"
 ```
 
 ## Storage and Caching
@@ -123,7 +115,7 @@ Cached binaries persist for faster subsequent execution. Clean them manually fro
 
 ```sh
 # Test a network scanner
-soar run feroxbuster --help
+soar run feroxbuster -- --help
 
 # If you like it, install it permanently
 soar install feroxbuster
@@ -136,7 +128,7 @@ soar install feroxbuster
 soar run python@3.11 script.py
 
 # Run Node.js 20 for a project
-soar run node@20 --version
+soar run node@20 -- --version
 ```
 
 ### Run from a specific repository
@@ -145,15 +137,15 @@ soar run node@20 --version
 # Run from the 'testing' repository
 soar run --repo-name testing experimental-tool
 
-# Run with a specific package ID
-soar run --pkg-id neovim@0.10.1 nvim --version
+# Run a specific version
+soar run nvim@0.10.1 -- --version
 ```
 
 ### One-off tasks
 
 ```sh
 # Run a security audit without installing tools permanently
-soar run semgrep --config auto /path/to/code
+soar run semgrep -- --config auto /path/to/code
 
 # Process a file with a specialized tool
 soar run jq '.filter | map(select(.value > 10))' data.json
@@ -164,8 +156,8 @@ soar run jq '.filter | map(select(.value > 10))' data.json
 ```sh
 #!/bin/bash
 # Automated security scan
-soar run --yes feroxbuster --url "$TARGET" --output scan-results.txt
-soar run --yes nuclei -u "$TARGET" -severity critical
+soar run --yes feroxbuster -- --url "$TARGET" --output scan-results.txt
+soar run --yes nuclei -- -u "$TARGET" -severity critical
 ```
 
 ## Cleanup
@@ -187,14 +179,14 @@ Use `soar clean --cache` to remove cached run packages, or delete them manually 
 ## Tips and Best Practices
 
 1. **Use `--yes` in scripts** to avoid interactive prompts.
-2. **Specify `--pkg-id`** when you need exact version control.
+2. **Name a version** with `package@version` when you need exact version control.
 3. **Use `--repo-name`** to select packages from specific repositories.
-4. **Pass `--help`** to see package-specific options: `soar run package --help`.
+4. **Pass `--help`** to see package-specific options: `soar run package -- --help`.
 5. **Combine with shell features** for powerful one-liners.
 
 ::: tip Create aliases for frequently-run packages
 ```sh
-alias py311='soar run python@3.11'
-alias node20='soar run node@20'
+alias py311='soar run python@3.11 --'
+alias node20='soar run node@20 --'
 ```
 :::

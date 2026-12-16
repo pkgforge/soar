@@ -377,10 +377,6 @@ pub enum Commands {
         #[arg(required = false, long)]
         pkg_type: Option<String>,
 
-        /// Override package ID (for URL installs)
-        #[arg(required = false, long)]
-        pkg_id: Option<String>,
-
         /// Show all available variants for interactive selection
         #[arg(required = false, long)]
         show: bool,
@@ -492,10 +488,6 @@ pub enum Commands {
         /// Command to execute
         #[arg(required = true)]
         command: Vec<String>,
-
-        /// Package id
-        #[arg(required = false, long)]
-        pkg_id: Option<String>,
 
         /// Repo name
         #[arg(required = false, short, long)]

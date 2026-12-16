@@ -647,7 +647,6 @@ async fn handle_cli() -> SoarResult<()> {
                     name,
                     version,
                     pkg_type,
-                    pkg_id,
                     show,
                 } => {
                     let portable = portable.map(|p| p.unwrap_or_default());
@@ -675,7 +674,6 @@ async fn handle_cli() -> SoarResult<()> {
                         name,
                         version,
                         pkg_type,
-                        pkg_id,
                         show,
                     )
                     .await?;
@@ -726,18 +724,11 @@ async fn handle_cli() -> SoarResult<()> {
                     yes,
                     no_verify,
                     command,
-                    pkg_id,
                     repo_name,
                 } => {
-                    let code = run_package(
-                        &ctx,
-                        command.as_ref(),
-                        yes,
-                        no_verify,
-                        repo_name.as_deref(),
-                        pkg_id.as_deref(),
-                    )
-                    .await?;
+                    let code =
+                        run_package(&ctx, command.as_ref(), yes, no_verify, repo_name.as_deref())
+                            .await?;
                     if code != 0 {
                         run_exit_code = Some(code);
                     }

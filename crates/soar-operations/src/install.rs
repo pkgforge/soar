@@ -202,7 +202,7 @@ fn resolve_url_package(
         options.name_override.as_deref(),
         options.version_override.as_deref(),
         options.pkg_type_override.as_deref(),
-        options.pkg_id_override.as_deref(),
+        None,
     )?;
 
     resolve_synthetic_target(diesel_db, url_pkg.to_package(), options)
@@ -218,7 +218,7 @@ fn resolve_local_package(
         options.name_override.as_deref(),
         options.version_override.as_deref(),
         options.pkg_type_override.as_deref(),
-        options.pkg_id_override.as_deref(),
+        None,
     )?;
 
     resolve_synthetic_target(diesel_db, local_pkg.to_package(), options)
@@ -253,6 +253,8 @@ fn resolve_synthetic_target(
         if let Some(source) = same_source {
             package.pkg_name = source.pkg_name;
             package.pkg_family = source.pkg_family;
+            // An older install can carry a package id, which stays with it.
+            package.pkg_id = package.pkg_id.or(source.pkg_id);
         }
     }
 

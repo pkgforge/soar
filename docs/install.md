@@ -175,7 +175,6 @@ When installing from a URL, Soar attempts to automatically detect package metada
 | `--name` | Override the package name |
 | `--version` | Override the version |
 | `--pkg-type` | Override the package type (e.g., appimage, flatimage, archive) |
-| `--pkg-id` | Override the package ID |
 | `--binary-only` | Install only binaries, skip other files |
 | `--no-verify` | Skip checksum and signature verification |
 | `--portable [DIR]` | Set portable dir for home & config (optional value) |
@@ -419,22 +418,6 @@ Example: install a package from a trusted development build.
 ```sh
 soar add https://internal.example.com/builds/myapp.appimage --no-verify
 ```
-
-### Package ID override
-
-To explicitly specify the package ID, useful when multiple packages share the same name, use the `--pkg-id` flag.
-
-```sh
-soar add <package> --pkg-id <package_id>
-```
-
-Example: install `cat` from a specific package ID.
-
-```sh
-soar add cat --pkg-id git.busybox.net.busybox.standalone.glibc
-```
-
-This is equivalent to using the `cat#git.busybox.net.busybox.standalone.glibc` syntax but can be more readable in scripts.
 
 ### Show package information
 
