@@ -1,4 +1,10 @@
-use std::{fs, path::Path, process::Command, sync::Arc};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
 
 use soar_core::{
     SoarResult,
@@ -240,7 +246,7 @@ pub async fn prepare_run(
 
     // Reuse a cached binary only after re-verifying it against the expected
     // checksum, so a stale or tampered cache entry is never executed blindly.
-    if output_path.exists() {
+    if output_path.is_file() {
         match package.bsum {
             Some(ref bsum) if !no_verify => {
                 let checksum = calculate_checksum(&output_path)?;
@@ -265,6 +271,9 @@ pub async fn prepare_run(
         }
     }
 
+    if output_path.is_dir() {
+        fs::remove_dir_all(&cache_dir).ok();
+    }
     fs::create_dir_all(&cache_dir)
         .with_context(|| format!("creating directory {}", cache_dir.display()))?;
 
@@ -372,6 +381,12 @@ fn download_to_cache(
 
             fs::remove_dir_all(&extract_dir).ok();
 
+            if let [root] = extracted.as_slice()
+                && root.is_dir()
+            {
+                extracted = promote_root(root, cache_bin)?;
+            }
+
             if extracted.is_empty() {
                 return Err(SoarError::Custom(format!(
                     "Archive contained no files for '{}'",
@@ -382,7 +397,8 @@ fn download_to_cache(
                 )));
             }
 
-            if !output_path.exists() {
+            let laid_out = package.files.as_deref().is_some_and(|f| !f.is_empty());
+            if !output_path.exists() && !laid_out {
                 if extracted.len() == 1 {
                     // Single extracted file didn't match the package name; rename it.
                     fs::rename(&extracted[0], output_path).with_context(|| {
@@ -413,3 +429,38 @@ fn download_to_cache(
 
     Ok(())
 }
+
+/// Moves the contents of `root` into `dir`, which holds it, and returns their
+/// new paths. An install promotes the single directory that an archive
+/// conventionally wraps everything in, and the file layout expects the same.
+fn promote_root(root: &Path, dir: &Path) -> SoarResult<Vec<PathBuf>> {
+    if let Ok(meta) = fs::symlink_metadata(root) {
+        let mode = meta.permissions().mode();
+        if mode & 0o200 == 0 {
+            fs::set_permissions(root, fs::Permissions::from_mode(mode | 0o200)).ok();
+        }
+    }
+    let staged = dir.join(".soar_extract_root");
+    fs::remove_dir_all(&staged).ok();
+    fs::rename(root, &staged)
+        .with_context(|| format!("staging {} for promotion", root.display()))?;
+
+    let mut promoted = Vec::new();
+    for entry in
+        fs::read_dir(&staged).with_context(|| format!("reading {} directory", staged.display()))?
+    {
+        let from = entry
+            .with_context(|| format!("reading entry from directory {}", staged.display()))?
+            .path();
+        let to = dir.join(from.file_name().unwrap_or_default());
+        fs::rename(&from, &to)
+            .with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
+        promoted.push(to);
+    }
+    fs::remove_dir_all(&staged).ok();
+    Ok(promoted)
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
