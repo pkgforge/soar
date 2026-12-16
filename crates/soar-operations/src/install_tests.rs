@@ -1506,3 +1506,57 @@ fn a_kept_install_from_another_host_replaces_nothing() {
     };
     assert!(targets[0].existing_install.is_none());
 }
+
+#[test]
+fn a_kept_release_need_not_be_numbered() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let release = |tag: &str| {
+        UrlPackage::from_remote(&format!("ghcr.io/owner/tool:{tag}"), None, None, None, None)
+            .unwrap()
+            .to_package()
+    };
+    let installed = release("1.0");
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: &installed.pkg_name,
+                pkg_family: installed.pkg_family.as_deref(),
+                version: &installed.version,
+                installed_path: "/packages/tool",
+                installed_date: "2026-06-05 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let keep = InstallOptions {
+        keep: true,
+        ..Default::default()
+    };
+
+    let ResolveResult::Resolved(targets) =
+        resolve_synthetic_target(&db, release("nightly"), &keep).unwrap()
+    else {
+        panic!("the nightly release was not installed beside 1.0");
+    };
+    assert_eq!(targets[0].package.version, "nightly");
+    assert!(targets[0].existing_install.is_none());
+    assert!(matches!(
+        resolve_synthetic_target(&db, release("nightly"), &InstallOptions::default()).unwrap(),
+        ResolveResult::AlreadyInstalled {
+            requested: None,
+            ..
+        }
+    ));
+    let mut unversioned = release("nightly");
+    unversioned.version = "unknown".into();
+    assert!(matches!(
+        resolve_synthetic_target(&db, unversioned, &keep).unwrap(),
+        ResolveResult::AlreadyInstalled { .. }
+    ));
+}

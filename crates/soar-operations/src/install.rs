@@ -301,10 +301,14 @@ fn resolve_synthetic_target(
     if let Some(installed) = installed_pkg
         && !options.force
     {
-        let other_release = same_identity(installed)
+        // A URL without a version may serve the installed build again.
+        let another_release = same_identity(installed)
             && installed.version != package.version
-            && package.version.starts_with(|c: char| c.is_ascii_digit());
-        if !(options.keep && other_release) {
+            && package.version != "unknown";
+        // Only a numbered release is offered as the replacement.
+        let other_release =
+            another_release && package.version.starts_with(|c: char| c.is_ascii_digit());
+        if !(options.keep && another_release) {
             return Ok(ResolveResult::AlreadyInstalled {
                 pkg_name: installed.pkg_name.clone(),
                 repo_name: installed.repo_name.clone(),
