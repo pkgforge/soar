@@ -12,6 +12,7 @@ fn context(root: &Path) -> SoarContext {
     config.bin_path = Some(root.join("bin").display().to_string());
     config.repositories_path = Some(root.join("repos").display().to_string());
     config.repositories = Vec::new();
+    config.desktop_path = Some(root.join("desktop").display().to_string());
     fs::create_dir_all(root.join("bin")).unwrap();
     SoarContext::new(config, Arc::new(NullSink))
 }
@@ -111,4 +112,27 @@ async fn switching_versions_moves_every_command() {
         root.path().join("packages/repo-2/bin/foo")
     );
     assert!(fs::symlink_metadata(bin.join("only-old")).is_err());
+}
+
+#[tokio::test]
+async fn switching_to_a_url_install_restores_its_desktop_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    add_version(&ctx, root.path(), "local", "1", true);
+    let local = add_version(&ctx, root.path(), "local", "2", true);
+    let dir = root.path().join("packages/local-2");
+    fs::write(dir.join("bin/foo"), "#!/bin/sh\nexec true\n").unwrap();
+    let entry = dir.join("foo.desktop");
+    fs::write(
+        &entry,
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+
+    switch_variant(&ctx, local).await.unwrap();
+
+    assert_eq!(
+        fs::read_link(root.path().join("desktop/foo-soar.desktop")).unwrap(),
+        entry
+    );
 }

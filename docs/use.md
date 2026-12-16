@@ -144,6 +144,10 @@ All binaries listed in the package's `provides` field:
 # ... and more
 ```
 
+### Desktop entries and icons
+
+Soar removes the desktop entries and icons of the other variants and links those of the selected variant. A variant from a repository gets them only when desktop integration is on for that repository. A variant installed from a URL or a local file gets back the ones it had at install. Soar does not remove the entries and icons that a package keeps in a subdirectory. Such a link stays until the selected variant links a file with the same name.
+
 ::: warning Switching affects every provided binary
 Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously.
 :::

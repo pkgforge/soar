@@ -8,7 +8,7 @@ pub mod common;
 pub mod onelf;
 pub mod wrappe;
 
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
 
 use onelf_format::{
     END_MAGIC as ONELF_END_MAGIC, FOOTER_SIZE as ONELF_FOOTER_SIZE, MAGIC as ONELF_MAGIC,
@@ -75,8 +75,14 @@ where
     T: Read + Seek,
 {
     let mut magic_bytes = [0u8; 12];
-    file.read_exact(&mut magic_bytes)
-        .map_err(|_| PackageError::MagicBytesError)?;
+    match file.read_exact(&mut magic_bytes) {
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::UnexpectedEof => {
+            file.rewind().map_err(|_| PackageError::SeekError)?;
+            return Ok(PackageFormat::Unknown);
+        }
+        Err(_) => return Err(PackageError::MagicBytesError),
+    }
 
     if magic_bytes[8..] == APPIMAGE_MAGIC_BYTES {
         return Ok(PackageFormat::AppImage);
@@ -131,3 +137,7 @@ where
 
     Ok(PackageFormat::Unknown)
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

@@ -57,7 +57,9 @@ pub fn list_variants(ctx: &SoarContext, name: &str) -> SoarResult<Vec<VariantInf
 ///
 /// `id` is the [`InstalledPackage::id`] of a variant from [`list_variants`].
 /// This unlinks all other variants and links the selected one, including
-/// re-creating symlinks and desktop integration.
+/// re-creating symlinks and desktop integration. An install from a URL or a
+/// local file has no repository metadata, and is integrated as it was when
+/// it was installed.
 pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
     debug!(id, "switching variant");
     let diesel_db = ctx.diesel_core_db()?;
@@ -113,28 +115,30 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
 
     let actual_bin = symlinks.first().map(|(src, _)| src.as_path());
 
-    // Check if desktop integration is needed
-    let metadata_mgr = ctx.metadata_manager().await?;
-    let pkg: Vec<Package> = metadata_mgr
-        .query_repo(&selected_package.repo_name, |conn| {
-            MetadataRepository::find_filtered(
-                conn,
-                Some(&selected_package.pkg_name),
-                selected_package.pkg_id.as_deref(),
-                selected_package.pkg_family.as_deref(),
-                None,
-                Some(1),
-                None,
-            )
-        })?
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| {
-            let mut package: Package = p.into();
-            package.repo_name = selected_package.repo_name.clone();
-            package
-        })
-        .collect();
+    let integrate = selected_package.repo_name == "local" || {
+        let metadata_mgr = ctx.metadata_manager().await?;
+        let pkg: Vec<Package> = metadata_mgr
+            .query_repo(&selected_package.repo_name, |conn| {
+                MetadataRepository::find_filtered(
+                    conn,
+                    Some(&selected_package.pkg_name),
+                    selected_package.pkg_id.as_deref(),
+                    selected_package.pkg_family.as_deref(),
+                    None,
+                    Some(1),
+                    None,
+                )
+            })?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| {
+                let mut package: Package = p.into();
+                package.repo_name = selected_package.repo_name.clone();
+                package
+            })
+            .collect();
+        !pkg.is_empty() && pkg.iter().all(|p| has_desktop_integration(p, config))
+    };
 
     let installed_pkg: InstalledPackage = selected_package.into();
 
@@ -144,7 +148,7 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
         || installed_pkg.portable_share.is_some()
         || installed_pkg.portable_cache.is_some();
 
-    if !pkg.is_empty() && pkg.iter().all(|p| has_desktop_integration(p, config)) {
+    if integrate {
         integrate_package(
             &install_dir,
             &installed_pkg,
