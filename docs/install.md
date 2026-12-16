@@ -37,6 +37,20 @@ Licences and other side files are installed inside the package directory and
 are not linked. Removing a package unlinks only what points back into it, so a
 manual page or completion installed by your distribution is left alone.
 
+A desktop entry is linked into the desktop directory (`desktop_path`, for a
+user by default `~/.local/share/applications`) with `-soar` added to its name,
+as in `nvim-soar.desktop`, and its `Exec` runs the installed command. A desktop
+matches a window to its entry by the entry's `StartupWMClass`, or by the
+entry's file name when it has none. Thus soar adds `StartupWMClass` with the
+upstream name of the entry to an entry that has none, so that the window can
+keep its icon in the dock or taskbar. This works when the app names its windows
+after its entry, as the file name fallback expects. Another entry with that
+name is the same app, so both entries can stay, and the desktop chooses which
+of them represents its windows. An onelf package stores its entries under its
+own names, such as `default.desktop`, not under the name the app uses. Thus
+soar cannot tell the window class from the name, and does not add
+`StartupWMClass` to these entries.
+
 ### onelf dependency sets
 
 An onelf package can run on a shared dependency set, such as GTK, instead of

@@ -6,7 +6,7 @@ use tempfile::TempDir;
 use super::{
     create_portable_link, desktop_command, desktop_entry_name, exec_line, integrate_package,
     integrate_pending_package, managed_icon_name, setup_portable_dir, symlink_desktop_with_config,
-    symlink_icon_with_mode,
+    symlink_icon_with_mode, with_wm_class,
 };
 use crate::traits::PackageExt;
 
@@ -147,7 +147,15 @@ fn integrated_desktop(icon_name: Option<&str>) -> (TempDir, String) {
 
     let real_path = dir.path().join("desktop.desktop");
     fs::write(&real_path, ENTRY).unwrap();
-    symlink_desktop_with_config(dir.path(), &real_path, &TestPackage, icon_name, &config).unwrap();
+    symlink_desktop_with_config(
+        dir.path(),
+        &real_path,
+        &TestPackage,
+        icon_name,
+        None,
+        &config,
+    )
+    .unwrap();
 
     let content = fs::read_to_string(&real_path).unwrap();
     (dir, content)
@@ -258,6 +266,7 @@ fn a_desktop_path_with_no_file_name_is_an_error_not_a_panic() {
         dir.path().join(".."),
         &TestPackage,
         None,
+        None,
         &config,
     )
     .unwrap_err();
@@ -310,8 +319,8 @@ fn a_symlinked_desktop_entry_is_rejected_and_left_untouched() {
     let link = dir.path().join("evil.desktop");
     symlink(&victim, &link).unwrap();
 
-    let err =
-        symlink_desktop_with_config(dir.path(), &link, &TestPackage, None, &config).unwrap_err();
+    let err = symlink_desktop_with_config(dir.path(), &link, &TestPackage, None, None, &config)
+        .unwrap_err();
     assert!(err.to_string().contains("not a regular file"), "{err}");
     assert_eq!(fs::read_to_string(&victim).unwrap(), ENTRY);
     assert!(
@@ -361,6 +370,7 @@ fn a_read_only_desktop_entry_still_integrates() {
         &real_path,
         &TestPackage,
         Some("noteboard"),
+        None,
         &config,
     )
     .unwrap();
@@ -422,6 +432,7 @@ fn a_foreign_file_at_the_desktop_destination_survives() {
         &real_path,
         &TestPackage,
         Some("noteboard"),
+        None,
         &config,
     )
     .unwrap();
@@ -699,4 +710,145 @@ fn a_portable_directory_name_fits_a_file_name() {
         long,
         super::portable_dir_name("tool", None, Some(&"g".repeat(300)))
     );
+}
+
+#[test]
+fn an_entry_without_a_wm_class_is_matched_by_its_upstream_name() {
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.bin_path = Some(dir.path().join("bin").to_string_lossy().into_owned());
+    config.desktop_path = Some(
+        dir.path()
+            .join("applications")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    fs::create_dir_all(dir.path().join("applications")).unwrap();
+    let real_path = dir.path().join("desktop.desktop");
+    fs::write(&real_path, ENTRY).unwrap();
+
+    symlink_desktop_with_config(
+        dir.path(),
+        &real_path,
+        &TestPackage,
+        None,
+        Some("org.example.NoteBoard"),
+        &config,
+    )
+    .unwrap();
+
+    let content = fs::read_to_string(&real_path).unwrap();
+    let (entry, action) = content.split_once("[Desktop Action").unwrap();
+    assert!(
+        entry.contains("StartupWMClass=org.example.NoteBoard\n"),
+        "{content}"
+    );
+    assert!(!action.contains("StartupWMClass"), "{content}");
+}
+
+#[test]
+fn a_wm_class_goes_at_the_end_of_the_desktop_entry_group() {
+    assert_eq!(
+        with_wm_class(
+            "[Desktop Entry]\nName=A\n\n[Desktop Action x]\nName=X\n",
+            "a"
+        ),
+        "[Desktop Entry]\nName=A\nStartupWMClass=a\n\n[Desktop Action x]\nName=X\n"
+    );
+    assert_eq!(
+        with_wm_class("[Desktop Entry]\nName=A", "a"),
+        "[Desktop Entry]\nName=A\nStartupWMClass=a\n"
+    );
+    assert_eq!(
+        with_wm_class("[Desktop Entry]\r\nName=A\r\n", "a"),
+        "[Desktop Entry]\r\nName=A\r\nStartupWMClass=a\n"
+    );
+}
+
+#[test]
+fn an_entry_keeps_its_own_wm_class() {
+    for entry in [
+        "[Desktop Entry]\nStartupWMClass=upstream\n",
+        "[Desktop Entry]\nStartupWMClass = upstream\n",
+    ] {
+        assert_eq!(with_wm_class(entry, "a"), entry);
+    }
+}
+
+#[test]
+fn a_wm_class_is_only_added_where_it_can_be_written() {
+    let entry = "[Desktop Entry]\nName=A\n";
+    for class in ["", "a\nExec=evil", "a\\b", " a", "a "] {
+        assert_eq!(with_wm_class(entry, class), entry);
+    }
+    assert_eq!(with_wm_class("Name=A\n", "a"), "Name=A\n");
+}
+
+#[test]
+fn an_indented_group_header_still_bounds_the_desktop_entry() {
+    assert_eq!(
+        with_wm_class(
+            "[Desktop Entry]\nName=A\n  [Desktop Action x]\nName=X\n",
+            "a"
+        ),
+        "[Desktop Entry]\nName=A\nStartupWMClass=a\n  [Desktop Action x]\nName=X\n"
+    );
+    assert_eq!(
+        with_wm_class("  [Desktop Entry]\nName=A\n", "a"),
+        "  [Desktop Entry]\nName=A\nStartupWMClass=a\n"
+    );
+}
+
+/// Integrates a package whose binary has `magic` and which ships an entry
+/// named `soar-test-wm-class.desktop`, and returns the entry soar wrote.
+async fn walked_entry(magic: &[u8]) -> String {
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.bin_path = Some(dir.path().join("bin").to_string_lossy().into_owned());
+    config.desktop_path = Some(
+        dir.path()
+            .join("applications")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    config.desktop_integration = Some(true);
+    fs::create_dir_all(dir.path().join("applications")).unwrap();
+    let bin = dir.path().join("tool");
+    let mut bytes = [0; 809];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[8..8 + magic.len()].copy_from_slice(magic);
+    fs::write(&bin, bytes).unwrap();
+    let entry = dir.path().join("soar-test-wm-class.desktop");
+    fs::write(&entry, "[Desktop Entry]\nName=Tool\nExec=tool\n").unwrap();
+
+    integrate_pending_package(
+        dir.path(),
+        &TestPackage,
+        Some(&bin),
+        None,
+        None,
+        None,
+        None,
+        None,
+        &config,
+    )
+    .await
+    .unwrap()
+    .keep();
+    fs::read_to_string(&entry).unwrap()
+}
+
+#[tokio::test]
+async fn a_shipped_entry_is_matched_by_its_own_name() {
+    let content = walked_entry(&[]).await;
+    assert!(
+        content.contains("StartupWMClass=soar-test-wm-class\n"),
+        "{content}"
+    );
+}
+
+#[tokio::test]
+async fn an_entry_soar_wrote_for_an_appimage_gets_no_guessed_class() {
+    let content = walked_entry(&crate::APPIMAGE_MAGIC_BYTES).await;
+    assert!(!content.contains("StartupWMClass"), "{content}");
 }

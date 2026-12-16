@@ -62,14 +62,18 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
         Some(entry) => {
             let dest = format!("{}/{}.desktop", install_dir.display(), pkg_name);
             appimage.write_entry(&entry, &dest)?;
-            Some(dest)
+            let wm_class = entry
+                .path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned());
+            Some((dest, wm_class))
         }
         None => None,
     };
 
     let desktop_icon_name = desktop_path
         .as_ref()
-        .and_then(|dest| fs::read_to_string(dest).ok())
+        .and_then(|(dest, _)| fs::read_to_string(dest).ok())
         .and_then(|content| desktop_entry_name(&content).map(str::to_string))
         .map_or_else(
             || pkg_name.to_string(),
@@ -98,8 +102,15 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
         icon_name = Some(desktop_icon_name);
     }
 
-    if let Some(dest) = desktop_path {
-        symlink_desktop_with_config(install_dir, dest, package, icon_name.as_deref(), config)?;
+    if let Some((dest, wm_class)) = desktop_path {
+        symlink_desktop_with_config(
+            install_dir,
+            dest,
+            package,
+            icon_name.as_deref(),
+            wm_class.as_deref(),
+            config,
+        )?;
     }
 
     if let Some(entry) = appimage.find_appstream()

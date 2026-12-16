@@ -424,7 +424,7 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
             None
         };
 
-        symlink_desktop_with_config(install_dir, dest, package, icon.as_deref(), config)?;
+        symlink_desktop_with_config(install_dir, dest, package, icon.as_deref(), None, config)?;
     }
 
     // A package may ship an icon with no desktop entry at all; it is still

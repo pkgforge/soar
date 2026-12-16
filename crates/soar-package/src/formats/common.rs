@@ -296,6 +296,56 @@ fn desktop_command(install_dir: &Path, old: &str, bin_path: &str, pkg_name: &str
     format!("{bin_path}/{pkg_name}")
 }
 
+/// Adds `StartupWMClass={class}` to the `[Desktop Entry]` group of `content`
+/// when the group has none. A class that a desktop entry cannot hold as it
+/// is leaves `content` unchanged.
+pub(crate) fn with_wm_class(content: &str, class: &str) -> String {
+    // A parser drops the spaces around a value, so such a class cannot be
+    // written as it is.
+    if class.is_empty()
+        || class.trim() != class
+        || class.contains(|c: char| c.is_control() || c == '\\')
+    {
+        return content.to_owned();
+    }
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let Some(start) = lines
+        .iter()
+        .position(|line| line.trim() == "[Desktop Entry]")
+    else {
+        return content.to_owned();
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim_start().starts_with('['))
+        .map_or(lines.len(), |i| start + 1 + i);
+    let group = &lines[start + 1..end];
+    if group.iter().any(|line| {
+        line.split_once('=')
+            .is_some_and(|(key, _)| key.trim() == "StartupWMClass")
+    }) {
+        return content.to_owned();
+    }
+    let last = group
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(start, |i| start + 1 + i);
+
+    let mut out = String::with_capacity(content.len() + class.len() + 16);
+    for (i, line) in lines.iter().enumerate() {
+        out.push_str(line);
+        if i == last {
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("StartupWMClass=");
+            out.push_str(class);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Creates a symlink for a desktop file with modified fields.
 ///
 /// Updates the Exec and TryExec fields in the desktop file to point to the
@@ -306,6 +356,11 @@ fn desktop_command(install_dir: &Path, old: &str, bin_path: &str, pkg_name: &str
 /// (`icon_name`); otherwise it is left untouched so that references to
 /// generic system icons keep working.
 ///
+/// Soar links the entry under a new name. A desktop that finds no
+/// `StartupWMClass` in an entry matches a window to it by its file name, so
+/// an entry without one gets `StartupWMClass` set to its upstream name
+/// (`wm_class`).
+///
 /// # Arguments
 ///
 /// * `install_dir` - Directory the package is installed in; its `bin` holds
@@ -314,6 +369,8 @@ fn desktop_command(install_dir: &Path, old: &str, bin_path: &str, pkg_name: &str
 /// * `package` - Package metadata
 /// * `icon_name` - Name of the soar-managed icon for this desktop file, if the
 ///   package ships one
+/// * `wm_class` - The file name of the entry upstream, without `.desktop`, if
+///   it is known
 ///
 /// # Returns
 ///
@@ -329,6 +386,7 @@ pub fn symlink_desktop_with_config<P: AsRef<Path>, Q: AsRef<Path>, T: PackageExt
     real_path: Q,
     package: &T,
     icon_name: Option<&str>,
+    wm_class: Option<&str>,
     config: &soar_config::config::Config,
 ) -> Result<PathBuf> {
     let pkg_name = package.pkg_name();
@@ -380,6 +438,10 @@ pub fn symlink_desktop_with_config<P: AsRef<Path>, Q: AsRef<Path>, T: PackageExt
                 }
             })
             .to_string()
+    };
+    let final_content = match wm_class {
+        Some(class) => with_wm_class(&final_content, class),
+        None => final_content,
     };
 
     // Rewrite beside the original and rename over it; the temp name keeps
@@ -779,6 +841,14 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
 
     let system_mode = config.is_system();
 
+    let mut reader = BufReader::new(
+        File::open(&bin_path).with_context(|| format!("opening {}", bin_path.display()))?,
+    );
+    let file_type = get_file_type(&mut reader)?;
+    // An AppImage or onelf entry in the directory is one soar wrote, under a
+    // name that is not the upstream one.
+    let names_upstream = !matches!(file_type, PackageFormat::AppImage | PackageFormat::Onelf);
+
     let mut icon_paths: Vec<PathBuf> = Vec::new();
     let mut desktop_paths: Vec<PathBuf> = Vec::new();
     let mut collect_action = |path: &Path| -> Result<()> {
@@ -835,7 +905,18 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
             .filter(|stem| icon_stems.contains(&**stem))
             .and_then(|stem| icon_names.get(&*stem))
             .map(String::as_str);
-        symlink_desktop_with_config(install_dir, path, package, icon_name, config)?;
+        let wm_class = path
+            .file_stem()
+            .filter(|_| names_upstream)
+            .map(|stem| stem.to_string_lossy());
+        symlink_desktop_with_config(
+            install_dir,
+            path,
+            package,
+            icon_name,
+            wm_class.as_deref(),
+            config,
+        )?;
     }
 
     let has_icon = !icon_paths.is_empty();
@@ -848,11 +929,6 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
             .map(String::as_str)
             .unwrap_or(pkg_name)
     });
-
-    let mut reader = BufReader::new(
-        File::open(&bin_path).with_context(|| format!("opening {}", bin_path.display()))?,
-    );
-    let file_type = get_file_type(&mut reader)?;
 
     let mut links = PendingPortableLinks::default();
     trace!(file_type = ?file_type, "detected package format");
