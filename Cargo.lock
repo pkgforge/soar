@@ -2381,6 +2381,7 @@ version = "0.14.2"
 dependencies = [
  "clap",
  "clap_complete",
+ "console",
  "indicatif",
  "miette",
  "mimalloc",

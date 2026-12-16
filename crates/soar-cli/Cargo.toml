@@ -21,6 +21,7 @@ self = []
 [dependencies]
 clap = { workspace = true }
 clap_complete = { workspace = true }
+console = { workspace = true }
 indicatif = { workspace = true }
 miette = { workspace = true }
 nix = { workspace = true }
