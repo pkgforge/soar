@@ -52,7 +52,7 @@ impl TryFrom<&str> for PackageQuery {
         let name = caps.name("name").map(|m| m.as_str().to_string());
         let family = caps.name("family").map(|m| m.as_str().to_string());
         let pkg_id = caps.name("pkg_id").map(|m| m.as_str().to_string());
-        if pkg_id.is_some() {
+        if pkg_id.as_deref().is_some_and(|id| id != "all") {
             warn!("#pkg_id is deprecated and will be removed; use family/name instead");
         }
         if pkg_id.is_none() && name.is_none() {
