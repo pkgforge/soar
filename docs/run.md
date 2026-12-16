@@ -109,7 +109,7 @@ checksum gets a hash of its repository, family, name, version and source
 instead.
 
 - **Downloads once.** The package is downloaded on first run.
-- **Reuses cached binary.** Subsequent runs use the cached copy. When the cached binary is the downloaded file itself and the package publishes a checksum, soar first checks it against that checksum, unless you pass `--no-verify`. It downloads the file again if it no longer matches. An archive without a file list is an exception. Its cached binary is the file taken out of the archive, which does not match the checksum of the archive. Unless you pass `--no-verify`, Soar then downloads the archive again on each run, and a run without network access fails.
+- **Reuses cached binary.** Subsequent runs use the cached copy. When the cached binary is the downloaded file itself and the package publishes a checksum, soar first checks it against that checksum, unless you pass `--no-verify`. It downloads the file again if it no longer matches.
 - **Validates checksums.** A download that does not match the published checksum is an error. With `--no-verify`, Soar skips this check. An OCI download is checked against its digest instead, even with `--no-verify`. A package with neither a checksum nor an OCI digest runs only with `--no-verify`.
 - **Separate from installed packages.** Run packages use the cache directory, not the packages directory.
 
