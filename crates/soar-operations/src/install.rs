@@ -263,6 +263,12 @@ fn resolve_synthetic_target(
         })?
         .into_iter()
         .map(Into::into)
+        .filter(|ip: &InstalledPackage| {
+            match (&ip.pkg_family, &package.pkg_family) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (a, b) => a == b,
+            }
+        })
         .collect();
 
     // Releases of one URL share a family, and old ones can stay installed.
@@ -272,21 +278,21 @@ fn resolve_synthetic_target(
         .iter()
         .filter(|ip| ip.is_installed)
         .min_by_key(|ip| {
-            let same_family = ip.pkg_family == package.pkg_family;
             (
                 ip.download_url.as_deref() != Some(package.download_url.as_str()),
-                !(same_family && ip.version == package.version),
-                !same_family,
+                ip.version != package.version,
                 ip.unlinked,
             )
         });
+    if let Some(installed) = installed_pkg {
+        package.pkg_family = installed.pkg_family.clone();
+    }
 
     let same_identity = |ip: &InstalledPackage| {
-        ip.pkg_family == package.pkg_family
-            && match (&ip.pkg_id, &package.pkg_id) {
-                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                (a, b) => a == b,
-            }
+        match (&ip.pkg_id, &package.pkg_id) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (a, b) => a == b,
+        }
     };
 
     if let Some(installed) = installed_pkg

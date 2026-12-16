@@ -636,13 +636,39 @@ fn a_new_release_url_is_offered_as_a_replacement() {
         ),
         None
     );
-    assert_eq!(
-        requested_by(
-            &db,
-            "https://other.example.com/beeper-4.3.340-x86_64.AppImage"
-        ),
-        None
+}
+
+#[test]
+fn a_url_of_another_family_installs_as_its_own_package() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    installed_from(&db, "https://dl.example.com/dl/download?file=a");
+    installed_from(
+        &db,
+        "https://dl.example.com/owner/hello/releases/download/v1.0.0/hello",
     );
+
+    for url in [
+        "https://dl.example.com/dl/download?file=b",
+        "https://dl.example.com/other/proj/9.9.9/hello",
+        "https://other.example.com/hello",
+    ] {
+        let package = UrlPackage::from_url(url, None, None, None, None)
+            .unwrap()
+            .to_package();
+        for keep in [false, true] {
+            let options = InstallOptions {
+                keep,
+                ..Default::default()
+            };
+            let ResolveResult::Resolved(targets) =
+                resolve_synthetic_target(&db, package.clone(), &options).unwrap()
+            else {
+                panic!("{url} was taken for an installed package");
+            };
+            assert!(targets[0].existing_install.is_none(), "{url}");
+        }
+    }
 }
 
 #[test]
@@ -795,6 +821,56 @@ fn a_release_under_another_package_id_is_not_offered_as_a_replacement() {
         panic!("the install under the same package id was not found");
     };
     assert_eq!(requested.as_deref(), Some("4.3.340"));
+}
+
+#[test]
+fn a_family_differing_only_in_case_is_the_same_package() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    for (family, version, unlinked) in [("Owner.Tool", "0.9", true), ("OWNER.TOOL", "1.0", false)] {
+        db.with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &soar_db::models::core::NewPackage {
+                    repo_name: "local",
+                    pkg_name: "tool",
+                    pkg_family: Some(family),
+                    version,
+                    installed_path: "/packages/tool",
+                    installed_date: "2026-06-05 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    unlinked,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    }
+    let package = Package {
+        pkg_name: "tool".to_owned(),
+        pkg_family: Some("owner.tool".to_owned()),
+        repo_name: "local".to_owned(),
+        version: "1.0".to_owned(),
+        ..Default::default()
+    };
+
+    assert!(matches!(
+        resolve_synthetic_target(&db, package.clone(), &InstallOptions::default()).unwrap(),
+        ResolveResult::AlreadyInstalled { .. }
+    ));
+    let options = InstallOptions {
+        force: true,
+        keep: true,
+        ..Default::default()
+    };
+    let ResolveResult::Resolved(targets) =
+        resolve_synthetic_target(&db, package, &options).unwrap()
+    else {
+        panic!("a forced install was not resolved");
+    };
+    assert_eq!(targets[0].package.pkg_family.as_deref(), Some("OWNER.TOOL"));
+    assert_eq!(targets[0].existing_install.as_ref().unwrap().version, "1.0");
 }
 
 #[test]
