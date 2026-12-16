@@ -1245,9 +1245,6 @@ async fn install_single_package(
     // beside kept versions or another family replaces no install that would
     // put back the command it takes.
     let journaled = mode != InstallMode::Install || target.keep_others || replaced.is_none();
-    let mut kept_links = replaced
-        .filter(|_| !journaled)
-        .map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
     let mut set_aside = None;
     if replaced.is_some() {
         set_aside = SetAside::new(&install_dir, core_db.clone())?;
@@ -1297,6 +1294,9 @@ async fn install_single_package(
     let mut pending_install = set_aside
         .is_none()
         .then(|| PendingInstall::new(&install_dir, core_db.clone(), config.clone()));
+    let mut kept_links = replaced
+        .filter(|_| !journaled)
+        .map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
     let mut pending_commands = journaled.then(PendingCommands::default);
 
     let downloaded_checksum = installer.download_package().await?;
