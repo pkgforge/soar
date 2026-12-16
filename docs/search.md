@@ -51,16 +51,22 @@ soar search Bat --case-sensitive
 
 ### Exact Match Search
 
-Match the full name only, with no partial matches:
+Match the full package name only, with no partial matches:
 
 ```sh
 soar search <query> --exact
 ```
 
-For example:
+For example, this finds `bat` but not `libation`:
 
 ```sh
 soar search bat --exact
+```
+
+An exact search ignores the case of ASCII letters in the name. Add `--case-sensitive` to match the case too:
+
+```sh
+soar search Bat --exact --case-sensitive
 ```
 
 ### Result Limit

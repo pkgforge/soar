@@ -25,16 +25,19 @@ use crate::{
 /// Search for packages across all repositories.
 ///
 /// Uses fuzzy matching by default. Falls back to SQL LIKE for case-sensitive
-/// searches.
+/// searches. With `exact`, only packages whose whole name is `query` match,
+/// compared without case unless `case_sensitive` is set.
 pub async fn search_packages(
     ctx: &SoarContext,
     query: &str,
     case_sensitive: bool,
+    exact: bool,
     limit: Option<usize>,
 ) -> SoarResult<SearchResult> {
     debug!(
         query = query,
         case_sensitive = case_sensitive,
+        exact = exact,
         limit = ?limit,
         "searching packages"
     );
@@ -43,10 +46,14 @@ pub async fn search_packages(
     let diesel_db = ctx.diesel_core_db()?;
     let search_limit = limit.or(get_config().search_limit).unwrap_or(20);
 
-    let packages: Vec<Package> = if case_sensitive {
+    let packages: Vec<Package> = if exact || case_sensitive {
         let sql_limit = search_limit as i64;
         metadata_mgr.query_all_flat(|repo_name, conn| {
-            let pkgs = MetadataRepository::search_case_sensitive(conn, query, Some(sql_limit))?;
+            let pkgs = if exact {
+                MetadataRepository::search_exact(conn, query, case_sensitive)?
+            } else {
+                MetadataRepository::search_case_sensitive(conn, query, Some(sql_limit))?
+            };
             Ok(pkgs
                 .into_iter()
                 .map(|p| {

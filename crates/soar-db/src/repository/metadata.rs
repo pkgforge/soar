@@ -392,6 +392,28 @@ impl MetadataRepository {
         query.select(Package::as_select()).load(conn)
     }
 
+    /// Finds every version of the packages whose name is exactly `name`.
+    ///
+    /// ASCII letters compare without case unless `case_sensitive` is set.
+    pub fn search_exact(
+        conn: &mut SqliteConnection,
+        name: &str,
+        case_sensitive: bool,
+    ) -> QueryResult<Vec<Package>> {
+        let query = packages::table.order(packages::pkg_name.asc()).into_boxed();
+        let query = if case_sensitive {
+            query.filter(
+                sql::<diesel::sql_types::Bool>("pkg_name = ")
+                    .bind::<Text, _>(name)
+                    .sql(" COLLATE BINARY"),
+            )
+        } else {
+            query.filter(packages::pkg_name.like(escape_like(name)).escape('\\'))
+        };
+
+        query.select(Package::as_select()).load(conn)
+    }
+
     /// Checks if a package exists that replaces the given pkg_id.
     /// Returns the pkg_id of the replacement package if found.
     /// Uses raw SQL for JSON array search since Diesel doesn't support json_each.

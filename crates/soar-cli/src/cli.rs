@@ -391,8 +391,12 @@ pub enum Commands {
         query: String,
 
         /// Case sensitive search
-        #[arg(required = false, long, alias = "exact")]
+        #[arg(required = false, long)]
         case_sensitive: bool,
+
+        /// Match the whole package name only
+        #[arg(required = false, long)]
+        exact: bool,
 
         /// Limit number of result
         #[arg(required = false, long)]

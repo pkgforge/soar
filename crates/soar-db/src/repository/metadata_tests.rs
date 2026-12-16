@@ -245,3 +245,33 @@ fn dropped_identifiers_need_one_unambiguous_identity_across_versions() {
         Some("2")
     );
 }
+
+#[test]
+fn exact_search_matches_the_whole_name_only() {
+    let mut db = db_with(&format!(
+        "[{},{},{}]",
+        entry("bat", ""),
+        entry("libation", ""),
+        entry("Bat", "")
+    ));
+    let names = |found: Vec<crate::models::metadata::Package>| {
+        let mut names: Vec<_> = found.into_iter().map(|p| p.pkg_name).collect();
+        names.sort();
+        names
+    };
+
+    let conn = db.conn();
+    assert_eq!(
+        names(MetadataRepository::search_exact(conn, "bat", false).unwrap()),
+        ["Bat", "bat"]
+    );
+    assert_eq!(
+        names(MetadataRepository::search_exact(conn, "bat", true).unwrap()),
+        ["bat"]
+    );
+    assert!(
+        MetadataRepository::search_exact(conn, "ba_", false)
+            .unwrap()
+            .is_empty()
+    );
+}

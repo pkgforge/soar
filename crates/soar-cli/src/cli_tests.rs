@@ -63,3 +63,20 @@ fn download_rejects_conflicting_overwrite_flags() {
         ));
     }
 }
+
+#[test]
+fn exact_search_is_separate_from_case_sensitive() {
+    use clap::Parser;
+
+    let args = Args::try_parse_from(["soar", "search", "bat", "--exact"]).unwrap();
+    let Commands::Search {
+        case_sensitive,
+        exact,
+        ..
+    } = args.command
+    else {
+        panic!("expected search command");
+    };
+    assert!(exact);
+    assert!(!case_sensitive);
+}
