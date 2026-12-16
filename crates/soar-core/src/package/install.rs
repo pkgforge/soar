@@ -568,6 +568,14 @@ fn walk_dir_files(dir: &Path, skip: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Whether `dir` holds a download that a retry can resume, which makes a
+/// failed install there worth keeping.
+pub fn holds_resumable_download(dir: &Path) -> bool {
+    walk_dir_files(dir, dir)
+        .iter()
+        .any(|path| read_usable_resume(path).is_some())
+}
+
 /// Find a listed source among the extracted files.
 ///
 /// An empty source means the artifact is itself the file, which is the case for

@@ -37,6 +37,11 @@ Licences and other side files are installed inside the package directory and
 are not linked. Removing a package unlinks only what points back into it, so a
 manual page or completion installed by your distribution is left alone.
 
+Soar does not replace a file in the bin directory that it did not create, such
+as a script of your own or a link to another location. The install continues
+without that command, and soar shows a warning that names the file. To use the
+command from the package, move your file away and reinstall the package.
+
 A desktop entry is linked into the desktop directory (`desktop_path`, for a
 user by default `~/.local/share/applications`) with `-soar` added to its name,
 as in `nvim-soar.desktop`, and its `Exec` runs the installed command. A desktop
@@ -79,6 +84,16 @@ If a set cannot be fetched, the install still succeeds and the package fetches
 the set itself the first time it runs. A package packed with an onelf runtime
 from before this directory existed does not look there, and keeps fetching its
 sets into its own cache until it is rebuilt.
+
+## When an Install Fails
+
+When a download, a checksum check or another step fails before soar records
+the install, soar deletes the package directory and the record of the failed
+install. A version that was already installed stays installed and active.
+The exception is a download that stopped part way and that the server can
+continue. Soar keeps it, and the next install of the same version continues
+the download. A `post_install` hook runs after soar records the install, so
+its failure does not remove the install.
 
 ## Basic Installation
 

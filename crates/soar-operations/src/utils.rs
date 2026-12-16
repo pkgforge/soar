@@ -319,7 +319,7 @@ fn publish_command(
     let mut changes = COMMAND_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
     let occupied = link.exists() || link.is_symlink();
     if occupied && !replaceable_link(link, packages_root) {
-        warn!(path = %link.display(), "leaving a file soar does not own");
+        warn!(path = %link.display(), "not linking a command over a file soar does not own");
         return Ok(false);
     }
     prepare()?;

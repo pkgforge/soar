@@ -24,11 +24,11 @@ use soar_core::{
     },
     error::{ErrorContext, SoarError},
     package::{
-        install::{InstallMarker, InstallTarget, PackageInstaller},
+        install::{InstallMarker, InstallTarget, PackageInstaller, holds_resumable_download},
         local::LocalPackage,
         onelf_sets,
         query::PackageQuery,
-        remove::make_tree_writable,
+        remove::{make_tree_writable, remove_install_links},
         update::{remove_old_versions_with, remove_replaced_build},
         url::UrlPackage,
     },
@@ -1215,7 +1215,9 @@ async fn install_single_package(
             true
         } else {
             match InstallMarker::read_from_dir(&install_dir) {
-                Some(marker) => !marker.matches_package(pkg),
+                Some(marker) => {
+                    !marker.matches_package(pkg) || !holds_resumable_download(&install_dir)
+                }
                 None => true,
             }
         }
@@ -1268,6 +1270,8 @@ async fn install_single_package(
 
     let progress_callback = create_progress_bridge(events.clone(), op_id, pkg.pkg_name.clone());
 
+    let owns_dir = !install_dir.exists()
+        || InstallMarker::read_from_dir(&install_dir).is_some_and(|m| m.matches_package(pkg));
     trace!(install_dir = %install_dir.display(), "creating package installer");
     let mut installer = PackageInstaller::new(
         target,
@@ -1280,6 +1284,8 @@ async fn install_single_package(
         op_id,
     )
     .await?;
+    let mut pending_install = (set_aside.is_none() && owns_dir)
+        .then(|| PendingInstall::new(&install_dir, core_db.clone(), config.clone()));
 
     let downloaded_checksum = installer.download_package().await?;
 
@@ -1388,7 +1394,9 @@ async fn install_single_package(
         pending_commands.as_mut(),
     )?;
 
-    let portable_links = if !unlinked || has_desktop_integration(pkg, ctx.config()) {
+    let portable_links = if (!symlinks.is_empty() || install_dir.join(&pkg.pkg_name).exists())
+        && (!unlinked || has_desktop_integration(pkg, ctx.config()))
+    {
         events.emit(SoarEvent::Installing {
             op_id,
             pkg_name: pkg.pkg_name.clone(),
@@ -1476,6 +1484,9 @@ async fn install_single_package(
         }
         if let Some(set_aside) = set_aside.take() {
             set_aside.discard();
+        }
+        if let Some(pending_install) = pending_install.as_mut() {
+            pending_install.done = true;
         }
         if let Some(kept_links) = kept_links.as_mut() {
             kept_links.done = true;
@@ -1688,20 +1699,79 @@ impl Drop for SetAside {
                 self.aside.display()
             );
         }
-        let forgotten = self.db.with_conn(|conn| {
-            for pending in CoreRepository::list_broken(conn)? {
-                if is_same_path(Path::new(&pending.installed_path), &self.dir) {
-                    CoreRepository::delete(conn, pending.id)?;
-                }
-            }
-            Ok(())
-        });
-        if let Err(err) = forgotten {
+        forget_pending(&self.db, &self.dir);
+    }
+}
+
+/// The directory and pending record of an install into a directory that held
+/// nothing, or only an unfinished install of the same package. Dropped before
+/// the install is recorded, it removes both, and the links into the
+/// directory, so a failed install leaves nothing behind. A download that a
+/// retry can resume is kept with its record.
+struct PendingInstall {
+    dir: PathBuf,
+    db: DieselDatabase,
+    config: Config,
+    done: bool,
+}
+
+impl PendingInstall {
+    fn new(dir: &Path, db: DieselDatabase, config: Config) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            db,
+            config,
+            done: false,
+        }
+    }
+}
+
+impl Drop for PendingInstall {
+    fn drop(&mut self) {
+        if self.done || holds_resumable_download(&self.dir) {
+            return;
+        }
+        let Ok(rows) = self.db.with_conn(CoreRepository::list_all) else {
+            return;
+        };
+        if rows
+            .iter()
+            .any(|row| row.is_installed && is_same_path(Path::new(&row.installed_path), &self.dir))
+        {
+            return;
+        }
+        if let Err(err) = remove_install_links(&self.config, &self.dir, None) {
             warn!(
-                "could not forget the failed install at {}: {err}",
+                "could not remove the links into {}: {err}",
                 self.dir.display()
             );
         }
+        if self.dir.exists() {
+            make_tree_writable(&self.dir);
+            if let Err(err) = fs::remove_dir_all(&self.dir) {
+                warn!("could not remove {}: {err}", self.dir.display());
+                return;
+            }
+        }
+        forget_pending(&self.db, &self.dir);
+    }
+}
+
+/// Deletes the records of unfinished installs into `dir`.
+fn forget_pending(db: &DieselDatabase, dir: &Path) {
+    let forgotten = db.with_conn(|conn| {
+        for pending in CoreRepository::list_broken(conn)? {
+            if is_same_path(Path::new(&pending.installed_path), dir) {
+                CoreRepository::delete(conn, pending.id)?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(err) = forgotten {
+        warn!(
+            "could not forget the failed install at {}: {err}",
+            dir.display()
+        );
     }
 }
 
