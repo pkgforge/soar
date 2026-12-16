@@ -256,6 +256,13 @@ impl Drop for PendingCommands {
     }
 }
 
+/// Runs `f` while no install in this process can publish a command, so links
+/// that `f` reads are still the ones it removes.
+pub(crate) fn with_command_slots<R>(f: impl FnOnce() -> R) -> R {
+    let _slots = COMMAND_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
 /// An install can retire a command while a different target temporarily
 /// shadows it. Forget that destination in the undo chain, or unlink the
 /// command if rollback just restored it. An alias of the package store

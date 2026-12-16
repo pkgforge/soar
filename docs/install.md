@@ -99,6 +99,10 @@ continue. Soar keeps it, and the next install of the same version continues
 the download. A `post_install` hook runs after soar records the install, so
 its failure does not remove the install.
 
+Soar does not install into a package directory that it did not create. If such
+a directory has the name of the package, the install fails and the directory
+stays as it is. Move it away and install again.
+
 ## Basic Installation
 
 To install a package, use the `install` command or one of its aliases.

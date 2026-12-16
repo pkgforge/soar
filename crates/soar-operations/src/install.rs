@@ -57,7 +57,7 @@ use crate::{
     progress::{create_progress_bridge, next_op_id},
     utils::{
         PendingCommands, has_desktop_integration, installed_identity, link_commands,
-        link_shared_files, remove_stale_links, retire_commands,
+        link_shared_files, remove_stale_links, retire_commands, with_command_slots,
     },
 };
 
@@ -1214,6 +1214,16 @@ async fn install_single_package(
     let portable = portable_paths(target, cli_portable, config)?;
     target.validate_post_install_sandbox(config)?;
 
+    let owns_dir = !install_dir.exists()
+        || InstallMarker::read_from_dir(&install_dir).is_some_and(|m| m.matches_package(pkg))
+        || existing.is_some_and(|e| is_same_path(Path::new(&e.installed_path), &install_dir));
+    if !owns_dir {
+        return Err(SoarError::Custom(format!(
+            "{} already exists and was not created by soar. Move it away and try again",
+            install_dir.display()
+        )));
+    }
+
     let should_cleanup = if let Some(ref existing) = target.existing_install {
         if existing.is_installed {
             true
@@ -1272,8 +1282,6 @@ async fn install_single_package(
 
     let progress_callback = create_progress_bridge(events.clone(), op_id, pkg.pkg_name.clone());
 
-    let owns_dir = !install_dir.exists()
-        || InstallMarker::read_from_dir(&install_dir).is_some_and(|m| m.matches_package(pkg));
     trace!(install_dir = %install_dir.display(), "creating package installer");
     let mut installer = PackageInstaller::new(
         target,
@@ -1286,7 +1294,8 @@ async fn install_single_package(
         op_id,
     )
     .await?;
-    let mut pending_install = (set_aside.is_none() && owns_dir)
+    let mut pending_install = set_aside
+        .is_none()
         .then(|| PendingInstall::new(&install_dir, core_db.clone(), config.clone()));
     let mut pending_commands = journaled.then(PendingCommands::default);
 
@@ -1398,7 +1407,7 @@ async fn install_single_package(
         true,
     )?;
 
-    let integrable = !symlinks.is_empty() || install_dir.join(&pkg.pkg_name).exists();
+    let integrable = !symlinks.is_empty() || install_dir.join(&pkg.pkg_name).is_file();
     if !integrable && portable != PortableConfig::default() {
         return Err(SoarError::Custom(format!(
             "{}: portable setup needs a linked command",
@@ -1750,7 +1759,8 @@ impl Drop for PendingInstall {
         {
             return;
         }
-        if let Err(err) = remove_install_links(&self.config, &self.dir, None) {
+        if let Err(err) = with_command_slots(|| remove_install_links(&self.config, &self.dir, None))
+        {
             warn!(
                 "could not remove the links into {}: {err}",
                 self.dir.display()

@@ -2217,22 +2217,28 @@ async fn a_failed_install_leaves_a_directory_it_did_not_create() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("kept"), "not from this attempt").unwrap();
 
-    let result = install_single_package(
-        &ctx,
-        &target,
-        db.clone(),
-        false,
-        false,
-        PortableConfig::default(),
-        InstallMode::Install,
-    )
-    .await;
+    for _ in 0..2 {
+        let error = install_single_package(
+            &ctx,
+            &target,
+            db.clone(),
+            false,
+            false,
+            PortableConfig::default(),
+            InstallMode::Install,
+        )
+        .await
+        .unwrap_err();
 
-    assert!(result.is_err(), "the install was expected to fail");
-    assert_eq!(
-        fs::read_to_string(dir.join("kept")).unwrap(),
-        "not from this attempt"
-    );
+        assert!(error.to_string().contains("not created by soar"), "{error}");
+        assert_eq!(
+            fs::read_to_string(dir.join("kept")).unwrap(),
+            "not from this attempt"
+        );
+        assert!(InstallMarker::read_from_dir(&dir).is_none());
+        assert_eq!(db.with_conn(CoreRepository::count).unwrap(), 0);
+        assert_eq!(pending_count(&db), 0);
+    }
 }
 
 #[tokio::test]
@@ -2417,4 +2423,61 @@ async fn a_pending_install_finished_by_another_run_is_left_alone() {
 
     assert_eq!(installed_dir, PathBuf::new());
     assert_eq!(fs::read_to_string(dir.join("tool")).unwrap(), "installed");
+}
+
+#[tokio::test]
+async fn a_pending_record_elsewhere_does_not_clear_a_foreign_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    let dir = root
+        .path()
+        .join("packages")
+        .join(install_dir_name(&target.package));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("kept"), "not from soar").unwrap();
+    let elsewhere = root.path().join("old-packages/tool").display().to_string();
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: "tool",
+                version: "1.0",
+                installed_path: &elsewhere,
+                installed_date: "2026-12-16 00:00:00",
+                profile: "default",
+                is_installed: false,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let existing: InstalledPackage = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into();
+    target.existing_install = Some(existing);
+
+    let error = install_single_package(
+        &ctx,
+        &target,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Install,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("not created by soar"), "{error}");
+    assert_eq!(
+        fs::read_to_string(dir.join("kept")).unwrap(),
+        "not from soar"
+    );
 }
