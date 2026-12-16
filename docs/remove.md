@@ -132,22 +132,50 @@ from another directory or qualify it with its repository.
 When you remove a package, Soar performs these cleanup operations.
 
 1. **Pre-Remove Hook** (if configured)
-2. **Binary Symlink Removal** from `~/.local/share/soar/bin`
-3. **Provides Symlink Cleanup** for alternative names
-4. **Desktop Entry Removal** from `~/.local/share/applications`
-5. **Icon Symlink Cleanup** from `~/.local/share/icons`
-6. **Package Directory Removal** from `~/.local/share/soar/packages`
-7. **Cache Handling**: download cache preserved (use `soar clean --cache` to reclaim)
-8. **Database Cleanup**: removes the package record and portable entries
+2. **Command Link Removal** from the bin directory, including the links for `provides` and other command names
+3. **Shared File Link Removal** for manual pages and shell completions
+4. **Desktop Entry Removal** from the desktop directory
+5. **Icon Link Removal** from the icons directory
+6. **Package Directory Removal** from the packages directory
+7. **Database Cleanup**: removes the package record and portable entries
+
+Soar removes only the links that point into the removed package, so a link
+that another package or your distribution owns stays in place.
+
+Soar removes only the desktop entries and icons that the package keeps at the
+top of its directory. If the package keeps them in a subdirectory, their links
+can stay after the removal and point to a missing file. This does not occur
+when the variant that Soar links in its place replaces those same links.
+
+The table shows the default locations. If `XDG_DATA_HOME` is set, user mode
+puts desktop entries and icons under it. The `bin` and `desktop` entries of
+`settings { paths }` and the `packages` entry of a profile move the other
+directories. Run `soar env` to see the
+bin and packages directories in use.
+
+| Directory | User mode | System mode (`--system`) |
+|-----------|-----------|--------------------------|
+| Bin | `~/.local/share/soar/bin` | `/opt/soar/bin` |
+| Desktop entries | `~/.local/share/applications` | `/usr/local/share/applications` |
+| Icons | `~/.local/share/icons/hicolor` | `/usr/local/share/icons/hicolor` |
+| Packages | `~/.local/share/soar/packages` | `/opt/soar/packages` |
+
+Removal does not touch the cache directory. An install downloads into its
+package directory, and only `soar run` keeps files in the cache. Use
+`soar clean --cache` to delete them.
+
+When the removed package was the linked variant and other variants of it stay
+installed, Soar links one of them in its place. It prefers the same package
+from the same repository, and then the newest version.
 
 Example output:
 
 ```
-Removed 7z#upstream.release:official (24.08)
-  - Removed binary: ~/.local/share/soar/bin/7z
-  - Removed directory: ~/.local/share/soar/packages/7z-24.08
-  - Reclaimed 2.3 MiB
+Removed 7z:soarpkgs (24.09)
 ```
+
+When another variant is linked in place of the removed one, Soar also prints a
+line such as `Linked 7z:soarpkgs (24.08) in its place`.
 
 ## Partial vs Complete Removal
 

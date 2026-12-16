@@ -69,11 +69,12 @@ Common reasons to switch between variants include the following.
 
 When you run `soar use <package>`, soar:
 
-1. Checks whether multiple variants are installed. If only one is installed, there is nothing to switch and soar exits.
-2. Displays the installed variants and prompts you to select one.
-3. Overwrites the primary binary symlink to point at the selected variant.
-4. Overwrites every provides symlink (for example `cat`, `ls`, `chmod`).
-5. Marks the selected variant active in the database and the others inactive.
+1. Displays the installed variants. If only one is installed and it is already linked, there is nothing to switch and soar exits. A sole variant that is not linked is linked again.
+2. Prompts you to select a variant when several are installed.
+3. Marks the selected variant active in the database and the others inactive.
+4. Removes the links of the other variants: commands, manual pages, completions, desktop entries and icons.
+5. Links the primary binary and every provides symlink (for example `cat`, `ls`, `chmod`) of the selected variant. If a regular file, or a link that Soar does not own, already has the name of a command, Soar leaves it in place and does not link that command. Soar replaces such a link only when its target is missing.
+6. Links the desktop entries and icons of the selected variant, when desktop integration is on for it.
 
 The steps below walk through the interactive selection.
 
@@ -95,9 +96,9 @@ Select a variant [1-3]:
 
 Select the number corresponding to your desired variant. Soar then does the following.
 
-1. **Overwrites symlinks** for the package and its `provides` entries. Existing symlinks are replaced, not removed separately.
-2. **Marks the selected variant as active** in the database.
-3. **Marks other variants as inactive.** They remain installed but unlinked.
+1. **Marks the selected variant as active** in the database.
+2. **Marks other variants as inactive.** They remain installed but unlinked.
+3. **Removes the links of the other variants** and links the selected variant in their place.
 
 ### Step 3: Verify the switch
 
@@ -117,7 +118,7 @@ soar use <package_name>
   - Do not use family or pkg_id prefixes. Use `python`, not `pypy/python`.
 - No additional flags or options are supported.
 - The command is interactive when multiple variants are installed.
-- If only one variant is installed, the command exits without prompting because there is nothing to switch.
+- If only one variant is installed, the command exits without prompting because there is nothing to switch. If that variant is not linked, soar links it again.
 
 ## What Gets Switched
 
@@ -146,10 +147,21 @@ All binaries listed in the package's `provides` field:
 
 ### Desktop entries and icons
 
-Soar removes the desktop entries and icons of the other variants and links those of the selected variant. A variant from a repository gets them only when desktop integration is on for that repository. A variant installed from a URL or a local file gets back the ones it had at install. Soar does not remove the entries and icons that a package keeps in a subdirectory. Such a link stays until the selected variant links a file with the same name.
+Soar removes the desktop entries and icons of the other variants and links those of the selected variant. A variant from a repository gets them only when desktop integration is on for that repository and the package does not turn it off. A variant installed from a URL or a local file gets back the ones it had at install. Soar does not remove the entries and icons that a package keeps in a subdirectory. Such a link stays until the selected variant replaces that same link.
+When the desktop entry of the selected variant starts its own command, the
+application menu starts the selected variant:
+
+```sh
+# Switching 'dillo' affects:
+~/.local/share/applications/dillo-soar.desktop -> /path/to/dillo@3.3.0-1/dillo.desktop
+~/.local/share/icons/hicolor/128x128/apps/dillo-soar.png -> /path/to/dillo@3.3.0-1/dillo.png
+```
+
+With `--system`, these links are in `/usr/local/share/applications` and
+`/usr/local/share/icons/hicolor`.
 
 ::: warning Switching affects every provided binary
-Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously.
+Switching a package affects ALL binaries it provides. If you switch `coreutils`, you switch `cat`, `ls`, `chmod`, and all other core utilities simultaneously. Only a command whose name a regular file, or a link that Soar does not own, already has stays as it is. Soar replaces such a link if its target is missing.
 :::
 
 ## Practical Examples

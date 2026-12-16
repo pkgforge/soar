@@ -166,6 +166,8 @@ System paths:
 - Config: `/etc/soar/soar.stav`
 - Root: `/opt/soar`
 - Binaries: `/opt/soar/bin`
+- Desktop entries: `/usr/local/share/applications`
+- Icons: `/usr/local/share/icons/hicolor`
 
 ## Common Combinations
 

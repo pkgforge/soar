@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     config::Config,
     packages_stav,
-    test_utils::{EnvVar, in_config_dir},
+    test_utils::{EnvVar, in_config_dir, with_env},
 };
 
 #[test]
@@ -326,6 +326,36 @@ fn the_template_documents_the_defaults() {
     let packages = packages_stav::load(&plain).unwrap();
     assert!(packages.packages.is_empty());
     assert!(packages.defaults.is_none());
+}
+
+#[test]
+fn the_template_shows_the_default_bin_directory() {
+    let home = TempDir::new().unwrap();
+    let data = home.path().join(".local/share");
+    let root = data.join("soar");
+    with_env(
+        vec![
+            ("HOME", home.path().to_str().unwrap()),
+            ("XDG_DATA_HOME", data.to_str().unwrap()),
+            ("SOAR_ROOT", root.to_str().unwrap()),
+        ],
+        || {
+            let written = home.path().join("written.stav");
+            fs::write(&written, template_with_settings()).unwrap();
+            let mut config = crate::config_stav::load(&written, false).unwrap();
+            config.resolve().unwrap();
+
+            let bin_override = std::env::var("SOAR_BIN").ok();
+            // SAFETY: test-only, and `with_env` holds `ENV_LOCK`.
+            unsafe { std::env::remove_var("SOAR_BIN") };
+            let template_bin = config.get_bin_path().unwrap();
+            let default_bin = Config::default_config::<&str>(&[]).get_bin_path().unwrap();
+            if let Some(value) = bin_override {
+                unsafe { std::env::set_var("SOAR_BIN", value) };
+            }
+            assert_eq!(template_bin, default_bin);
+        },
+    );
 }
 
 #[test]

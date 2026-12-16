@@ -63,7 +63,7 @@ The output format is `[icon] family/name:repo | version (other versions) | type`
 - **family**: The project a package belongs to (green), shown only when the repository publishes one
 - **name**: Package name (blue)
 - **repo**: Repository name (cyan)
-- **version**: Newest version (light red), with any other installed versions listed in parentheses
+- **version**: Newest version (light red), with the other versions the repository offers listed in parentheses, newest first. They are listed whether or not they are installed, as in `geargrafx:soarpkgs | 1.8.10 (1.8.9, 1.8.6)`. Commit-hash versions have no order. Soar ranks them below release versions, and their order among each other is not fixed, so the version shown first is not always the newest build
 - **type**: Package type (magenta, optional)
 
 ## List Installed Packages
