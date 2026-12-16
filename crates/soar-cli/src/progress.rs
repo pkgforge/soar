@@ -5,14 +5,17 @@ use std::{
 };
 
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
-use nu_ansi_term::Color::{Cyan, Green, Red, Yellow};
+use nu_ansi_term::{
+    Color::{Cyan, Green, Red, Yellow},
+    Style,
+};
 use soar_dl::types::Progress;
 use soar_events::{
     BuildStage, InstallStage, LogLevel, OperationId, RemoveStage, SoarEvent, SyncStage,
     UpdateCleanupStage, VerifyStage,
 };
 
-use crate::utils::{display_settings, progress_enabled};
+use crate::utils::{Colored, color_enabled, display_settings, progress_enabled};
 
 /// Shared MultiProgress instance for suspend/stop from other modules.
 static MULTI: LazyLock<Arc<MultiProgress>> = LazyLock::new(|| Arc::new(MultiProgress::new()));
@@ -57,7 +60,16 @@ fn download_style() -> ProgressStyle {
 
 /// Format a colored prefix: pkg_name in cyan, #pkg_id in dim.
 fn colored_prefix(pkg_name: &str) -> String {
-    Cyan.paint(pkg_name).to_string()
+    Colored(Cyan, pkg_name).to_string()
+}
+
+/// Dims `text` where colors are enabled.
+fn dimmed(text: impl std::fmt::Display) -> String {
+    if color_enabled() {
+        Style::new().dimmed().paint(text.to_string()).to_string()
+    } else {
+        text.to_string()
+    }
 }
 
 fn spinner_style() -> ProgressStyle {
@@ -382,11 +394,7 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     // The download that follows draws under the prefix, so
                     // it names the set rather than looking like the package.
                     if let InstallStage::FetchingSet(label) = &stage {
-                        pb.set_prefix(format!(
-                            "{} {}",
-                            colored_prefix(&pkg_name),
-                            nu_ansi_term::Style::new().dimmed().paint(label)
-                        ));
+                        pb.set_prefix(format!("{} {}", colored_prefix(&pkg_name), dimmed(label)));
                         set_fetches.insert(op_id, label.clone());
                     }
                 }
@@ -417,9 +425,9 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                             MULTI.suspend(|| {
                                 eprintln!(
                                     " {} {}: {}",
-                                    Cyan.paint("⚙"),
-                                    Cyan.paint(&pkg_name),
-                                    nu_ansi_term::Style::new().dimmed().paint(format!(
+                                    Colored(Cyan, "⚙"),
+                                    Colored(Cyan, &pkg_name),
+                                    dimmed(format!(
                                         "build ({}/{})",
                                         command_index + 1,
                                         total_commands
@@ -510,9 +518,9 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                             MULTI.suspend(|| {
                                 eprintln!(
                                     " {} {}: {}",
-                                    Green.paint("✓"),
-                                    Cyan.paint(&repo_name),
-                                    nu_ansi_term::Style::new().dimmed().paint(status)
+                                    Colored(Green, "✓"),
+                                    Colored(Cyan, &repo_name),
+                                    dimmed(status)
                                 );
                             });
                         }
@@ -572,9 +580,9 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                         MULTI.suspend(|| {
                             eprintln!(
                                 " {} {}: {}",
-                                Green.paint("✓"),
-                                Cyan.paint(&pkg_name),
-                                Green.paint("installed")
+                                Colored(Green, "✓"),
+                                Colored(Cyan, &pkg_name),
+                                Colored(Green, "installed")
                             );
                         });
                     }
@@ -593,9 +601,9 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     MULTI.suspend(|| {
                         eprintln!(
                             " {} {}: {}",
-                            Red.paint("✗"),
-                            Cyan.paint(&pkg_name),
-                            Red.paint(&error)
+                            Colored(Red, "✗"),
+                            Colored(Cyan, &pkg_name),
+                            Colored(Red, &error)
                         );
                     });
                     if let Some(pb) = jobs.remove(&op_id) {
@@ -617,9 +625,9 @@ pub fn spawn_event_handler(receiver: Receiver<SoarEvent>) -> ProgressGuard {
                     MULTI.suspend(|| {
                         match level {
                             LogLevel::Error => {
-                                eprintln!(" {} {}", Red.paint("✗"), Red.paint(&message))
+                                eprintln!(" {} {}", Colored(Red, "✗"), Colored(Red, &message))
                             }
-                            LogLevel::Warning => eprintln!(" {} {}", Yellow.paint("!"), message),
+                            LogLevel::Warning => eprintln!(" {} {}", Colored(Yellow, "!"), message),
                             LogLevel::Info => eprintln!(" {message}"),
                             LogLevel::Debug => {}
                         }

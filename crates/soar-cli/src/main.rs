@@ -315,19 +315,24 @@ fn handle_system_mode(command: &cli::Commands) -> SoarResult<()> {
     if !forwarded.is_empty() {
         command.arg("env").args(&forwarded);
     }
+    command.arg(&current_exe);
+    // The reset environment drops `NO_COLOR`, so the decision goes as a flag.
+    let has_flag = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--no-color");
+    if !utils::color_enabled() && !has_flag {
+        command.arg("--no-color");
+    }
 
-    let status = command
-        .arg(&current_exe)
-        .args(&args)
-        .status()
-        .with_context(|| {
-            format!(
-                "executing {} {:?} {:?}",
-                escalation_cmd.display(),
-                current_exe,
-                args
-            )
-        })?;
+    let status = command.args(&args).status().with_context(|| {
+        format!(
+            "executing {} {:?} {:?}",
+            escalation_cmd.display(),
+            current_exe,
+            args
+        )
+    })?;
 
     std::process::exit(status.code().unwrap_or(1));
 }
@@ -535,14 +540,17 @@ fn open_in_editor(editor: &str, path: &Path) -> SoarResult<()> {
 
 async fn handle_cli() -> SoarResult<()> {
     let mut args = Args::parse();
+
+    let terminals = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+    if args.no_color || !utils::wants_color(std::env::var_os("NO_COLOR").as_deref(), terminals) {
+        *COLOR.write().unwrap() = false;
+        console::set_colors_enabled(false);
+        console::set_colors_enabled_stderr(false);
+    }
+
     expand_stdin(&mut args.command)?;
 
     setup_logging(&args);
-
-    if args.no_color {
-        let mut color = COLOR.write().unwrap();
-        *color = false;
-    }
 
     if args.no_progress {
         let mut progress = utils::PROGRESS.write().unwrap();
@@ -923,13 +931,14 @@ async fn handle_cli() -> SoarResult<()> {
 #[tokio::main]
 async fn main() {
     miette::set_hook(Box::new(|_| {
-        Box::new(
-            miette::MietteHandlerOpts::new()
-                .terminal_links(true)
-                .unicode(true)
-                .context_lines(2)
-                .build(),
-        )
+        let mut opts = miette::MietteHandlerOpts::new()
+            .terminal_links(true)
+            .unicode(true)
+            .context_lines(2);
+        if !utils::color_enabled() {
+            opts = opts.color(false);
+        }
+        Box::new(opts.build())
     }))
     .ok();
 

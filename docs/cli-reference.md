@@ -65,6 +65,8 @@ Disable colored output.
 soar --no-color install ffmpeg
 ```
 
+Soar also disables colors when the `NO_COLOR` environment variable has a non-empty value, as [no-color.org](https://no-color.org) describes. Soar prints colors only when stdout and stderr are both terminals. If you pipe or redirect either stream, the output has no ANSI color codes.
+
 ### `--no-progress`
 
 Disable progress bars.
@@ -197,7 +199,7 @@ sudo soar --system install docker
 | `NO_PROXY` | Hosts that bypass the proxy | `export NO_PROXY=localhost,*.internal` |
 | `SOAR_CONFIG` | Custom config file path | `export SOAR_CONFIG=/path/to/soar.stav` |
 | `SOAR_PACKAGES_CONFIG` | Custom packages file path | `export SOAR_PACKAGES_CONFIG=/path/to/packages.stav` |
-| `NO_COLOR` | Disable colored output | `export NO_COLOR=1` |
+| `NO_COLOR` | Disable colored output when set to any non-empty value | `export NO_COLOR=1` |
 | `SOAR_ROOT` | Override root directory | `export SOAR_ROOT=/custom/soar` |
 | `SOAR_BIN` | Override bin path | `export SOAR_BIN=/custom/bin` |
 | `SOAR_DB` | Override database path | `export SOAR_DB=/custom/db` |
