@@ -306,6 +306,6 @@ If `soar clean --cache` does not free space:
 If `soar health` keeps reporting broken packages:
 
 1. Try reinstalling the broken package: `soar install --force <package>`.
-2. If that fails, remove and reinstall: `soar remove <package> && soar install <package>`.
+2. If that fails, remove the package with `soar remove <package>`. Then install it again with `soar install <package>`.
 3. Check whether the package version is available in your repositories.
 4. Report the issue to the repository maintainer.

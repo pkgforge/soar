@@ -61,13 +61,18 @@ pub async fn check_updates(
     let declarations = declared_here()?;
 
     let mut updates = Vec::new();
+    let mut not_installed = Vec::new();
 
     if let Some(packages) = packages {
         for package in packages {
             // A package installed from a URL is named by that URL as readily
             // as by the name derived from it.
             if UrlPackage::is_remote(package) || LocalPackage::is_local(package) {
-                for pkg in update_sources(installed_from_source(&diesel_db, package)?) {
+                let sources = update_sources(installed_from_source(&diesel_db, package)?);
+                if sources.is_empty() {
+                    not_installed.push(package.clone());
+                }
+                for pkg in sources {
                     if let Some(update_info) = check_local_update(&pkg, &declarations, None, ctx)? {
                         updates.push(update_info);
                     }
@@ -97,7 +102,11 @@ pub async fn check_updates(
                 .collect();
 
             let Some(pkg) = update_sources(candidates).into_iter().next() else {
-                updates.extend(newest_declared(ctx, &declarations, &query).await?);
+                let declared = newest_declared(ctx, &declarations, &query).await?;
+                if declared.is_empty() {
+                    not_installed.push(package.clone());
+                }
+                updates.extend(declared);
                 continue;
             };
             let update = if pkg.repo_name == "local" {
@@ -148,6 +157,7 @@ pub async fn check_updates(
 
     Ok(UpdatePlan {
         updates,
+        not_installed,
         read: declarations.packages,
     })
 }
@@ -1170,6 +1180,7 @@ pub async fn perform_update(
     let UpdatePlan {
         updates,
         read: resolved_packages,
+        ..
     } = plan;
     debug!(
         count = updates.len(),

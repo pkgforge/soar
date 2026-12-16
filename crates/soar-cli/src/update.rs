@@ -5,13 +5,17 @@ use tabled::{
     builder::Builder,
     settings::{Panel, Style, themes::BorderCorrection},
 };
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::{
     json_output::{self, Listing, UpdateJson},
     progress::create_wait_job,
-    utils::{Colored, Icons, ask_target_action, display_settings, icon_or, json_enabled},
+    utils::{
+        Colored, Icons, ask_target_action, check_requested, display_settings, icon_or, json_enabled,
+    },
 };
+
+const UPDATE_SUMMARY: &str = "some packages were not updated";
 
 pub async fn update_packages(
     ctx: &SoarContext,
@@ -27,14 +31,19 @@ pub async fn update_packages(
     spinner.finish_and_clear();
     let plan = checked?;
     let updates = &plan.updates;
+    let not_installed = plan.not_installed.len();
+    for name in &plan.not_installed {
+        warn!("Package {name} is not installed.");
+    }
 
     if check {
-        return report_pending(updates);
+        report_pending(updates)?;
+        return check_requested(UPDATE_SUMMARY, 0, not_installed);
     }
 
     if updates.is_empty() {
         info!("No packages to update.");
-        return Ok(());
+        return check_requested(UPDATE_SUMMARY, 0, not_installed);
     }
 
     display_pending(updates);
@@ -42,14 +51,14 @@ pub async fn update_packages(
     if ask {
         let install_targets: Vec<_> = updates.iter().map(|u| u.target.clone()).collect();
         if !ask_target_action(&install_targets, "update")? {
-            return Ok(());
+            return check_requested(UPDATE_SUMMARY, 0, not_installed);
         }
     }
 
     let report = update::perform_update(ctx, plan, keep, no_verify).await?;
     display_update_report(&report);
 
-    Ok(())
+    check_requested(UPDATE_SUMMARY, report.failed.len(), not_installed)
 }
 
 /// Say what is waiting to be updated, and stop there.

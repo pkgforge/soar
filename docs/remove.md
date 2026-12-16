@@ -201,6 +201,13 @@ This command:
 - Removes any leftover symlinks
 - Cleans up database entries
 
+## Exit Status
+
+Soar removes every package that it can. If a named package is not installed
+or fails to remove, soar exits with status 1 after it handles the other
+packages. If you cancel a prompt, that is not a failure. See
+[Exit Status](./cli-reference.md#exit-status).
+
 ## Troubleshooting
 
 ### Stuck or incomplete removals

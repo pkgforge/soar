@@ -3,7 +3,9 @@ use soar_core::SoarResult;
 use soar_operations::{RemoveResolveResult, SoarContext, remove};
 use tracing::{debug, error, info, warn};
 
-use crate::utils::{Colored, confirm_action, select_package_interactively};
+use crate::utils::{Colored, check_requested, confirm_action, select_package_interactively};
+
+const REMOVE_SUMMARY: &str = "some packages were not removed";
 
 pub async fn remove_packages(
     ctx: &SoarContext,
@@ -20,6 +22,7 @@ pub async fn remove_packages(
     let results = remove::resolve_removals(ctx, packages, all)?;
 
     let mut to_remove = Vec::new();
+    let mut not_installed = 0;
     for result in results {
         match result {
             RemoveResolveResult::Resolved(pkgs) => {
@@ -59,13 +62,14 @@ pub async fn remove_packages(
                 }
             }
             RemoveResolveResult::NotInstalled(name) => {
+                not_installed += 1;
                 warn!("Package {} is not installed.", name);
             }
         }
     }
 
     if to_remove.is_empty() {
-        return Ok(());
+        return check_requested(REMOVE_SUMMARY, 0, not_installed);
     }
 
     let report = remove::perform_removal(ctx, to_remove).await?;
@@ -89,5 +93,5 @@ pub async fn remove_packages(
     }
 
     debug!("package removal completed");
-    Ok(())
+    check_requested(REMOVE_SUMMARY, report.failed.len(), not_installed)
 }

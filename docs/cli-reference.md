@@ -189,6 +189,22 @@ sudo soar --system install docker
 
 :::
 
+## Exit Status
+
+Soar exits with status 0 when a command succeeds and with status 1 when it fails. A usage error, such as an unknown flag, exits with status 2 before soar does any work.
+
+The `install`, `remove`, `update` and `apply` commands work on each named package in turn. If a package is not found, or it fails to install, update or remove, soar still handles the other packages. It then names the problem and exits with status 1, so that scripts and CI can detect an incomplete run. A package that is already installed is skipped and is not a failure. An input that soar cannot read at all, such as an invalid query or a directory given as a package file, stops the command at once with status 1.
+
+The `query` command exits with status 1 when no package matches the query. The `use` command exits with status 1 when the package is not installed.
+
+```bash
+if ! soar install ripgrep bat; then
+    echo "some packages were not installed" >&2
+fi
+```
+
+`soar run` exits with the status of the program that it runs.
+
 ## Environment Variables
 
 | Variable | Purpose | Example |

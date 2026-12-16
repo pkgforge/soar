@@ -110,6 +110,9 @@ pub struct RemovedInfo {
 /// The updates that a check found, with the declarations it read.
 pub struct UpdatePlan {
     pub updates: Vec<UpdateInfo>,
+    /// The named packages that match no installed package and no declaration
+    /// that could install them.
+    pub not_installed: Vec<String>,
     /// The declarations as the check read them. The lock file is only
     /// updated for those that have not changed when the updates finish, so a
     /// declaration changed while the user confirms is not given the download

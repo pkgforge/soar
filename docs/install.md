@@ -462,6 +462,13 @@ soar add obsidian.AppImage \
   --portable-config /media/usb/obsidian/config
 ```
 
+## Exit Status
+
+Soar installs every package that it can. If a named package is not found or
+fails to install, soar exits with status 1 after it handles the other
+packages. A package that is already installed is skipped, and the command can
+still exit with status 0. See [Exit Status](./cli-reference.md#exit-status).
+
 ## Troubleshooting
 
 ### Package not found
