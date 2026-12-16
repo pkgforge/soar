@@ -123,3 +123,46 @@ fn counting_installed_packages_counts_each_package_once() {
         1
     );
 }
+
+#[test]
+fn a_resumed_install_records_the_profile_that_finished_it() {
+    let mut db = DbConnection::open(":memory:", DbType::Core).unwrap();
+    let conn = db.conn();
+    CoreRepository::insert(
+        conn,
+        &NewPackage {
+            repo_name: "local",
+            pkg_name: "demo",
+            version: "1",
+            installed_path: "/packages/demo-1",
+            installed_date: "2026-12-09 00:00:00",
+            profile: "work",
+            is_installed: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let id = CoreRepository::record_installation(
+        conn,
+        "local",
+        "demo",
+        None,
+        "1",
+        0,
+        None,
+        None,
+        "2026-12-09 00:00:00",
+        "/packages/demo-1",
+        "default",
+    )
+    .unwrap()
+    .unwrap();
+
+    let profile: String = packages::table
+        .filter(packages::id.eq(id))
+        .select(packages::profile)
+        .first(conn)
+        .unwrap();
+    assert_eq!(profile, "default");
+}

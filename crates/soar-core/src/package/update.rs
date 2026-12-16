@@ -5,7 +5,7 @@ use soar_db::repository::core::CoreRepository;
 use soar_utils::{fs::remove_contained_dir, path::is_same_path};
 use tracing::warn;
 
-use super::remove::path_inside_packages;
+use super::remove::{owning_profile, path_inside_packages};
 use crate::{
     SoarResult,
     database::{connection::DieselDatabase, models::Package},
@@ -120,6 +120,9 @@ fn remove_versions(
 
     if let Some(id) = only {
         old_packages.retain(|(old, ..)| u64::try_from(*old) == Ok(id));
+    }
+    for (_, installed_path, profile) in &mut old_packages {
+        *profile = owning_profile(config, profile, Path::new(installed_path));
     }
     let packages_root = |profile: &str| -> SoarResult<PathBuf> {
         Ok(config.get_packages_path(Some(profile.to_string()))?)

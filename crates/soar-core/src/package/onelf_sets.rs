@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
 };
 
-use soar_config::config::Config;
+use soar_config::config::{Config, get_current_profile};
 use soar_dl::{
     download::Download,
     types::{OverwriteMode, Progress},
@@ -83,13 +83,14 @@ fn parse_pins(text: &str) -> Vec<SetPin> {
         .collect()
 }
 
-/// Where soar keeps the set builds of `profile`, or of the default profile.
+/// Where soar keeps the set builds of `profile`, or of the current profile.
 fn store_dir(config: &Config, profile: Option<&str>) -> SoarResult<PathBuf> {
     let profile = match profile {
-        Some(name) => config.get_profile(name)?,
-        None => config.default_profile()?,
+        Some(name) => name.to_string(),
+        None => get_current_profile(),
     };
-    Ok(profile
+    Ok(config
+        .get_profile(&profile)?
         .get_root_path(config.is_system())?
         .join("onelf/platform"))
 }
@@ -265,12 +266,23 @@ fn fetch(config: &Config, pin: &SetPin, stored: &Path, report: &FetchReport) -> 
 }
 
 /// The set builds any installed package of any profile records.
+///
+/// Both the configured packages trees and a `SOAR_PACKAGES` override are
+/// read, since packages may have been installed with or without it.
 fn wanted_sets(config: &Config) -> HashSet<String> {
+    let trees: HashSet<PathBuf> = config
+        .profile
+        .iter()
+        .flat_map(|(name, profile)| {
+            [
+                profile.get_packages_path(config.is_system()).ok(),
+                config.get_packages_path(Some(name.clone())).ok(),
+            ]
+        })
+        .flatten()
+        .collect();
     let mut wanted = HashSet::new();
-    for profile in config.profile.values() {
-        let Ok(packages) = profile.get_packages_path(config.is_system()) else {
-            continue;
-        };
+    for packages in trees {
         let Ok(entries) = fs::read_dir(&packages) else {
             continue;
         };
@@ -283,24 +295,39 @@ fn wanted_sets(config: &Config) -> HashSet<String> {
     wanted
 }
 
-/// Removes the set builds in the store of `profile` that no installed
-/// package records any more, with their links.
-///
-/// # Errors
-///
-/// Returns [`SoarError`] if the profile's root cannot be resolved.
-pub fn prune_sets(config: &Config, profile: Option<&str>) -> SoarResult<()> {
-    let store = store_dir(config, profile)?;
-    if store.is_dir() {
-        prune_store(&store, &links_dir(config), &wanted_sets(config));
+/// Removes the set builds in the store of every configured profile that no
+/// installed package records any more, with their links.
+pub fn prune_sets(config: &Config) {
+    let stores: HashSet<PathBuf> = config
+        .profile
+        .keys()
+        .filter_map(|name| store_dir(config, Some(name)).ok())
+        .filter(|store| store.is_dir())
+        .collect();
+    if stores.is_empty() {
+        return;
     }
-    Ok(())
+    let links = links_dir(config);
+    let wanted = wanted_sets(config);
+    for store in &stores {
+        prune_store(store, &links, &wanted, || wanted_sets(config));
+    }
 }
 
 /// Removes every build in `store` that `wanted` does not name, and its
 /// link in `links` when the link is soar's own. A link pointing anywhere
-/// else is left alone.
-fn prune_store(store: &Path, links: &Path, wanted: &HashSet<String>) {
+/// else is left alone. The label directories stay, because an install of
+/// another build of the label can be about to write into them.
+///
+/// A build goes only if `recheck`, read under the lock an install holds
+/// while it provides the set, still does not name it. Thus an install
+/// that pins the build meanwhile keeps it.
+fn prune_store(
+    store: &Path,
+    links: &Path,
+    wanted: &HashSet<String>,
+    recheck: impl Fn() -> HashSet<String>,
+) {
     let Ok(labels) = fs::read_dir(store) else {
         return;
     };
@@ -318,18 +345,21 @@ fn prune_store(store: &Path, links: &Path, wanted: &HashSet<String>) {
             if wanted.contains(&relative) {
                 continue;
             }
+            let hash = name.trim_end_matches(".onelf");
+            let Ok(_lock) = FileLock::acquire(&format!("onelf-set-{hash}")) else {
+                continue;
+            };
+            if recheck().contains(&relative) {
+                continue;
+            }
             let stored = build.path();
             let link = links.join(&relative);
             if fs::read_link(&link).is_ok_and(|target| target == stored) {
                 fs::remove_file(&link).ok();
-                if let Some(parent) = link.parent() {
-                    fs::remove_dir(parent).ok();
-                }
             }
             debug!(set = relative, "removing a set no package pins");
             fs::remove_file(&stored).ok();
         }
-        fs::remove_dir(label.path()).ok();
     }
 }
 

@@ -1,12 +1,14 @@
 use std::{
     fs::{self, File},
     os::unix::fs::symlink,
+    path::Path,
 };
 
+use soar_config::{config::Config, profile::Profile};
 use soar_db::models::types::PackageProvide;
 use tempfile::tempdir;
 
-use super::{path_inside_packages, remove_command_links, remove_provide_symlinks};
+use super::{owning_profile, path_inside_packages, remove_command_links, remove_provide_symlinks};
 
 #[test]
 fn removes_owned_provide_symlink() {
@@ -125,4 +127,146 @@ fn only_a_contained_path_may_be_deleted() {
     // Outside the tree entirely, and a relative path never matches.
     assert!(!path_inside_packages(Path::new("/tmp/evil"), packages));
     assert!(!path_inside_packages(Path::new("foo-1.0"), packages));
+}
+
+/// A config whose `default` and `work` profiles, bin and desktop directories
+/// all lie under `root`.
+fn two_profiles(root: &Path) -> Config {
+    let mut config = Config::default_config_for_mode(&["none"], false);
+    for name in ["default", "work"] {
+        config.profile.insert(
+            name.to_string(),
+            Profile {
+                root_path: root.join(name).display().to_string(),
+                packages_path: None,
+            },
+        );
+    }
+    config.bin_path = Some(root.join("bin").display().to_string());
+    config.desktop_path = Some(root.join("desktop").display().to_string());
+    config
+}
+
+#[test]
+fn owning_profile_finds_the_tree_of_a_row_recorded_as_default() {
+    let root = tempdir().unwrap();
+    let config = two_profiles(root.path());
+    let path = root.path().join("work/packages/foo-1.0-abc");
+
+    assert_eq!(owning_profile(&config, "default", &path), "work");
+}
+
+#[test]
+fn owning_profile_keeps_a_recorded_profile_whose_tree_holds_the_path() {
+    let root = tempdir().unwrap();
+    let mut config = two_profiles(root.path());
+    config.profile.get_mut("work").unwrap().packages_path =
+        Some(root.path().join("default/packages").display().to_string());
+    let path = root.path().join("default/packages/foo-1.0-abc");
+
+    assert_eq!(owning_profile(&config, "default", &path), "default");
+    assert_eq!(owning_profile(&config, "work", &path), "work");
+}
+
+#[test]
+fn owning_profile_keeps_the_record_when_no_tree_holds_the_path() {
+    let root = tempdir().unwrap();
+    let config = two_profiles(root.path());
+    let path = root.path().join("elsewhere/foo-1.0-abc");
+
+    assert_eq!(owning_profile(&config, "default", &path), "default");
+}
+
+#[test]
+fn owning_profile_prefers_the_most_specific_tree() {
+    let root = tempdir().unwrap();
+    let mut config = two_profiles(root.path());
+    config.profile.get_mut("work").unwrap().packages_path = Some(
+        root.path()
+            .join("default/packages/work")
+            .display()
+            .to_string(),
+    );
+    let path = root.path().join("default/packages/work/foo-1.0-abc");
+
+    assert_eq!(owning_profile(&config, "default", &path), "work");
+    assert_eq!(owning_profile(&config, "gone", &path), "work");
+}
+
+#[test]
+fn owning_profile_keeps_the_record_for_a_path_that_is_another_tree() {
+    let root = tempdir().unwrap();
+    let mut config = two_profiles(root.path());
+    let path = root.path().join("work/packages/tool-1.0-abc");
+    config.profile.get_mut("default").unwrap().packages_path = Some(path.display().to_string());
+    config.profile.get_mut("work").unwrap().packages_path = None;
+
+    assert_eq!(owning_profile(&config, "gone", &path), "gone");
+}
+
+/// Runs a future that never waits on anything to completion.
+fn ready<F: std::future::Future>(future: F) -> F::Output {
+    let future = std::pin::pin!(future);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.poll(&mut cx) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("future waited"),
+    }
+}
+
+#[test]
+fn removes_a_profile_install_recorded_as_default() {
+    use soar_db::{models::core::NewPackage, repository::core::CoreRepository};
+
+    use super::PackageRemover;
+    use crate::database::connection::DieselDatabase;
+
+    let root = tempdir().unwrap();
+    let config = two_profiles(root.path());
+    let dir = root.path().join("work/packages/foo-1.0-abc");
+    fs::create_dir_all(&dir).unwrap();
+    File::create(dir.join("foo")).unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    symlink(dir.join("foo"), bin.join("foo")).unwrap();
+
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let id = db
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    version: "1.0",
+                    installed_path: &dir.to_string_lossy(),
+                    installed_date: "2026-12-12 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let package = db
+        .with_conn(|conn| CoreRepository::find_by_id_with_portable(conn, id))
+        .unwrap()
+        .unwrap()
+        .into();
+
+    ready(async {
+        PackageRemover::new(package, db.clone(), config)
+            .await
+            .remove()
+            .await
+    })
+    .unwrap();
+
+    assert!(!dir.exists());
+    assert!(bin.join("foo").symlink_metadata().is_err());
+    assert!(
+        db.with_conn(|conn| CoreRepository::find_by_id_with_portable(conn, id))
+            .unwrap()
+            .is_none()
+    );
 }

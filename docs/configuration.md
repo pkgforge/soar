@@ -92,8 +92,13 @@ error, and `false` turns the check off.
 
 ### Paths
 
-A path that is not set lies under the root of the default profile, which is
-`~/.local/share/soar`, or `/opt/soar` in system mode.
+A path that is not set lies under the root of the profile that
+`settings.profile` names. For the built-in `default` profile, this root is
+`~/.local/share/soar`, or `/opt/soar` in system mode. There are two
+exceptions. The cache lies under the root of the profile in use. Desktop
+entries go to `$XDG_DATA_HOME/applications`, usually
+`~/.local/share/applications`, or to `/usr/local/share/applications` in
+system mode.
 
 In `settings.paths` and a profile's `root` and `packages`, `~/bin`, `$HOME/bin`
 and `${HOME}/bin` mean the same thing. Soar expands variables once, when it
@@ -141,9 +146,14 @@ A `profile` block declares a separate tree of installed packages. The block
 label is the name of the profile. The `default` profile always exists, so a
 block for it only changes it.
 
+A profile has its own packages and cache directories. All profiles share the
+bin directory, the database, the repository metadata and the portable data
+directory. These come from the root of the profile that `settings { profile }`
+names, unless `settings.paths` or an environment variable sets them.
+
 | Field | Default | Description |
 |-------|---------|-------------|
-| `root` | `~/.local/share/soar`, or `/opt/soar` in system mode | The directory the profile installs into |
+| `root` | `~/.local/share/soar`, or `/opt/soar` in system mode | The directory that holds the profile's packages and cache |
 | `packages` | `<root>/packages` | Where the profile keeps packages |
 
 ```stav

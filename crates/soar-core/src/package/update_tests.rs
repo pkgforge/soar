@@ -137,3 +137,65 @@ fn an_old_record_naming_the_new_install_another_way_keeps_its_directory() {
         .unwrap();
     assert_eq!(left.len(), 1);
 }
+
+#[test]
+fn clears_an_old_version_recorded_as_default_in_another_profile() {
+    use soar_config::{config::Config, profile::Profile};
+    use soar_db::{models::core::NewPackage, repository::core::CoreRepository};
+
+    use crate::database::{connection::DieselDatabase, models::Package};
+
+    let root = tempdir().unwrap();
+    let mut config = Config::default_config_for_mode(&["none"], false);
+    for name in ["default", "work"] {
+        config.profile.insert(
+            name.to_string(),
+            Profile {
+                root_path: root.path().join(name).display().to_string(),
+                packages_path: None,
+            },
+        );
+    }
+    let old = root.path().join("work/packages/foo-1.0-abc");
+    let new = root.path().join("work/packages/foo-2.0-def");
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(&new).unwrap();
+
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    for (version, path, profile) in [("1.0", &old, "default"), ("2.0", &new, "work")] {
+        db.with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    version,
+                    installed_path: &path.to_string_lossy(),
+                    installed_date: "2026-12-12 00:00:00",
+                    profile,
+                    is_installed: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    }
+    let package = Package {
+        pkg_name: "foo".to_owned(),
+        repo_name: "local".to_owned(),
+        version: "2.0".to_owned(),
+        ..Default::default()
+    };
+
+    super::remove_old_versions(&package, &db, false, &config).unwrap();
+
+    assert!(!old.exists());
+    assert!(new.exists());
+    let left = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].version, "2.0");
+}

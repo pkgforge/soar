@@ -730,3 +730,44 @@ fn a_retry_without_portable_paths_clears_those_of_the_failed_attempt() {
             .is_none()
     );
 }
+
+#[test]
+fn install_records_the_profile_it_installs_into() {
+    use std::sync::Arc;
+
+    use soar_db::repository::core::CoreRepository;
+
+    use super::{Config, DieselDatabase, InstallTarget, PackageInstaller};
+
+    let root = tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let target = InstallTarget {
+        package: Package {
+            pkg_name: "foo".into(),
+            version: "1.0".into(),
+            repo_name: "local".into(),
+            ..Default::default()
+        },
+        profile: Some("work".into()),
+        ..Default::default()
+    };
+    ready(PackageInstaller::new(
+        &target,
+        root.path().join("foo"),
+        None,
+        db.clone(),
+        Vec::new(),
+        Config::default_config_for_mode(&["none"], false),
+        Arc::new(soar_events::NullSink),
+        0,
+    ))
+    .unwrap();
+
+    let rows = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].profile, "work");
+}

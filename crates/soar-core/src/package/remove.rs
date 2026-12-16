@@ -193,6 +193,37 @@ pub(crate) fn path_inside_packages(installed_path: &Path, packages_path: &Path) 
             .is_ok_and(|rest| rest.components().next().is_some())
 }
 
+/// The profile whose packages tree holds `installed_path`.
+///
+/// Earlier releases recorded the default profile for every install, even one
+/// made with `--profile`, so the recorded profile alone is not trusted. The
+/// most specific configured tree that holds the path wins, and the recorded
+/// profile wins among equal trees. A path that no tree holds, or that is or
+/// holds a configured tree, keeps `recorded`.
+pub fn owning_profile(config: &Config, recorded: &str, installed_path: &Path) -> String {
+    let roots: Vec<(&String, PathBuf)> = config
+        .profile
+        .keys()
+        .filter_map(|name| Some((name, config.get_packages_path(Some(name.clone())).ok()?)))
+        .collect();
+    let canonical = fs::canonicalize(installed_path).ok();
+    let holds_tree = |root: &Path| {
+        root.starts_with(installed_path)
+            || canonical
+                .as_ref()
+                .is_some_and(|path| fs::canonicalize(root).is_ok_and(|root| root.starts_with(path)))
+    };
+    if roots.iter().any(|(_, root)| holds_tree(root)) {
+        return recorded.to_string();
+    }
+    roots
+        .into_iter()
+        .filter(|(_, root)| path_inside_packages(installed_path, root))
+        .map(|(name, root)| (root.components().count(), name == recorded, name))
+        .max()
+        .map_or_else(|| recorded.to_string(), |(.., name)| name.clone())
+}
+
 use crate::{
     SoarResult,
     database::{connection::DieselDatabase, models::InstalledPackage},
@@ -346,10 +377,9 @@ impl PackageRemover {
         // pointing outside the packages tree never reaches the delete.
         // The deletion stays bound to open descriptors, so a link swapped
         // in along the path fails it instead of redirecting it.
-        let packages_path = self
-            .config
-            .get_packages_path(Some(self.package.profile.clone()))?;
         let installed_path = Path::new(&self.package.installed_path);
+        let profile = owning_profile(&self.config, &self.package.profile, installed_path);
+        let packages_path = self.config.get_packages_path(Some(profile.clone()))?;
         if !path_inside_packages(installed_path, &packages_path) {
             return Err(SoarError::Custom(format!(
                 "Refusing to remove package directory outside the packages tree: {}",
@@ -391,9 +421,7 @@ impl PackageRemover {
         }
 
         // The sets this package pinned go once nothing else pins them.
-        if let Err(err) = super::onelf_sets::prune_sets(&self.config, Some(&self.package.profile)) {
-            warn!("could not remove unused onelf sets: {err}");
-        }
+        super::onelf_sets::prune_sets(&self.config);
 
         debug!(
             "removed {}:{} ({}) - reclaimed {}",

@@ -117,7 +117,8 @@ soar run neovim
 
 ## Managing Multiple Systems
 
-Profiles let you maintain separate package environments.
+Profiles keep packages in separate directories. All profiles share one bin
+directory and one database.
 
 ### Create a Profile
 
@@ -134,9 +135,10 @@ profile dev {
 
 ```sh
 soar --profile dev install neovim
-soar --profile dev list
-soar --profile dev update
 ```
+
+`soar info`, `soar update` and `soar remove` act on the installed packages of
+every profile.
 
 ### Set Default Profile
 

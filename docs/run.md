@@ -11,7 +11,7 @@ Soar lets you run packages without installing them permanently on your system. T
 
 | Feature | `soar run` | `soar install` |
 |---------|-----------|----------------|
-| **PATH Integration** | ❌ Not added to PATH | ✅ Added to profile's bin directory |
+| **PATH Integration** | ❌ Not added to PATH | ✅ Linked into soar's bin directory |
 | **Desktop Integration** | ❌ No desktop entries | ✅ Desktop entries created |
 | **Persistence** | ✅ Files stored for reuse | ✅ Permanently installed |
 | **Symlinks** | ❌ No symlinks created | ✅ Symlinks for `provides` entries |
