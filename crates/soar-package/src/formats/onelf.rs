@@ -18,9 +18,7 @@ use stipplefs::{
     source::FileSource,
 };
 
-use super::common::{
-    desktop_entry_name, managed_icon_name, symlink_desktop_with_config, symlink_icon_with_mode,
-};
+use super::common::{managed_icon_name, symlink_desktop_with_config, symlink_icon_with_mode};
 use crate::{
     error::{ErrorContext, PackageError, Result},
     traits::PackageExt,
@@ -395,14 +393,6 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
     }
 
     for (stem, ep_name, dest) in &desktops {
-        // The icon is named after the desktop entry's `Name`, so entries
-        // sharing the package default still keep distinct names.
-        let content = fs::read_to_string(dest).ok();
-        let managed = content
-            .as_deref()
-            .and_then(desktop_entry_name)
-            .map_or_else(|| stem.clone(), |name| managed_icon_name(name, stem));
-
         // An icon the walk already linked under the package's own stem wins
         // for the default entry; otherwise the entrypoint's own icon, or the
         // package default, is extracted and linked.
@@ -418,8 +408,8 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
             let icon_dest = install_dir.join(format!("{stem}.{ext}"));
             fs::write(&icon_dest, &icon_data)
                 .with_context(|| format!("writing icon to {}", icon_dest.display()))?;
-            symlink_icon_with_mode(&icon_dest, &managed, config.is_system())?;
-            Some(managed)
+            symlink_icon_with_mode(install_dir, &icon_dest, pkg_name, config.is_system())?
+                .map(|_| managed_icon_name(pkg_name, stem))
         } else {
             None
         };
@@ -442,7 +432,7 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
         let icon_dest = install_dir.join(format!("{pkg_name}.{ext}"));
         fs::write(&icon_dest, &icon_data)
             .with_context(|| format!("writing icon to {}", icon_dest.display()))?;
-        symlink_icon_with_mode(&icon_dest, pkg_name, config.is_system())?;
+        symlink_icon_with_mode(install_dir, &icon_dest, pkg_name, config.is_system())?;
     }
 
     Ok(())

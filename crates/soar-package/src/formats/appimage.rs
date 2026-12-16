@@ -7,9 +7,7 @@ use squishy::appimage::{AppImage, AppImageEntryKind};
 
 use super::{
     PNG_MAGIC_BYTES,
-    common::{
-        desktop_entry_name, managed_icon_name, symlink_desktop_with_config, symlink_icon_with_mode,
-    },
+    common::{symlink_desktop_with_config, symlink_icon_with_mode},
 };
 use crate::{
     error::{ErrorContext, Result},
@@ -51,9 +49,6 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
     let pkg_name = package.pkg_name();
     let mut appimage = AppImage::new(None, &file_path, None)?;
 
-    // The extracted icon is named after the app rather than after the AppImage,
-    // whose own name is often a generic word the icon theme already claims, so
-    // the desktop file has to be extracted and read first.
     let desktop_path = match (!has_desktop)
         .then(|| appimage.find_desktop())
         .flatten()
@@ -71,16 +66,7 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
         None => None,
     };
 
-    let desktop_icon_name = desktop_path
-        .as_ref()
-        .and_then(|(dest, _)| fs::read_to_string(dest).ok())
-        .and_then(|content| desktop_entry_name(&content).map(str::to_string))
-        .map_or_else(
-            || pkg_name.to_string(),
-            |name| managed_icon_name(&name, pkg_name),
-        );
-
-    let mut icon_name = pkg_icon_name.map(str::to_string);
+    let mut icon_name = pkg_icon_name;
     if !has_icon
         && let Some(entry) = appimage.find_icon()
         && entry.kind == AppImageEntryKind::File
@@ -98,8 +84,10 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
         fs::rename(&dest, &final_path)
             .with_context(|| format!("renaming from {dest} to {final_path}"))?;
 
-        symlink_icon_with_mode(final_path, &desktop_icon_name, config.is_system())?;
-        icon_name = Some(desktop_icon_name);
+        if symlink_icon_with_mode(install_dir, &final_path, pkg_name, config.is_system())?.is_some()
+        {
+            icon_name = Some(pkg_name);
+        }
     }
 
     if let Some((dest, wm_class)) = desktop_path {
@@ -107,7 +95,7 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
             install_dir,
             dest,
             package,
-            icon_name.as_deref(),
+            icon_name,
             wm_class.as_deref(),
             config,
         )?;
