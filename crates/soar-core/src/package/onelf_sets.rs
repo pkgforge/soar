@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
 };
 
-use soar_config::config::Config;
+use soar_config::config::{Config, get_current_profile};
 use soar_dl::{
     download::Download,
     types::{OverwriteMode, Progress},
@@ -83,13 +83,14 @@ fn parse_pins(text: &str) -> Vec<SetPin> {
         .collect()
 }
 
-/// Where soar keeps the set builds of `profile`, or of the default profile.
+/// Where soar keeps the set builds of `profile`, or of the current profile.
 fn store_dir(config: &Config, profile: Option<&str>) -> SoarResult<PathBuf> {
     let profile = match profile {
-        Some(name) => config.get_profile(name)?,
-        None => config.default_profile()?,
+        Some(name) => name.to_string(),
+        None => get_current_profile(),
     };
-    Ok(profile
+    Ok(config
+        .get_profile(&profile)?
         .get_root_path(config.is_system())?
         .join("onelf/platform"))
 }
@@ -265,12 +266,23 @@ fn fetch(config: &Config, pin: &SetPin, stored: &Path, report: &FetchReport) -> 
 }
 
 /// The set builds any installed package of any profile records.
+///
+/// Both the configured packages trees and a `SOAR_PACKAGES` override are
+/// read, since packages may have been installed with or without it.
 fn wanted_sets(config: &Config) -> HashSet<String> {
+    let trees: HashSet<PathBuf> = config
+        .profile
+        .iter()
+        .flat_map(|(name, profile)| {
+            [
+                profile.get_packages_path(config.is_system()).ok(),
+                config.get_packages_path(Some(name.clone())).ok(),
+            ]
+        })
+        .flatten()
+        .collect();
     let mut wanted = HashSet::new();
-    for profile in config.profile.values() {
-        let Ok(packages) = profile.get_packages_path(config.is_system()) else {
-            continue;
-        };
+    for packages in trees {
         let Ok(entries) = fs::read_dir(&packages) else {
             continue;
         };

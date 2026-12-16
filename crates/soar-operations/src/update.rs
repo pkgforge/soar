@@ -4,7 +4,7 @@ use std::{
 };
 
 use soar_config::{
-    config::is_system_mode,
+    config::{Config, is_system_mode},
     error::ConfigError,
     packages::{PackagesConfig, ResolvedPackage, is_stav},
     recipe::Recipe,
@@ -20,6 +20,7 @@ use soar_core::{
         local::LocalPackage,
         query::PackageQuery,
         release_source::{ReleaseSource, run_version_command, version_from_release_url},
+        remove::owning_profile,
         update_info::{self, UpdateInfo as ArtifactUpdateInfo},
         url::UrlPackage,
     },
@@ -500,7 +501,11 @@ fn check_repo_update(
             package,
             existing_install: Some(pkg.clone()),
             pinned: pkg.pinned,
-            profile: Some(pkg.profile.clone()),
+            profile: Some(owning_profile(
+                ctx.config(),
+                &pkg.profile,
+                Path::new(&pkg.installed_path),
+            )),
             portable: pkg.portable_path.clone(),
             portable_home: pkg.portable_home.clone(),
             portable_config: pkg.portable_config.clone(),
@@ -906,12 +911,19 @@ fn check_release(
         }
     });
 
-    Ok(Some(recorded_update(pkg, existing, package, zsync)))
+    Ok(Some(recorded_update(
+        ctx.config(),
+        pkg,
+        existing,
+        package,
+        zsync,
+    )))
 }
 
 /// The selected source supplies the version being updated and the delta
 /// seed. Settings belong to the actual installation being replaced.
 fn recorded_update(
+    config: &Config,
     source: &InstalledPackage,
     existing: InstalledPackage,
     package: Package,
@@ -925,7 +937,11 @@ fn recorded_update(
         target: InstallTarget {
             package,
             pinned: existing.pinned,
-            profile: Some(existing.profile.clone()),
+            profile: Some(owning_profile(
+                config,
+                &existing.profile,
+                Path::new(&existing.installed_path),
+            )),
             portable: existing.portable_path.clone(),
             portable_home: existing.portable_home.clone(),
             portable_config: existing.portable_config.clone(),
@@ -1024,6 +1040,7 @@ fn plan_feed_update(
         seed: artifact,
     };
     Ok(FeedOutcome::Update(Box::new(recorded_update(
+        ctx.config(),
         pkg,
         existing,
         package,

@@ -69,9 +69,9 @@ leaves other icon links alone.
 
 An onelf package can run on a shared dependency set, such as GTK, instead of
 bundling it. Soar fetches each set the package pins, checks it against the
-pinned BLAKE3, keeps it in `onelf/platform` under the soar root, and links it
-into `~/.local/share/onelf/platform` (`/usr/local/share/onelf/platform` with
-`--system`). The onelf runtime looks there first, so launching the package
+pinned BLAKE3, keeps it in `onelf/platform` under the root of the profile the
+package installs into, and links it into `~/.local/share/onelf/platform`
+(`/usr/local/share/onelf/platform` with `--system`). The onelf runtime looks there first, so launching the package
 fetches nothing into `~/.cache/onelf`. Packages pinning the same set share one
 copy, and the set is removed with the last package that pins it.
 

@@ -12,7 +12,7 @@ use std::{
 use jiff::Timestamp;
 use serde_json::json;
 use soar_config::{
-    config::Config,
+    config::{Config, get_current_profile},
     packages::{BinaryMapping, BuildConfig, PackageHooks, SandboxConfig},
 };
 use soar_db::{
@@ -780,6 +780,7 @@ pub struct InstallTarget {
     /// Install beside the package's other versions instead of replacing
     /// them, as asking for a version by name does.
     pub keep_others: bool,
+    /// The profile to install into. Unset means the current profile.
     pub profile: Option<String>,
     pub portable: Option<String>,
     pub portable_home: Option<String>,
@@ -838,7 +839,7 @@ impl PackageInstaller {
             install_dir = %install_dir.display(),
             "creating package installer"
         );
-        let profile = config.default_profile.clone();
+        let profile = target.profile.clone().unwrap_or_else(get_current_profile);
 
         if let Some(ref extract_root) = target.extract_root {
             validate_relative_path(extract_root, "extract_root")?;
