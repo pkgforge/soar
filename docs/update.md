@@ -128,8 +128,11 @@ Some packages use a commit hash as their version. Commit hashes have no
 order, so Soar compares the dates that the repository publishes for the
 builds. The build with the later date is newer, and a build without a date
 is older than a build with a date. Soar never offers an older build as an
-update. If neither build has a date, Soar treats a build with a different
-checksum as an update. `soar install` and `soar download` use the same
+update while the repository still lists the installed build. Soar does not
+keep the date of an installed build, so an installed build that the
+repository no longer lists counts as a build without a date. If neither
+build has a date, Soar treats a build with a different checksum as an
+update. `soar install` and `soar download` use the same
 dates to pick the newest build.
 
 ### Packages Installed From a URL

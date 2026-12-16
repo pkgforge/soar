@@ -115,7 +115,8 @@ fn release(p: &Package) -> (&str, Option<&str>) {
 ///
 /// Two commit hashes carry no order, so no version comparison can ever offer
 /// one over the other. Their publish dates order them, so an older build is
-/// never offered. A build without a date ranks below a dated one. Between
+/// not offered while the catalog still dates the installed one. A build
+/// without a date ranks below a dated one. Between
 /// builds of the same rank, what the artifact is
 /// settles it: a different checksum is a different build, and following the
 /// repository is the only coherent thing to do for a package versioned this
