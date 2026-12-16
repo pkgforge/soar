@@ -10,7 +10,10 @@ use soar_core::{
     SoarResult,
     database::models::Package,
     error::{ErrorContext, SoarError},
-    package::{install::apply_file_layout, query::PackageQuery},
+    package::{
+        install::{apply_file_layout, mark_elfs_executable},
+        query::PackageQuery,
+    },
     utils::get_extract_dir,
 };
 use soar_db::repository::metadata::MetadataRepository;
@@ -289,6 +292,7 @@ pub async fn prepare_run(
         config.download_concurrency.unwrap_or(8),
         progress_callback,
     )?;
+    mark_elfs_executable(&cache_dir);
 
     // The artifact may be an archive, in which case the thing to execute is
     // wherever the package says it is rather than the download itself.

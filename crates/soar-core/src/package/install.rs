@@ -634,7 +634,7 @@ fn resolve_source(
 /// and some ship binaries as 0644. The downloaded file is chmodded on the way
 /// in, but files that only appear after extraction were being left
 /// unexecutable.
-fn mark_elfs_executable(dir: &Path) {
+pub fn mark_elfs_executable(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
