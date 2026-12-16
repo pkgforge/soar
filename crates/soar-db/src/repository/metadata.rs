@@ -367,20 +367,22 @@ impl MetadataRepository {
         result
     }
 
-    /// Searches packages (case-sensitive LIKE query) using Diesel DSL.
+    /// Searches packages whose name or id contains `pattern`, with case.
+    ///
+    /// `instr` compares characters exactly, where `LIKE` folds ASCII case and
+    /// the columns collate without case. It has no wildcards either.
     pub fn search_case_sensitive(
         conn: &mut SqliteConnection,
         pattern: &str,
         limit: Option<i64>,
     ) -> QueryResult<Vec<Package>> {
-        let like_pattern = format!("%{}%", escape_like(pattern));
-
         let mut query = packages::table
             .filter(
-                packages::pkg_name
-                    .like(&like_pattern)
-                    .escape('\\')
-                    .or(packages::pkg_id.like(&like_pattern).escape('\\')),
+                sql::<diesel::sql_types::Bool>("instr(pkg_name, ")
+                    .bind::<Text, _>(pattern)
+                    .sql(") > 0 OR instr(pkg_id, ")
+                    .bind::<Text, _>(pattern)
+                    .sql(") > 0"),
             )
             .order(packages::pkg_name.asc())
             .into_boxed();

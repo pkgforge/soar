@@ -275,3 +275,56 @@ fn exact_search_matches_the_whole_name_only() {
             .is_empty()
     );
 }
+
+#[test]
+fn case_sensitive_search_matches_case() {
+    let mut db = db_with(&format!(
+        "[{},{}]",
+        entry("ripgrep", ""),
+        entry("RipGrep", "")
+    ));
+    let names = |found: Vec<crate::models::metadata::Package>| {
+        let mut names: Vec<_> = found.into_iter().map(|p| p.pkg_name).collect();
+        names.sort();
+        names
+    };
+
+    let conn = db.conn();
+    assert!(
+        MetadataRepository::search_case_sensitive(conn, "RIPGREP", None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        names(MetadataRepository::search_case_sensitive(conn, "pGr", None).unwrap()),
+        ["RipGrep"]
+    );
+    assert_eq!(
+        names(MetadataRepository::search_case_sensitive(conn, "grep", None).unwrap()),
+        ["ripgrep"]
+    );
+}
+
+#[test]
+fn case_sensitive_search_has_no_wildcards() {
+    let mut db = db_with(&format!(
+        "[{},{},{}]",
+        entry("a_c", ""),
+        entry("abc", ""),
+        entry("a[b]*?%", "")
+    ));
+    let conn = db.conn();
+    for (term, expected) in [
+        ("a_c", "a_c"),
+        ("[b]", "a[b]*?%"),
+        ("*?", "a[b]*?%"),
+        ("%", "a[b]*?%"),
+    ] {
+        let found: Vec<_> = MetadataRepository::search_case_sensitive(conn, term, None)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.pkg_name)
+            .collect();
+        assert_eq!(found, [expected], "{term}");
+    }
+}
