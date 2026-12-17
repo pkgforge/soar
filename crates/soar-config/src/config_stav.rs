@@ -187,6 +187,7 @@ impl Declared {
             }),
             forge_tokens: (!settings.forge_tokens.is_empty()).then_some(settings.forge_tokens),
             system_mode,
+            local_desktop_integration: settings.desktop_integration,
         })
     }
 }

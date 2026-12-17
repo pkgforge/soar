@@ -32,12 +32,18 @@ use soar_utils::{
 };
 use tracing::{debug, warn};
 
-/// Check if a package should have desktop integration (desktop files, icons).
-pub fn has_desktop_integration(package: &Package, config: &Config) -> bool {
-    match package.desktop_integration {
-        Some(false) => false,
-        _ => config.has_desktop_integration(&package.repo_name),
-    }
+/// Whether an install of `package` gets desktop entries and icons.
+///
+/// `setting` is the choice made for the install, with `--no-desktop` or in
+/// `soar.stav`, and it decides when it is set. Otherwise the repository index
+/// can turn them off for the package, and the configuration decides.
+pub fn has_desktop_integration(package: &Package, setting: Option<bool>, config: &Config) -> bool {
+    setting.unwrap_or_else(|| {
+        match package.desktop_integration {
+            Some(false) => false,
+            _ => config.has_desktop_integration(&package.repo_name),
+        }
+    })
 }
 
 /// The hooks and sandbox configuration of each declared package, by name.

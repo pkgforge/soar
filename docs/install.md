@@ -83,6 +83,23 @@ replaces. As at [removal](./remove.md), this does not include entries and icons
 in a subdirectory of the package. In `soar.stav`, set
 `desktop_integration = false` in the block of the package.
 
+Soar uses the first of these rules that applies:
+
+1. A package installed with `--no-desktop`, or with `desktop_integration` in
+   its block, follows that setting.
+2. A package that its repository index marks without desktop integration gets
+   no entries or icons.
+3. A package from a repository follows the `desktop_integration` setting of
+   that repository. This setting comes from
+   [`settings`](./configuration.md#settings) when the repository does not set
+   it.
+4. A package installed from a URL or a local file follows `desktop_integration`
+   in `settings`, and gets entries and icons when it is not set.
+
+An update of a variant that is not the linked one does not take the entries
+of the linked variant because of its own `desktop_integration = true`. For
+such an update, only rules 2 to 4 can turn the entries on.
+
 ### onelf dependency sets
 
 An onelf package can run on a shared dependency set, such as GTK, instead of

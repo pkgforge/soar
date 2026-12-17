@@ -442,3 +442,13 @@ fn the_system_variables_do_not_reach_the_user_tree() {
         );
     });
 }
+
+#[test]
+fn local_installs_get_desktop_integration_unless_the_global_setting_is_off() {
+    let mut config = Config::default_config::<&str>(&[]);
+    config.desktop_integration = None;
+    assert!(config.has_desktop_integration("local"));
+
+    config.desktop_integration = Some(false);
+    assert!(!config.has_desktop_integration("local"));
+}

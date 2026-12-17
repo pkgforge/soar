@@ -180,6 +180,15 @@ repository extra {
 }
 
 #[test]
+fn the_general_desktop_setting_reaches_url_and_local_installs() {
+    let config = settings("settings {\n  desktop_integration = false\n}\n").unwrap();
+    assert!(!config.has_desktop_integration("local"));
+
+    let config = settings("packages = [jq]\n").unwrap();
+    assert!(config.has_desktop_integration("local"));
+}
+
+#[test]
 fn a_repository_that_is_not_built_in_needs_a_url() {
     let err = settings("repository extra {}\n").err().unwrap();
 

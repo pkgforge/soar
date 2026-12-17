@@ -188,6 +188,36 @@ async fn switching_to_an_install_without_desktop_integration_links_no_entry() {
 }
 
 #[tokio::test]
+async fn switching_to_a_url_install_follows_the_global_desktop_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = context(root.path()).config().clone();
+    config.desktop_integration = Some(false);
+    let ctx = SoarContext::new(config, Arc::new(NullSink));
+    add_version(&ctx, root.path(), "local", "1", true);
+    let local = add_version(&ctx, root.path(), "local", "2", true);
+    let dir = root.path().join("packages/local-2");
+    fs::write(
+        dir.join("foo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+    // Linked before the setting was turned off.
+    fs::create_dir_all(root.path().join("desktop")).unwrap();
+    std::os::unix::fs::symlink(
+        dir.join("foo.desktop"),
+        root.path().join("desktop/foo-soar.desktop"),
+    )
+    .unwrap();
+
+    switch_variant(&ctx, local).await.unwrap();
+
+    assert!(
+        fs::symlink_metadata(root.path().join("desktop/foo-soar.desktop")).is_err(),
+        "no desktop entry was expected"
+    );
+}
+
+#[tokio::test]
 async fn switching_to_a_variant_without_a_command_skips_desktop_integration() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
@@ -243,4 +273,25 @@ async fn switching_to_an_install_without_desktop_integration_keeps_its_portable_
         fs::read_link(bin.with_file_name(".foo.config")).unwrap(),
         data.join("foo.config")
     );
+}
+
+#[tokio::test]
+async fn switching_to_a_variant_the_index_lacks_keeps_its_desktop_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    add(&ctx, root.path(), "first", true);
+    let second = add(&ctx, root.path(), "second", true);
+    let dir = root.path().join("packages/second-1");
+    fs::write(
+        dir.join("foo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+    let entry = root.path().join("desktop/foo-soar.desktop");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(dir.join("foo.desktop"), &entry).unwrap();
+
+    switch_variant(&ctx, second).await.unwrap();
+
+    assert_eq!(fs::read_link(&entry).unwrap(), dir.join("foo.desktop"));
 }

@@ -10,8 +10,8 @@ use soar_db::models::types::{PackageFile, PackageProvide};
 use tempfile::{TempDir, tempdir};
 
 use super::{
-    InstalledIndex, NameCounts, create_provide_symlinks, is_installed, mangle_package_symlinks,
-    replaceable_link,
+    InstalledIndex, NameCounts, create_provide_symlinks, has_desktop_integration, is_installed,
+    mangle_package_symlinks, replaceable_link,
 };
 /// One installed package of `name`, recorded under `family`.
 fn installed_as(name: &str, family: Option<&str>, installed: bool) -> InstalledIndex {
@@ -1092,4 +1092,61 @@ fn an_install_whose_only_provide_is_a_directory_fails() {
     let err = link_for_install(&install, &bin, Some(&provides)).unwrap_err();
 
     assert!(err.to_string().contains("no executable found"), "{err}");
+}
+
+/// Whether a package of the repository `extra`, whose setting is `repo`,
+/// gets desktop entries when the index gives it `index` and the request
+/// `setting`.
+fn repository_desktop_integration(
+    repo: Option<bool>,
+    index: Option<bool>,
+    setting: Option<bool>,
+) -> bool {
+    let mut config = soar_config::config::Config::default_config::<&str>(&[]);
+    config.desktop_integration = None;
+    config.repositories = vec![soar_config::repository::Repository {
+        name: "extra".into(),
+        url: "https://example.com/metadata".into(),
+        desktop_integration: repo,
+        pubkey: None,
+        enabled: Some(true),
+        signature_verification: None,
+        sync_interval: None,
+    }];
+    let package = soar_core::database::models::Package {
+        pkg_name: "tool".into(),
+        repo_name: "extra".into(),
+        desktop_integration: index,
+        ..Default::default()
+    };
+    has_desktop_integration(&package, setting, &config)
+}
+
+#[test]
+fn a_repository_package_follows_the_setting_of_its_repository() {
+    assert!(repository_desktop_integration(None, None, None));
+    assert!(!repository_desktop_integration(Some(false), None, None));
+}
+
+#[test]
+fn the_index_turns_off_desktop_entries_that_the_repository_allows() {
+    assert!(!repository_desktop_integration(
+        Some(true),
+        Some(false),
+        None
+    ));
+}
+
+#[test]
+fn the_setting_of_a_package_overrides_its_repository_and_index() {
+    assert!(repository_desktop_integration(
+        Some(false),
+        Some(false),
+        Some(true)
+    ));
+    assert!(!repository_desktop_integration(
+        Some(true),
+        None,
+        Some(false)
+    ));
 }
