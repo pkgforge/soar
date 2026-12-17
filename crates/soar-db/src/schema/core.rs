@@ -22,6 +22,7 @@ diesel::table! {
         update_info -> Nullable<Text>,
         file_stamps -> Nullable<Jsonb>,
         desktop_integration -> Nullable<Bool>,
+        arch_check -> Nullable<Bool>,
     }
 
 }

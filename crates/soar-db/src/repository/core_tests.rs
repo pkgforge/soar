@@ -156,6 +156,7 @@ fn a_resumed_install_records_the_profile_that_finished_it() {
         "/packages/demo-1",
         "default",
         None,
+        None,
     )
     .unwrap()
     .unwrap();

@@ -1197,3 +1197,69 @@ async fn an_update_keeps_a_package_without_desktop_integration() {
     assert_eq!(versions[0].package.version, "2");
     assert_eq!(versions[0].package.desktop_integration, Some(false));
 }
+
+#[tokio::test]
+async fn a_declared_arch_check_reaches_a_repository_update() {
+    use std::fs;
+
+    use crate::install::perform_installation;
+
+    let Some(ctx) = update_fixture("a_declared_arch_check_reaches_a_repository_update") else {
+        return;
+    };
+    let Some(machine) = [62u16, 243]
+        .into_iter()
+        .find(|&m| !soar_utils::elf::host_runs(m))
+    else {
+        return;
+    };
+    fs::create_dir_all(ctx.config().get_bin_path().unwrap()).unwrap();
+    let program = crate::test_http::PROGRAM;
+    let old_url = format!(
+        "http://127.0.0.1:{}/tool",
+        crate::test_http::serve(program.as_bytes().to_vec())
+    );
+    let mut foreign = vec![0u8; 809];
+    foreign[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    foreign[16] = 2;
+    foreign[18..20].copy_from_slice(&machine.to_le_bytes());
+    let new_url = format!(
+        "http://127.0.0.1:{}/tool",
+        crate::test_http::serve(foreign.clone())
+    );
+    fs::write("foreign", &foreign).unwrap();
+    let entries = serde_json::json!([{
+        "pkg_name": "tool", "pkg_family": "a", "version": "2",
+        "description": "fixture", "download_url": new_url,
+        "bsum": soar_utils::hash::calculate_checksum("foreign").unwrap(),
+    }]);
+    fs::write("catalog.json", entries.to_string()).unwrap();
+    fs::write(
+        "packages.stav",
+        "package tool {\n  repo = \"main\"\n  arch_check = false\n}\n",
+    )
+    .unwrap();
+    let old = InstallTarget {
+        package: Package {
+            pkg_name: "tool".to_owned(),
+            repo_name: "main".to_owned(),
+            pkg_family: Some("a".to_owned()),
+            version: "1".to_owned(),
+            download_url: old_url,
+            bsum: Some(soar_utils::hash::hash_string(program)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let initial = perform_installation(&ctx, vec![old], &InstallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(initial.installed.len(), 1, "{:?}", initial.failed);
+
+    let plan = check_updates(&ctx, Some(&["tool".to_owned()]))
+        .await
+        .unwrap();
+    let report = perform_update(&ctx, plan, false, false).await.unwrap();
+
+    assert_eq!(report.updated.len(), 1, "{:?}", report.failed);
+}

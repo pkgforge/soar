@@ -2472,3 +2472,25 @@ async fn a_family_is_not_installed_by_another_family_of_its_version() {
     };
     assert_eq!(targets[0].package.pkg_family.as_deref(), Some("b"));
 }
+
+#[tokio::test]
+async fn a_declaration_without_the_arch_check_installs_without_it() {
+    let fx = fixture(&[entry("1.0", "aa", "foo")]);
+    let mut pkg = declared(None);
+    pkg.arch_check = Some(false);
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert_eq!(diff.to_install[0].1.arch_check, Some(false));
+}
+
+#[tokio::test]
+async fn a_declaration_with_the_arch_check_asks_for_it() {
+    let fx = fixture(&[entry("1.0", "aa", "foo")]);
+    let mut pkg = declared(None);
+    pkg.arch_check = Some(true);
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert_eq!(diff.to_install[0].1.arch_check, Some(true));
+}

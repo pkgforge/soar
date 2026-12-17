@@ -90,6 +90,9 @@ pub struct InstalledPackageWithPortable {
     /// Whether the install gets desktop entries and icons. `None` when the
     /// request did not say, which leaves the decision to soar.
     pub desktop_integration: Option<bool>,
+    /// Whether the install skipped the check that it is built for a machine
+    /// this system runs: `Some(false)` when it did.
+    pub arch_check: Option<bool>,
 }
 
 impl From<(Package, Option<PortablePackage>)> for InstalledPackageWithPortable {
@@ -122,6 +125,7 @@ impl From<(Package, Option<PortablePackage>)> for InstalledPackageWithPortable {
             update_info: pkg.update_info,
             file_stamps: pkg.file_stamps,
             desktop_integration: pkg.desktop_integration,
+            arch_check: pkg.arch_check,
         }
     }
 }
@@ -411,8 +415,8 @@ impl CoreRepository {
 
     /// Updates an installed package after successful installation.
     /// Only updates the record with is_installed=false (the newly created one).
-    /// A resumed install records the profile and desktop integration of the
-    /// attempt that finished it.
+    /// A resumed install records the profile, desktop integration and arch
+    /// check of the attempt that finished it.
     #[allow(clippy::too_many_arguments)]
     pub fn record_installation(
         conn: &mut SqliteConnection,
@@ -427,6 +431,7 @@ impl CoreRepository {
         installed_path: &str,
         profile: &str,
         desktop_integration: Option<bool>,
+        arch_check: Option<bool>,
     ) -> QueryResult<Option<i32>> {
         let provides = provides.map(|v| serde_json::to_value(v).unwrap_or_default());
         diesel::update(
@@ -446,6 +451,7 @@ impl CoreRepository {
             packages::installed_path.eq(installed_path),
             packages::profile.eq(profile),
             packages::desktop_integration.eq(desktop_integration),
+            packages::arch_check.eq(arch_check),
         ))
         .returning(packages::id)
         .get_result(conn)
@@ -625,6 +631,29 @@ impl CoreRepository {
             .filter(packages::is_installed.eq(true))
             .order((packages::unlinked.asc(), packages::id.desc()))
             .select(packages::desktop_integration)
+            .first::<Option<bool>>(conn)
+            .optional()
+            .map(Option::flatten)
+    }
+
+    /// The recorded arch check of the installed copy of a package, the
+    /// linked one first, then the newest. The id and family match as
+    /// elsewhere: none matches only none.
+    pub fn installed_arch_check(
+        conn: &mut SqliteConnection,
+        repo_name: &str,
+        pkg_name: &str,
+        pkg_id: Option<&str>,
+        pkg_family: Option<&str>,
+    ) -> QueryResult<Option<bool>> {
+        packages::table
+            .filter(packages::repo_name.eq(repo_name))
+            .filter(packages::pkg_name.eq(pkg_name))
+            .filter(match_pkg_id(pkg_id))
+            .filter(match_pkg_family(pkg_family))
+            .filter(packages::is_installed.eq(true))
+            .order((packages::unlinked.asc(), packages::id.desc()))
+            .select(packages::arch_check)
             .first::<Option<bool>>(conn)
             .optional()
             .map(Option::flatten)

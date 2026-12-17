@@ -371,6 +371,13 @@ pub enum Commands {
         #[arg(required = false, long)]
         no_verify: bool,
 
+        /// Install a package built for a machine this system does not run
+        ///
+        /// For a system that runs it through an emulator, such as qemu with
+        /// binfmt_misc.
+        #[arg(required = false, long)]
+        no_arch_check: bool,
+
         /// Override package name (for URL installs)
         #[arg(required = false, long)]
         name: Option<String>,

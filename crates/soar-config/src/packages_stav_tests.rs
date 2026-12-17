@@ -431,3 +431,20 @@ fn a_package_block_can_turn_off_desktop_integration() {
     let resolved = config.packages["beeper"].resolve("beeper", None);
     assert_eq!(resolved.desktop_integration, Some(false));
 }
+
+#[test]
+fn a_package_block_can_turn_off_the_arch_check() {
+    let dir = TempDir::new().unwrap();
+    let entry = write(
+        &dir,
+        "soar.stav",
+        "package dostoevsky {\n  url = \"https://example.com/dostoevsky-aarch64.AppImage\"\n  \
+         arch_check = false\n}\n",
+    );
+
+    let config = load(&entry).unwrap();
+
+    assert_eq!(detailed(&config, "dostoevsky").arch_check, Some(false));
+    let resolved = config.packages["dostoevsky"].resolve("dostoevsky", None);
+    assert_eq!(resolved.arch_check, Some(false));
+}
