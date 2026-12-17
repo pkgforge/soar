@@ -1363,6 +1363,7 @@ pub(crate) fn create_install_target(
         build: resolved.build.clone(),
         sandbox: resolved.sandbox.clone(),
         arch_map: resolved.arch_map.clone(),
+        desktop_integration: resolved.desktop_integration,
     }
 }
 
@@ -1400,6 +1401,7 @@ fn create_url_install_target(
         build: resolved.build.clone(),
         sandbox: resolved.sandbox.clone(),
         arch_map: resolved.arch_map.clone(),
+        desktop_integration: resolved.desktop_integration,
     }
 }
 

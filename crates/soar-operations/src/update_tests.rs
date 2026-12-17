@@ -1144,3 +1144,56 @@ async fn a_named_package_that_is_not_installed_is_reported() {
         ["nosuchpkg", "https://example.invalid/none"]
     );
 }
+
+#[tokio::test]
+async fn an_update_keeps_a_package_without_desktop_integration() {
+    use std::fs;
+
+    use crate::{install::perform_installation, switch::list_variants};
+
+    let Some(ctx) = update_fixture("an_update_keeps_a_package_without_desktop_integration") else {
+        return;
+    };
+    fs::create_dir_all(ctx.config().get_bin_path().unwrap()).unwrap();
+    let program = crate::test_http::PROGRAM;
+    let checksum = soar_utils::hash::hash_string(program);
+    let port = crate::test_http::serve(program.as_bytes().to_vec());
+    let url = format!("http://127.0.0.1:{port}/tool");
+    let entries = serde_json::json!([{
+        "pkg_name": "tool", "pkg_family": "a", "version": "2",
+        "description": "fixture", "download_url": url, "bsum": checksum,
+    }]);
+    fs::write("catalog.json", entries.to_string()).unwrap();
+    let old = InstallTarget {
+        package: Package {
+            pkg_name: "tool".to_owned(),
+            repo_name: "main".to_owned(),
+            pkg_family: Some("a".to_owned()),
+            version: "1".to_owned(),
+            download_url: url.clone(),
+            bsum: Some(checksum.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let options = InstallOptions {
+        no_desktop: true,
+        ..Default::default()
+    };
+    let initial = perform_installation(&ctx, vec![old], &options)
+        .await
+        .unwrap();
+    assert_eq!(initial.installed.len(), 1, "{:?}", initial.failed);
+
+    let plan = check_updates(&ctx, Some(&["tool".to_owned()]))
+        .await
+        .unwrap();
+    assert_eq!(plan.updates.len(), 1);
+    let report = perform_update(&ctx, plan, false, false).await.unwrap();
+    assert_eq!(report.updated.len(), 1, "{:?}", report.failed);
+
+    let versions = list_variants(&ctx, "tool").unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].package.version, "2");
+    assert_eq!(versions[0].package.desktop_integration, Some(false));
+}

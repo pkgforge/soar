@@ -342,6 +342,10 @@ pub struct PackageOptions {
     /// Whether to install binary only.
     pub binary_only: Option<bool>,
 
+    /// Whether the package gets desktop entries and icons. `false` leaves
+    /// them out, for an app that registers its own.
+    pub desktop_integration: Option<bool>,
+
     /// Custom architecture name mapping.
     /// Maps standard architecture names (e.g., "x86_64", "aarch64") to custom values
     /// used by the package source (e.g., "amd64", "arm64", "x64").
@@ -408,6 +412,9 @@ pub struct ResolvedPackage {
     )]
     pub install_patterns: Option<Vec<String>>,
     pub binary_only: bool,
+    /// Whether the package gets desktop entries and icons. `None` when the
+    /// declaration does not say, which leaves the decision to soar.
+    pub desktop_integration: Option<bool>,
     pub system: bool,
     pub arch_map: Option<HashMap<String, String>>,
     /// What the lock file records for this package, when its declaration
@@ -462,6 +469,7 @@ impl PackageSpec {
                     portable: None,
                     install_patterns: defaults.and_then(|d| d.install_patterns.clone()),
                     binary_only: defaults.and_then(|d| d.binary_only).unwrap_or(false),
+                    desktop_integration: None,
                     system: defaults.and_then(|d| d.system).unwrap_or(false),
                     arch_map: None,
                     locked: None,
@@ -521,6 +529,7 @@ impl PackageSpec {
                         .binary_only
                         .or_else(|| defaults.and_then(|d| d.binary_only))
                         .unwrap_or(false),
+                    desktop_integration: opts.desktop_integration,
                     system: opts
                         .system
                         .or_else(|| defaults.and_then(|d| d.system))

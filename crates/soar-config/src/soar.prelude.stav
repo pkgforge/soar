@@ -101,6 +101,9 @@ struct Package {
   profile:         Option<Str>
   portable:        Option<Portable>
   binary_only:     Option<Bool>
+  ## `false` gives the package no desktop entries or icons, for an app that
+  ## registers its own.
+  desktop_integration: Option<Bool>
   ## Installs under the system root rather than your own.
   system:          Option<Bool>
 }

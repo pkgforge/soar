@@ -183,6 +183,9 @@ pub struct InstalledPackage {
     pub update_info: Option<String>,
     /// The files the package runs from, as soar left them.
     pub file_stamps: Option<Vec<FileStamp>>,
+    /// Whether the install gets desktop entries and icons, when it was set
+    /// for this package.
+    pub desktop_integration: Option<bool>,
 }
 
 impl InstalledPackage {
@@ -247,6 +250,7 @@ impl From<InstalledPackageWithPortable> for InstalledPackage {
             download_url: pkg.download_url,
             update_info: pkg.update_info,
             file_stamps: pkg.file_stamps,
+            desktop_integration: pkg.desktop_integration,
         }
     }
 }
@@ -281,6 +285,7 @@ impl From<soar_db::repository::core::InstalledPackage> for InstalledPackage {
             download_url: pkg.download_url,
             update_info: pkg.update_info,
             file_stamps: pkg.file_stamps,
+            desktop_integration: pkg.desktop_integration,
         }
     }
 }

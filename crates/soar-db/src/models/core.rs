@@ -33,6 +33,9 @@ pub struct Package {
     pub update_info: Option<String>,
     /// The files the package runs from, as soar left them.
     pub file_stamps: Option<Vec<FileStamp>>,
+    /// Whether the install gets desktop entries and icons, when it was set
+    /// for this package.
+    pub desktop_integration: Option<bool>,
 }
 
 impl Queryable<packages::SqlType, Sqlite> for Package {
@@ -58,6 +61,7 @@ impl Queryable<packages::SqlType, Sqlite> for Package {
         Option<String>,
         Option<String>,
         Option<Value>,
+        Option<bool>,
     );
 
     fn build(row: Self::Row) -> diesel::deserialize::Result<Self> {
@@ -83,6 +87,7 @@ impl Queryable<packages::SqlType, Sqlite> for Package {
             download_url: row.18,
             update_info: row.19,
             file_stamps: json_vec!(row.20),
+            desktop_integration: row.21,
         })
     }
 }
@@ -122,6 +127,9 @@ pub struct NewPackage<'a> {
     pub download_url: Option<&'a str>,
     pub update_info: Option<&'a str>,
     pub file_stamps: Option<Value>,
+    /// Whether the install gets desktop entries and icons. `None` when the
+    /// request did not say, which leaves the decision to soar.
+    pub desktop_integration: Option<bool>,
 }
 
 #[derive(Default, Insertable)]

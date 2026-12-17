@@ -147,7 +147,7 @@ All binaries listed in the package's `provides` field:
 
 ### Desktop entries and icons
 
-Soar removes the desktop entries and icons of the other variants and links those of the selected variant. A variant from a repository gets them only when desktop integration is on for that repository and the package does not turn it off. A variant installed from a URL or a local file gets back the ones it had at install. Soar does not remove the entries and icons that a package keeps in a subdirectory. Such a link stays until the selected variant replaces that same link.
+Soar removes the desktop entries and icons of the other variants and links those of the selected variant. A variant from a repository gets them only when desktop integration is on for that repository and the package does not turn it off. A variant installed from a URL or a local file gets back the ones it had at install. A variant installed with `--no-desktop` gets none. Soar does not remove the entries and icons that a package keeps in a subdirectory. Such a link stays until the selected variant replaces that same link.
 When the desktop entry of the selected variant starts its own command, the
 application menu starts the selected variant:
 

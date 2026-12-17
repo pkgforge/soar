@@ -18,6 +18,9 @@ pub struct InstallOptions {
     pub portable_share: Option<String>,
     pub portable_cache: Option<String>,
     pub binary_only: bool,
+    /// Give the installed packages no desktop entries or icons. Their updates
+    /// keep this.
+    pub no_desktop: bool,
     /// Link local files where they lie instead of copying them.
     pub integrate: bool,
     pub no_verify: bool,

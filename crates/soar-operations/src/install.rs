@@ -28,7 +28,7 @@ use soar_core::{
         local::LocalPackage,
         onelf_sets,
         query::PackageQuery,
-        remove::{make_tree_writable, remove_install_links},
+        remove::{make_tree_writable, remove_desktop_links, remove_install_links},
         update::{remove_old_versions_with, remove_replaced_build},
         url::UrlPackage,
     },
@@ -756,7 +756,10 @@ pub(crate) async fn install_targets(
 
     let mut handles = Vec::new();
 
-    for target in targets {
+    for mut target in targets {
+        if options.no_desktop {
+            target.desktop_integration = Some(false);
+        }
         let permit = semaphore.clone().acquire_owned().await.unwrap();
         let ctx = ctx.clone();
         let db = diesel_db.clone();
@@ -1414,6 +1417,7 @@ async fn install_single_package(
             pkg.pkg_name
         )));
     }
+    let desktop = target.desktop_integration() != Some(false);
     let portable_links = if integrable && (!unlinked || has_desktop_integration(pkg, ctx.config()))
     {
         events.emit(SoarEvent::Installing {
@@ -1432,6 +1436,7 @@ async fn install_single_package(
             portable.config.as_deref(),
             portable.share.as_deref(),
             portable.cache.as_deref(),
+            desktop,
             ctx.config(),
         )
         .await?
@@ -1509,6 +1514,25 @@ async fn install_single_package(
         }
         if let Some(kept_links) = kept_links.as_mut() {
             kept_links.done = true;
+        }
+        // An earlier attempt in this directory, or the install this one
+        // replaces, can have linked entries that now point at files soar did
+        // not adjust, or at nothing.
+        if !desktop {
+            let replaced_dir = replaced
+                .map(|e| Path::new(&e.installed_path))
+                .filter(|dir| !is_same_path(dir, &install_dir));
+            for dir in [Some(install_dir.as_path()), replaced_dir]
+                .into_iter()
+                .flatten()
+            {
+                if let Err(err) = remove_desktop_links(ctx.config(), dir) {
+                    warn!(
+                        "could not remove the desktop entries of {}: {err}",
+                        pkg.pkg_name
+                    );
+                }
+            }
         }
         // Nothing before recording needs man pages or completions. A
         // failed candidate must never displace another package's links.

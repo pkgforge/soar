@@ -765,6 +765,7 @@ pub struct PackageInstaller {
     retire_commands: Option<fn(&Path, &Path)>,
     op_id: OperationId,
     profile: String,
+    desktop_integration: Option<bool>,
 }
 
 /// A zsync feed and the installed copy to rebuild the new artifact from.
@@ -806,9 +807,22 @@ pub struct InstallTarget {
     pub zsync: Option<ZsyncSeed>,
     /// Link a local file where it lies instead of copying it in.
     pub integrate: bool,
+    /// Whether the install gets desktop entries and icons, when the request
+    /// says so.
+    pub desktop_integration: Option<bool>,
 }
 
 impl InstallTarget {
+    /// Whether the install gets desktop entries and icons. A request that
+    /// does not say keeps the setting of the install it replaces.
+    pub fn desktop_integration(&self) -> Option<bool> {
+        self.desktop_integration.or_else(|| {
+            self.existing_install
+                .as_ref()
+                .and_then(|e| e.desktop_integration)
+        })
+    }
+
     /// Check the grants of a post-install hook before replacing files or
     /// recording the install. The hook itself runs only after recording,
     /// when a retry would already consider the package installed.
@@ -930,6 +944,7 @@ impl PackageInstaller {
                 download_url: None,
                 update_info: None,
                 file_stamps: None,
+                desktop_integration: None,
             };
 
             db.with_conn(|conn| CoreRepository::insert(conn, &new_package))?;
@@ -954,6 +969,7 @@ impl PackageInstaller {
             events,
             op_id,
             profile,
+            desktop_integration: target.desktop_integration(),
         })
     }
 
@@ -1755,6 +1771,7 @@ impl PackageInstaller {
                 &installed_date,
                 &installed_path,
                 &self.profile,
+                self.desktop_integration,
             )
         })?;
 

@@ -778,6 +778,8 @@ fn setup_portable_dir_with_config<P: AsRef<Path>, T: PackageExt>(
 /// * `portable_config` - Path for config directory
 /// * `portable_share` - Path for share directory
 /// * `portable_cache` - Path for cache directory
+/// * `desktop` - Whether to link desktop entries and icons. Without it, only
+///   the portable directories are set up
 ///
 /// # Errors
 ///
@@ -793,6 +795,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
     portable_config: Option<&str>,
     portable_share: Option<&str>,
     portable_cache: Option<&str>,
+    desktop: bool,
     config: &soar_config::config::Config,
 ) -> Result<()> {
     integrate_pending_package(
@@ -804,6 +807,7 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
         portable_config,
         portable_share,
         portable_cache,
+        desktop,
         config,
     )
     .await?
@@ -814,6 +818,9 @@ pub async fn integrate_package<P: AsRef<Path>, T: PackageExt>(
 /// Like [`integrate_package`], but keep the portable links reversible until
 /// the caller records the install. An incomplete install can be retried in
 /// the same directory with a different set of portable paths.
+///
+/// Without `desktop`, only the portable directories are set up: the package
+/// gets no desktop entries or icons.
 ///
 /// # Errors
 ///
@@ -828,6 +835,7 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
     portable_config: Option<&str>,
     portable_share: Option<&str>,
     portable_cache: Option<&str>,
+    desktop: bool,
     config: &soar_config::config::Config,
 ) -> Result<PendingPortableLinks> {
     let install_dir = install_dir.as_ref();
@@ -876,7 +884,9 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
         }
         Ok(())
     };
-    walk_dir(install_dir, &mut collect_action)?;
+    if desktop {
+        walk_dir(install_dir, &mut collect_action)?;
+    }
 
     let mut icon_stems: HashSet<String> = HashSet::new();
     for path in &icon_paths {
@@ -922,7 +932,7 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
     trace!(file_type = ?file_type, "detected package format");
     match file_type {
         PackageFormat::AppImage | PackageFormat::RunImage => {
-            if matches!(file_type, PackageFormat::AppImage) {
+            if desktop && matches!(file_type, PackageFormat::AppImage) {
                 trace!("integrating AppImage resources");
                 if let Err(err) = integrate_appimage(
                     install_dir,
@@ -971,7 +981,7 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
                 &mut links,
             )?;
         }
-        PackageFormat::Onelf => {
+        PackageFormat::Onelf if desktop => {
             trace!("integrating onelf resources");
             if let Err(err) = integrate_onelf(
                 install_dir,
