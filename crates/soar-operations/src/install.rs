@@ -754,12 +754,36 @@ pub(crate) async fn install_targets(
         });
     }
 
-    let mut handles = Vec::new();
-
-    for mut target in targets {
+    // Settled before any install starts, so a failed lookup leaves none
+    // running unreported.
+    let mut targets = targets;
+    for target in &mut targets {
         if options.no_desktop {
             target.desktop_integration = Some(false);
+        } else if target.desktop_integration.is_none()
+            && target
+                .existing_install
+                .as_ref()
+                .is_none_or(|e| !e.is_installed)
+        {
+            // Another version of the package replaces no install that it
+            // could take the setting from, but it is still the same app.
+            let pkg = &target.package;
+            target.desktop_integration = diesel_db.with_conn(|conn| {
+                CoreRepository::installed_desktop_integration(
+                    conn,
+                    &pkg.repo_name,
+                    &pkg.pkg_name,
+                    pkg.pkg_id.as_deref(),
+                    pkg.pkg_family.as_deref(),
+                )
+            })?;
         }
+    }
+
+    let mut handles = Vec::new();
+
+    for target in targets {
         let permit = semaphore.clone().acquire_owned().await.unwrap();
         let ctx = ctx.clone();
         let db = diesel_db.clone();

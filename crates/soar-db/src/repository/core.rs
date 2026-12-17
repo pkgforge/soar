@@ -607,6 +607,29 @@ impl CoreRepository {
         Ok(count > 0)
     }
 
+    /// The desktop setting of the installed copy of a package, the linked one
+    /// first, then the newest. The id and family match as elsewhere: none
+    /// matches only none.
+    pub fn installed_desktop_integration(
+        conn: &mut SqliteConnection,
+        repo_name: &str,
+        pkg_name: &str,
+        pkg_id: Option<&str>,
+        pkg_family: Option<&str>,
+    ) -> QueryResult<Option<bool>> {
+        packages::table
+            .filter(packages::repo_name.eq(repo_name))
+            .filter(packages::pkg_name.eq(pkg_name))
+            .filter(match_pkg_id(pkg_id))
+            .filter(match_pkg_family(pkg_family))
+            .filter(packages::is_installed.eq(true))
+            .order((packages::unlinked.asc(), packages::id.desc()))
+            .select(packages::desktop_integration)
+            .first::<Option<bool>>(conn)
+            .optional()
+            .map(Option::flatten)
+    }
+
     /// Deletes pending (is_installed=false) records for a package and returns their paths.
     /// Used to clean up orphaned partial installs before starting a new install.
     pub fn delete_pending_installs(

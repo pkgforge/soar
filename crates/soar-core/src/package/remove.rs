@@ -154,7 +154,7 @@ fn remove_desktop_links_into(
     let mut remove_action = |path: &Path| -> FileSystemResult<()> {
         if path.extension() == Some(&OsString::from("desktop")) && ours(path) {
             trace!("removing desktop file: {}", path.display());
-            let _ = fs::remove_file(path);
+            unlink(path);
         }
         Ok(())
     };
@@ -168,7 +168,7 @@ fn remove_desktop_links_into(
     let mut remove_action = |path: &Path| -> FileSystemResult<()> {
         if ours(path) {
             trace!("removing icon symlink: {}", path.display());
-            let _ = fs::remove_file(path);
+            unlink(path);
         }
         Ok(())
     };
@@ -179,10 +179,20 @@ fn remove_desktop_links_into(
     Ok(())
 }
 
+/// Removes the link at `path`. A failure leaves only a stale entry or icon,
+/// so it is reported and the removal goes on.
+fn unlink(path: &Path) {
+    if let Err(err) = fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!("could not remove {}: {err}", path.display());
+    }
+}
+
 /// Whether `path` has a name soar gives the desktop entries and icons it
 /// links: `<name>-soar.<ext>`.
 fn has_managed_name(path: &Path) -> bool {
-    path.extension().is_some()
+    path.extension().is_some_and(|ext| !ext.is_empty())
         && path
             .file_stem()
             .is_some_and(|stem| stem.to_string_lossy().ends_with("-soar"))

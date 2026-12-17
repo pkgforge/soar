@@ -310,5 +310,6 @@ fn only_a_name_with_the_soar_suffix_and_an_extension_is_managed() {
     assert!(has_managed_name(Path::new("apps/foo-soar.svg")));
     assert!(has_managed_name(Path::new("foo-soar.desktop")));
     assert!(!has_managed_name(Path::new("apps/custom-soar")));
+    assert!(!has_managed_name(Path::new("apps/custom-soar.")));
     assert!(!has_managed_name(Path::new("com.example.Foo.desktop")));
 }
