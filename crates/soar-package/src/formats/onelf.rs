@@ -328,10 +328,13 @@ fn default_entrypoint_name(manifest: &Manifest) -> String {
 /// * `pkg_icon_name` - Managed name of the already-linked icon that matches this
 ///   package, if there is one
 /// * `has_desktop` - Whether a desktop file was already found
+/// * `linked_icon` - Set as soon as it links an icon, so a later failure
+///   cannot hide the link
 ///
 /// # Errors
 ///
 /// Returns [`PackageError`] if extraction or symlink creation fails.
+#[allow(clippy::too_many_arguments)]
 pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
     install_dir: P,
     file_path: P,
@@ -340,6 +343,7 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
     pkg_icon_name: Option<&str>,
     has_desktop: bool,
     config: &soar_config::config::Config,
+    linked_icon: &mut bool,
 ) -> Result<()> {
     if has_icon && has_desktop {
         return Ok(());
@@ -408,8 +412,10 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
             let icon_dest = install_dir.join(format!("{stem}.{ext}"));
             fs::write(&icon_dest, &icon_data)
                 .with_context(|| format!("writing icon to {}", icon_dest.display()))?;
-            symlink_icon_with_mode(install_dir, &icon_dest, pkg_name, config.is_system())?
-                .map(|_| managed_icon_name(pkg_name, stem))
+            let linked =
+                symlink_icon_with_mode(install_dir, &icon_dest, pkg_name, config.is_system())?;
+            *linked_icon |= linked.is_some();
+            linked.map(|_| managed_icon_name(pkg_name, stem))
         } else {
             None
         };
@@ -432,7 +438,9 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
         let icon_dest = install_dir.join(format!("{pkg_name}.{ext}"));
         fs::write(&icon_dest, &icon_data)
             .with_context(|| format!("writing icon to {}", icon_dest.display()))?;
-        symlink_icon_with_mode(install_dir, &icon_dest, pkg_name, config.is_system())?;
+        *linked_icon |=
+            symlink_icon_with_mode(install_dir, &icon_dest, pkg_name, config.is_system())?
+                .is_some();
     }
 
     Ok(())

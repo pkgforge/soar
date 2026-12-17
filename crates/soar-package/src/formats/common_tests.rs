@@ -1,4 +1,8 @@
-use std::{fs, path::Path};
+use std::{
+    fs::{self, File},
+    path::Path,
+    time::SystemTime,
+};
 
 use soar_config::config::Config;
 use tempfile::TempDir;
@@ -445,15 +449,22 @@ fn icon_test_root(test: &str) -> Option<std::path::PathBuf> {
         root.to_str().is_some(),
         "icon test requires a UTF-8 temporary directory: {root:?}"
     );
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
         .arg("--exact")
         .arg(format!("formats::common::tests::{test}"))
         .current_dir(&root)
-        .env(CHILD, test)
         .env("HOME", &root)
         .env("XDG_DATA_HOME", root.join("data"))
-        .status()
-        .unwrap();
+        .env("XDG_CONFIG_HOME", root.join("config"));
+    // Soar takes its paths from these before its config.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("SOAR_") {
+            child.env_remove(name);
+        }
+    }
+    child.env(CHILD, test);
+    let status = child.status().unwrap();
     assert!(status.success(), "{test} failed: {status}");
     // An exact filter that matches zero tests also exits successfully.
     assert!(
@@ -1067,4 +1078,256 @@ fn the_portable_root_is_resolved_only_for_an_option_that_uses_it() {
     setup(home.to_str()).unwrap();
     assert!(dir.path().join("tool.home").is_symlink());
     assert!(setup(Some("")).is_err());
+}
+
+/// The mtimes of the icon theme in `root` before and after integrating
+/// `noteboard` from an install that holds `files`.
+const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+
+/// A plain ELF program with no resources of its own.
+fn elf_stub() -> Vec<u8> {
+    let mut bytes = vec![0; 809];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes
+}
+
+/// An onelf package whose stipplefs payload holds `files`, each named by its
+/// path in the package, with `entrypoint` as its only entrypoint if given.
+fn onelf_package(files: &[(&str, &[u8])], entrypoint: Option<&str>) -> Vec<u8> {
+    use onelf_format::{
+        Block, Entry, EntryKind, EntryPoint, EntryPointFlags, Flags, Footer, Manifest,
+        ManifestHeader, WorkingDir, manifest::manifest_checksum,
+    };
+    use stipplefs::{
+        read::Image,
+        write::{Builder, Node, Options},
+    };
+
+    let mut builder = Builder::new(Options::default()).unwrap();
+    for (i, (_, content)) in files.iter().enumerate() {
+        let node = Node::File {
+            content: content.to_vec(),
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+            link_group: None,
+        };
+        builder.insert(i.to_string().as_bytes(), node).unwrap();
+    }
+    let image = builder.build().unwrap();
+    let image_view = Image::new(image.as_slice(), 0, image.len() as u64).unwrap();
+    let reader = image_view.reader().unwrap();
+
+    let mut strings = b"\0".to_vec();
+    let mut add = |text: &str| {
+        let at = strings.len() as u32;
+        strings.extend_from_slice(text.as_bytes());
+        strings.push(0);
+        at
+    };
+    let mut entries = Vec::new();
+    for (i, (path, content)) in files.iter().enumerate() {
+        let ino = reader.resolve(i.to_string().as_bytes()).unwrap();
+        entries.push(Entry {
+            kind: EntryKind::File,
+            parent: u32::MAX,
+            name: add(path),
+            mode: 0o644,
+            mtime_secs: 0,
+            mtime_nsec: 0,
+            content_hash: [0; 32],
+            blocks: vec![Block {
+                payload_offset: 0,
+                compressed_size: ino.into(),
+                original_size: content.len() as u64,
+                content_hash: [0; 32],
+            }],
+            symlink_target: 0,
+        });
+    }
+    let entrypoints: Vec<EntryPoint> = entrypoint
+        .map(|name| {
+            EntryPoint {
+                name: add(name),
+                target_entry: 0,
+                args: 0,
+                working_dir: WorkingDir::Inherit,
+                flags: EntryPointFlags::empty(),
+            }
+        })
+        .into_iter()
+        .collect();
+    let manifest = Manifest {
+        header: ManifestHeader {
+            version: 3,
+            entry_count: entries.len() as u32,
+            string_table_size: strings.len() as u32,
+            entrypoint_count: entrypoints.len() as u16,
+            default_entrypoint: 0,
+            lib_dir_count: 0,
+            name_offset: 0,
+            package_id: [0; 32],
+            prefix_hash: [0; 32],
+            footer_hash: [0; 32],
+        },
+        entrypoints,
+        entries,
+        lib_dir_offsets: vec![],
+        string_table: strings,
+    };
+    let raw = manifest.serialize().unwrap();
+    let compressed = zstd::bulk::compress(&raw, 3).unwrap();
+
+    let mut package = elf_stub();
+    let payload_offset = package.len() as u64;
+    package.extend_from_slice(&image);
+    let manifest_offset = package.len() as u64;
+    package.extend_from_slice(&compressed);
+    Footer {
+        format_version: 1,
+        flags: Flags::STIPPLE_PAYLOAD,
+        manifest_offset,
+        manifest_compressed: compressed.len() as u64,
+        manifest_original: raw.len() as u64,
+        payload_offset,
+        payload_size: image.len() as u64,
+        dict_offset: 0,
+        dict_size: 0,
+        manifest_checksum: manifest_checksum(&raw).unwrap(),
+    }
+    .write_to(&mut package)
+    .unwrap();
+    package
+}
+
+/// Integrates a package holding `files`, a desktop entry among them written
+/// as bytes that are not UTF-8, and returns the mtime of the icon theme
+/// before and after, and whether the integration succeeded.
+async fn theme_mtime_after_integrating(
+    root: &Path,
+    files: &[&str],
+    bin_bytes: &[u8],
+) -> (SystemTime, SystemTime, bool) {
+    let theme = root.join("data/icons/hicolor");
+    // The size directory exists already, so linking an icon into it leaves
+    // the theme directory as it was.
+    fs::create_dir_all(theme.join("scalable/apps")).unwrap();
+    let long_ago = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    File::open(&theme).unwrap().set_modified(long_ago).unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.desktop_path = Some(root.join("applications").to_string_lossy().into_owned());
+    let install = root.join("packages/noteboard-1.0-aaaaaaaaaaaa");
+    let bin = install.join("noteboard");
+    fs::create_dir_all(&install).unwrap();
+    fs::write(&bin, bin_bytes).unwrap();
+    for file in files {
+        if file.ends_with(".desktop") {
+            fs::write(install.join(file), b"\xff\xfe").unwrap();
+        } else {
+            write_svg(&install.join(file));
+        }
+    }
+
+    let integrated = integrate_pending_package(
+        &install,
+        &Named("noteboard"),
+        Some(&bin),
+        None,
+        None,
+        None,
+        None,
+        None,
+        true,
+        &config,
+    )
+    .await
+    .map(|links| links.keep());
+
+    (
+        long_ago,
+        fs::metadata(&theme).unwrap().modified().unwrap(),
+        integrated.is_ok(),
+    )
+}
+
+#[tokio::test]
+async fn linking_an_icon_marks_the_icon_theme_changed() {
+    let Some(dir) = icon_test_root("linking_an_icon_marks_the_icon_theme_changed") else {
+        return;
+    };
+
+    let (before, after, integrated) =
+        theme_mtime_after_integrating(&dir, &["noteboard.svg"], &elf_stub()).await;
+
+    assert!(integrated);
+    assert!(after > before);
+}
+
+#[tokio::test]
+async fn an_icon_linked_before_a_failure_marks_the_icon_theme_changed() {
+    let Some(dir) = icon_test_root("an_icon_linked_before_a_failure_marks_the_icon_theme_changed")
+    else {
+        return;
+    };
+
+    let (before, after, integrated) =
+        theme_mtime_after_integrating(&dir, &["noteboard.svg", "noteboard.desktop"], &elf_stub())
+            .await;
+
+    assert!(!integrated, "the desktop entry was expected to fail");
+    assert!(after > before);
+}
+
+#[tokio::test]
+async fn an_install_without_an_icon_leaves_the_icon_theme_alone() {
+    let Some(dir) = icon_test_root("an_install_without_an_icon_leaves_the_icon_theme_alone") else {
+        return;
+    };
+
+    let (before, after, integrated) = theme_mtime_after_integrating(&dir, &[], &elf_stub()).await;
+
+    assert!(integrated);
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn an_icon_from_an_onelf_package_marks_the_icon_theme_changed() {
+    let Some(dir) = icon_test_root("an_icon_from_an_onelf_package_marks_the_icon_theme_changed")
+    else {
+        return;
+    };
+    let package = onelf_package(&[(".onelf/icons/default.svg", SVG)], None);
+
+    let (before, after, integrated) = theme_mtime_after_integrating(&dir, &[], &package).await;
+
+    assert!(integrated);
+    assert!(
+        dir.join("data/icons/hicolor/scalable/apps/noteboard-soar.svg")
+            .is_symlink()
+    );
+    assert!(after > before);
+}
+
+#[tokio::test]
+async fn an_onelf_icon_linked_before_a_failed_desktop_entry_marks_the_icon_theme_changed() {
+    let Some(dir) = icon_test_root(
+        "an_onelf_icon_linked_before_a_failed_desktop_entry_marks_the_icon_theme_changed",
+    ) else {
+        return;
+    };
+    let package = onelf_package(
+        &[
+            (".onelf/desktop/default.desktop", b"\xff\xfe"),
+            (".onelf/icons/default.svg", SVG),
+        ],
+        Some("noteboard"),
+    );
+
+    let (before, after, _) = theme_mtime_after_integrating(&dir, &[], &package).await;
+
+    assert!(
+        dir.join("data/icons/hicolor/scalable/apps/noteboard-soar.svg")
+            .is_symlink()
+    );
+    assert!(after > before);
 }
