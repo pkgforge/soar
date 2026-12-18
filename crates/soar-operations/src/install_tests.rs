@@ -2611,14 +2611,18 @@ async fn an_install_that_does_not_say_records_no_desktop_integration() {
     assert_eq!(recorded_desktop_integration(&db, "1.0"), None);
 }
 
-/// A local `tool` that ships a desktop entry. Returns the directory desktop
-/// entries are linked into.
-fn tool_with_desktop_entry(root: &Path) -> (SoarContext, InstallTarget, PathBuf) {
+/// A local `tool` that ships a desktop entry, with the global desktop
+/// setting `global`. Returns the directory desktop entries are linked into.
+fn tool_with_desktop_entry(
+    root: &Path,
+    global: Option<bool>,
+) -> (SoarContext, InstallTarget, PathBuf) {
     let (ctx, mut target) = local_tool(root, "2.0", None);
     let applications = root.join("applications");
     fs::create_dir_all(&applications).unwrap();
     let mut config = ctx.config().clone();
     config.desktop_path = Some(applications.display().to_string());
+    config.desktop_integration = global;
     let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
     target.package.desktop_integration = None;
     target.hooks = Some(soar_config::packages::PackageHooks {
@@ -2632,13 +2636,112 @@ fn tool_with_desktop_entry(root: &Path) -> (SoarContext, InstallTarget, PathBuf)
     (ctx, target, applications)
 }
 
+/// Installs [`tool_with_desktop_entry`] with the package setting `setting`,
+/// and tells whether soar linked its desktop entry.
+async fn links_a_desktop_entry(global: Option<bool>, setting: Option<bool>) -> bool {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target, applications) = tool_with_desktop_entry(root.path(), global);
+    target.desktop_integration = setting;
+
+    install_single_package(
+        &ctx,
+        &target,
+        db,
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Install,
+    )
+    .await
+    .unwrap();
+
+    applications
+        .join("tool-soar.desktop")
+        .symlink_metadata()
+        .is_ok()
+}
+
+#[tokio::test]
+async fn a_local_install_gets_a_desktop_entry_by_default() {
+    assert!(links_a_desktop_entry(None, None).await);
+}
+
+#[tokio::test]
+async fn the_global_setting_turns_off_desktop_entries_of_an_install() {
+    assert!(!links_a_desktop_entry(Some(false), None).await);
+}
+
+#[tokio::test]
+async fn the_setting_of_a_package_overrides_the_global_one() {
+    assert!(links_a_desktop_entry(Some(false), Some(true)).await);
+    assert!(!links_a_desktop_entry(Some(true), Some(false)).await);
+}
+
+#[tokio::test]
+async fn an_update_of_an_unlinked_variant_takes_no_entry_the_configuration_turns_off() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target, applications) = tool_with_desktop_entry(root.path(), Some(false));
+    let old = root.path().join("packages/tool-1.0");
+    fs::create_dir_all(&old).unwrap();
+    let path = old.display().to_string();
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: "tool",
+                version: "1.0",
+                installed_path: &path,
+                installed_date: "2026-12-17 00:00:00",
+                profile: "default",
+                is_installed: true,
+                unlinked: true,
+                desktop_integration: Some(true),
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    target.existing_install = Some(
+        db.with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into(),
+    );
+    assert_eq!(target.desktop_integration(), Some(true));
+
+    install_single_package(
+        &ctx,
+        &target,
+        db,
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Update,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        applications
+            .join("tool-soar.desktop")
+            .symlink_metadata()
+            .is_err()
+    );
+}
+
 /// Installs [`tool_with_desktop_entry`], then installs it again without
 /// desktop integration in place of the first install, from a copy at another
 /// path when `elsewhere`. Tells whether the desktop entry is still linked.
 async fn keeps_the_entry_after_a_reinstall_without_desktop(elsewhere: bool) -> bool {
     let root = tempfile::tempdir().unwrap();
     let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
-    let (ctx, mut target, applications) = tool_with_desktop_entry(root.path());
+    let (ctx, mut target, applications) = tool_with_desktop_entry(root.path(), None);
     let install = |target: InstallTarget| {
         let (ctx, db) = (&ctx, db.clone());
         async move {

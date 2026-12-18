@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, MutexGuard},
 };
 
 use soar_config::{
@@ -18,10 +18,6 @@ use tempfile::TempDir;
 use super::*;
 use crate::test_http::{serve, serve_with_head};
 
-/// Repository paths are read from the global configuration, and the stav
-/// interfaces from the environment, so the tests that set them take turns.
-static GLOBAL_CONFIG: Mutex<()> = Mutex::new(());
-
 const REPO: &str = "main";
 
 struct Fixture {
@@ -33,8 +29,8 @@ struct Fixture {
 /// A context whose every path lies in a temporary directory, with one
 /// repository that lists `entries` and is never synced.
 fn fixture(entries: &[String]) -> Fixture {
-    let turn = GLOBAL_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     let root = TempDir::new().unwrap();
+    let turn = crate::test_env::data_home(&root.path().join("data"));
     let path = |name: &str| root.path().join(name).display().to_string();
 
     let mut config = Config::default_config(&["none"]);
@@ -63,9 +59,6 @@ fn fixture(entries: &[String]) -> Fixture {
         },
     );
     *CONFIG.write().unwrap() = Some(config.clone());
-    // SAFETY: test-only, and taken in turns with the other fixtures by
-    // `GLOBAL_CONFIG`. Loading the metadata writes the stav interfaces there.
-    unsafe { std::env::set_var("XDG_DATA_HOME", path("data")) };
 
     fs::create_dir_all(root.path().join("bin")).unwrap();
     let repo_dir = root.path().join("repos").join(REPO);

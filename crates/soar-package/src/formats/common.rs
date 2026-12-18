@@ -710,12 +710,15 @@ fn setup_portable_dir_with_config<P: AsRef<Path>, T: PackageExt>(
     // one the family has to stand in, or two packages sharing a name would
     // share a portable directory. Neither is trusted to be a single path
     // component: both come from metadata, and one holding `..` would put the
-    // directory outside the portable root.
-    let portable_dir_base = config.get_portable_dirs()?.join(portable_dir_name(
-        package.pkg_name(),
-        package.pkg_id(),
-        package.pkg_family(),
-    ));
+    // directory outside the portable root. The root can name an unset
+    // variable, so it is resolved only for an option that uses it.
+    let portable_dir_base = || -> Result<PathBuf> {
+        Ok(config.get_portable_dirs()?.join(portable_dir_name(
+            package.pkg_name(),
+            package.pkg_id(),
+            package.pkg_family(),
+        )))
+    };
     let bin_path = bin_path.as_ref();
 
     let pkg_name = package.pkg_name();
@@ -749,11 +752,11 @@ fn setup_portable_dir_with_config<P: AsRef<Path>, T: PackageExt>(
     ] {
         if let Some(val) = opt {
             let base = if val.is_empty() {
-                &portable_dir_base
+                portable_dir_base()?
             } else {
-                Path::new(val)
+                PathBuf::from(val)
             };
-            links.create(base, target, pkg_name, kind)?;
+            links.create(&base, target, pkg_name, kind)?;
         }
     }
 

@@ -1032,3 +1032,39 @@ async fn without_desktop_integration_only_portable_dirs_are_set_up() {
         data.join("desktop.home")
     );
 }
+
+#[test]
+fn the_portable_root_is_resolved_only_for_an_option_that_uses_it() {
+    // The environment names the portable root before the configuration.
+    if ["SOAR_PORTABLE_DIRS", "SOAR_TEST_UNSET_PORTABLE_ROOT"]
+        .iter()
+        .any(|var| std::env::var_os(var).is_some())
+    {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.portable_dirs = Some("$SOAR_TEST_UNSET_PORTABLE_ROOT/portable".into());
+    assert!(config.get_portable_dirs().is_err());
+    let home = dir.path().join("home");
+    let setup = |portable_home: Option<&str>| {
+        let mut links = super::PendingPortableLinks::default();
+        super::setup_portable_dir_with_config(
+            dir.path().join("tool"),
+            &TestPackage,
+            None,
+            portable_home,
+            None,
+            None,
+            None,
+            &config,
+            &mut links,
+        )
+        .map(|()| links.keep())
+    };
+
+    setup(None).unwrap();
+    setup(home.to_str()).unwrap();
+    assert!(dir.path().join("tool.home").is_symlink());
+    assert!(setup(Some("")).is_err());
+}

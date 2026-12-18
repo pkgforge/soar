@@ -4,7 +4,7 @@ use soar_core::{
     SoarResult,
     database::models::{InstalledPackage, Package},
     error::SoarError,
-    package::remove::remove_install_links,
+    package::remove::{remove_desktop_links, remove_install_links},
 };
 use soar_db::repository::{
     core::{CoreRepository, SortDirection},
@@ -115,8 +115,14 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
 
     let actual_bin = symlinks.first().map(|(src, _)| src.as_path());
 
-    let integrate = selected_package.desktop_integration != Some(false)
-        && (selected_package.repo_name == "local" || {
+    // An install from a URL or a local file has no entry in an index. A
+    // package the index no longer has is not known to be off.
+    let integrate = match selected_package.desktop_integration {
+        Some(setting) => Some(setting),
+        None if selected_package.repo_name == "local" => {
+            Some(config.has_desktop_integration("local"))
+        }
+        None => {
             let metadata_mgr = ctx.metadata_manager().await?;
             let pkg: Vec<Package> = metadata_mgr
                 .query_repo(&selected_package.repo_name, |conn| {
@@ -138,8 +144,26 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
                     package
                 })
                 .collect();
-            !pkg.is_empty() && pkg.iter().all(|p| has_desktop_integration(p, config))
-        });
+            (!pkg.is_empty()).then(|| pkg.iter().all(|p| has_desktop_integration(p, None, config)))
+        }
+    };
+
+    // The selected variant can keep entries from before a setting turned
+    // them off. An index entry found by name alone can be another package's,
+    // so only the install's own setting or the configuration removes them.
+    // A repository that is no longer configured has no setting.
+    let repo_name = selected_package.repo_name.as_str();
+    let configured = repo_name == "local"
+        || config.desktop_integration.is_some()
+        || config.get_repository(repo_name).is_some();
+    let turned_off = match selected_package.desktop_integration {
+        Some(setting) => !setting,
+        None => configured && !config.has_desktop_integration(repo_name),
+    };
+    if turned_off {
+        remove_desktop_links(config, &install_dir)?;
+    }
+    let integrate = integrate.unwrap_or(false);
 
     let installed_pkg: InstalledPackage = selected_package.into();
 

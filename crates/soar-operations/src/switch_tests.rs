@@ -6,15 +6,45 @@ use soar_events::NullSink;
 
 use super::*;
 
-fn context(root: &Path) -> SoarContext {
+/// A context with its paths under `root`. It holds the turn of the tests
+/// that change the environment, since loading the metadata writes the stav
+/// interfaces into the data directory.
+struct Context {
+    ctx: SoarContext,
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for Context {
+    type Target = SoarContext;
+
+    fn deref(&self) -> &SoarContext {
+        &self.ctx
+    }
+}
+
+fn context(root: &Path) -> Context {
+    context_with(root, |_| {})
+}
+
+fn context_with(root: &Path, edit: impl FnOnce(&mut Config)) -> Context {
+    let turn = crate::test_env::data_home(&root.join("data"));
     let mut config = Config::default_config::<&str>(&[]);
     config.db_path = Some(root.join("db").display().to_string());
     config.bin_path = Some(root.join("bin").display().to_string());
     config.repositories_path = Some(root.join("repos").display().to_string());
     config.repositories = Vec::new();
     config.desktop_path = Some(root.join("desktop").display().to_string());
+    edit(&mut config);
+    // An environment override must never redirect fixture writes out of
+    // the temporary directory.
+    assert_eq!(config.get_db_path().unwrap(), root.join("db"));
+    assert_eq!(config.get_bin_path().unwrap(), root.join("bin"));
+    assert_eq!(config.get_desktop_path().unwrap(), root.join("desktop"));
     fs::create_dir_all(root.join("bin")).unwrap();
-    SoarContext::new(config, Arc::new(NullSink))
+    Context {
+        ctx: SoarContext::new(config, Arc::new(NullSink)),
+        _turn: turn,
+    }
 }
 
 fn add(ctx: &SoarContext, root: &Path, repo: &str, installed: bool) -> u64 {
@@ -188,6 +218,36 @@ async fn switching_to_an_install_without_desktop_integration_links_no_entry() {
 }
 
 #[tokio::test]
+async fn switching_to_a_url_install_follows_the_global_desktop_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context_with(root.path(), |config| {
+        config.desktop_integration = Some(false);
+    });
+    add_version(&ctx, root.path(), "local", "1", true);
+    let local = add_version(&ctx, root.path(), "local", "2", true);
+    let dir = root.path().join("packages/local-2");
+    fs::write(
+        dir.join("foo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+    // Linked before the setting was turned off.
+    fs::create_dir_all(root.path().join("desktop")).unwrap();
+    std::os::unix::fs::symlink(
+        dir.join("foo.desktop"),
+        root.path().join("desktop/foo-soar.desktop"),
+    )
+    .unwrap();
+
+    switch_variant(&ctx, local).await.unwrap();
+
+    assert!(
+        fs::symlink_metadata(root.path().join("desktop/foo-soar.desktop")).is_err(),
+        "no desktop entry was expected"
+    );
+}
+
+#[tokio::test]
 async fn switching_to_a_variant_without_a_command_skips_desktop_integration() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
@@ -243,4 +303,50 @@ async fn switching_to_an_install_without_desktop_integration_keeps_its_portable_
         fs::read_link(bin.with_file_name(".foo.config")).unwrap(),
         data.join("foo.config")
     );
+}
+
+#[tokio::test]
+async fn switching_to_a_variant_the_index_lacks_keeps_its_desktop_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    add(&ctx, root.path(), "first", true);
+    let second = add(&ctx, root.path(), "second", true);
+    let dir = root.path().join("packages/second-1");
+    fs::write(
+        dir.join("foo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+    let entry = root.path().join("desktop/foo-soar.desktop");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(dir.join("foo.desktop"), &entry).unwrap();
+
+    switch_variant(&ctx, second).await.unwrap();
+
+    assert_eq!(fs::read_link(&entry).unwrap(), dir.join("foo.desktop"));
+}
+
+#[tokio::test]
+async fn switching_to_a_variant_the_index_lacks_removes_entries_the_settings_turn_off() {
+    let root = tempfile::tempdir().unwrap();
+    // A configured repository would be synced into the global repositories
+    // path, so the setting comes from `settings` instead.
+    let ctx = context_with(root.path(), |config| {
+        config.desktop_integration = Some(false);
+    });
+    add(&ctx, root.path(), "first", true);
+    let second = add(&ctx, root.path(), "second", true);
+    let dir = root.path().join("packages/second-1");
+    fs::write(
+        dir.join("foo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+    let entry = root.path().join("desktop/foo-soar.desktop");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(dir.join("foo.desktop"), &entry).unwrap();
+
+    switch_variant(&ctx, second).await.unwrap();
+
+    assert!(fs::symlink_metadata(&entry).is_err());
 }

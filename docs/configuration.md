@@ -76,7 +76,7 @@ The `settings` block holds how soar works. Each field shows its default.
 | `search_limit` | Integer, 1 or more | `20` | How many results a search shows |
 | `sync_interval` | String | `"3h"` | How long repository metadata stays fresh. A repository can set its own |
 | `verify_signatures` | Boolean | not set | Whether repository metadata must be signed. A repository can set its own |
-| `desktop_integration` | Boolean | not set | Whether packages get desktop entries and icons. A repository can set its own |
+| `desktop_integration` | Boolean | not set | Whether packages get desktop entries and icons. A repository can set its own. Packages installed from a URL or a local file follow this value. See [What an Install Links](./install.md#what-an-install-links) |
 | `completions` | List of `bash`, `zsh`, `fish` | auto | The shells to link package completions for. Defaults to those whose completion directory exists |
 | `paths` | Block | | Where soar keeps its files, below |
 | `display` | Block | | How soar shows its output, below |

@@ -1441,9 +1441,12 @@ async fn install_single_package(
             pkg.pkg_name
         )));
     }
-    let desktop = target.desktop_integration() != Some(false);
-    let portable_links = if integrable && (!unlinked || has_desktop_integration(pkg, ctx.config()))
-    {
+    // A variant that is not linked takes the desktop entry of the linked one
+    // only when the configuration gives one, as before a package could ask
+    // for its own. Turning it off still counts.
+    let setting = target.desktop_integration().filter(|&on| !unlinked || !on);
+    let desktop = has_desktop_integration(pkg, setting, ctx.config());
+    let portable_links = if integrable && (desktop || portable != PortableConfig::default()) {
         events.emit(SoarEvent::Installing {
             op_id,
             pkg_name: pkg.pkg_name.clone(),

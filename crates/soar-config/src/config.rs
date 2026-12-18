@@ -141,6 +141,13 @@ pub struct Config {
     #[serde(skip)]
     #[documented(skip)]
     pub system_mode: bool,
+
+    /// Whether a package from no repository, such as a URL or local file
+    /// install, gets desktop entries and icons. `soar.stav` sets it from
+    /// `settings`, where the global value is a default and not an override.
+    #[serde(skip)]
+    #[documented(skip)]
+    pub local_desktop_integration: Option<bool>,
 }
 
 pub static CONFIG: LazyLock<RwLock<Option<Config>>> = LazyLock::new(|| RwLock::new(None));
@@ -389,6 +396,7 @@ impl Config {
             display: None,
             forge_tokens: None,
             system_mode: is_system_mode(),
+            local_desktop_integration: None,
         }
     }
 
@@ -480,6 +488,7 @@ impl Config {
             display: None,
             forge_tokens: None,
             system_mode,
+            local_desktop_integration: None,
         }
     }
 
@@ -728,9 +737,17 @@ impl Config {
             .find(|repo| repo.name == repo_name && repo.is_enabled())
     }
 
+    /// Whether packages from `repo_name` get desktop entries and icons. The
+    /// global override decides for every repository when it is set. A
+    /// package installed from a URL or a local file is in the `local`
+    /// repository, which has no setting of its own and gets them unless
+    /// [`Self::local_desktop_integration`] says otherwise.
     pub fn has_desktop_integration(&self, repo_name: &str) -> bool {
         if let Some(global_override) = self.desktop_integration {
             return global_override;
+        }
+        if repo_name == "local" {
+            return self.local_desktop_integration.unwrap_or(true);
         }
         self.get_repository(repo_name)
             .is_some_and(|repo| repo.desktop_integration.unwrap_or(true))
