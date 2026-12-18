@@ -1035,6 +1035,13 @@ async fn without_desktop_integration_only_portable_dirs_are_set_up() {
 
 #[test]
 fn the_portable_root_is_resolved_only_for_an_option_that_uses_it() {
+    // The environment names the portable root before the configuration.
+    if ["SOAR_PORTABLE_DIRS", "SOAR_TEST_UNSET_PORTABLE_ROOT"]
+        .iter()
+        .any(|var| std::env::var_os(var).is_some())
+    {
+        return;
+    }
     let dir = TempDir::new().unwrap();
     let mut config = Config::default_config::<&str>(&[]);
     config.portable_dirs = Some("$SOAR_TEST_UNSET_PORTABLE_ROOT/portable".into());

@@ -35,6 +35,11 @@ fn context_with(root: &Path, edit: impl FnOnce(&mut Config)) -> Context {
     config.repositories = Vec::new();
     config.desktop_path = Some(root.join("desktop").display().to_string());
     edit(&mut config);
+    // An environment override must never redirect fixture writes out of
+    // the temporary directory.
+    assert_eq!(config.get_db_path().unwrap(), root.join("db"));
+    assert_eq!(config.get_bin_path().unwrap(), root.join("bin"));
+    assert_eq!(config.get_desktop_path().unwrap(), root.join("desktop"));
     fs::create_dir_all(root.join("bin")).unwrap();
     Context {
         ctx: SoarContext::new(config, Arc::new(NullSink)),
