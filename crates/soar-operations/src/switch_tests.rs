@@ -6,15 +6,40 @@ use soar_events::NullSink;
 
 use super::*;
 
-fn context(root: &Path) -> SoarContext {
+/// A context with its paths under `root`. It holds the turn of the tests
+/// that change the environment, since loading the metadata writes the stav
+/// interfaces into the data directory.
+struct Context {
+    ctx: SoarContext,
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for Context {
+    type Target = SoarContext;
+
+    fn deref(&self) -> &SoarContext {
+        &self.ctx
+    }
+}
+
+fn context(root: &Path) -> Context {
+    context_with(root, |_| {})
+}
+
+fn context_with(root: &Path, edit: impl FnOnce(&mut Config)) -> Context {
+    let turn = crate::test_env::data_home(&root.join("data"));
     let mut config = Config::default_config::<&str>(&[]);
     config.db_path = Some(root.join("db").display().to_string());
     config.bin_path = Some(root.join("bin").display().to_string());
     config.repositories_path = Some(root.join("repos").display().to_string());
     config.repositories = Vec::new();
     config.desktop_path = Some(root.join("desktop").display().to_string());
+    edit(&mut config);
     fs::create_dir_all(root.join("bin")).unwrap();
-    SoarContext::new(config, Arc::new(NullSink))
+    Context {
+        ctx: SoarContext::new(config, Arc::new(NullSink)),
+        _turn: turn,
+    }
 }
 
 fn add(ctx: &SoarContext, root: &Path, repo: &str, installed: bool) -> u64 {
@@ -190,9 +215,9 @@ async fn switching_to_an_install_without_desktop_integration_links_no_entry() {
 #[tokio::test]
 async fn switching_to_a_url_install_follows_the_global_desktop_setting() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = context(root.path()).config().clone();
-    config.desktop_integration = Some(false);
-    let ctx = SoarContext::new(config, Arc::new(NullSink));
+    let ctx = context_with(root.path(), |config| {
+        config.desktop_integration = Some(false);
+    });
     add_version(&ctx, root.path(), "local", "1", true);
     let local = add_version(&ctx, root.path(), "local", "2", true);
     let dir = root.path().join("packages/local-2");
@@ -299,11 +324,11 @@ async fn switching_to_a_variant_the_index_lacks_keeps_its_desktop_entry() {
 #[tokio::test]
 async fn switching_to_a_variant_the_index_lacks_removes_entries_the_settings_turn_off() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = context(root.path()).config().clone();
     // A configured repository would be synced into the global repositories
     // path, so the setting comes from `settings` instead.
-    config.desktop_integration = Some(false);
-    let ctx = SoarContext::new(config, Arc::new(NullSink));
+    let ctx = context_with(root.path(), |config| {
+        config.desktop_integration = Some(false);
+    });
     add(&ctx, root.path(), "first", true);
     let second = add(&ctx, root.path(), "second", true);
     let dir = root.path().join("packages/second-1");
