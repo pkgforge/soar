@@ -77,10 +77,7 @@ leaves other icon links alone.
 Some apps add their own desktop entry when they start, and the desktop then
 shows the app twice. To install such an app without a desktop entry or icon
 from soar, pass `--no-desktop`. Updates of the package, installs of its
-other versions and [`soar use`](./use.md) keep this setting. An install with this setting removes
-the desktop entries and icons that soar linked for the install that it
-replaces. As at [removal](./remove.md), this does not include entries and icons
-in a subdirectory of the package. In `soar.stav`, set
+other versions and [`soar use`](./use.md) keep this setting. In `soar.stav`, set
 `desktop_integration = false` in the block of the package.
 
 Soar uses the first of these rules that applies:
@@ -95,6 +92,12 @@ Soar uses the first of these rules that applies:
    it.
 4. A package installed from a URL or a local file follows `desktop_integration`
    in `settings`, and gets entries and icons when it is not set.
+
+When these rules give no entries or icons, the install also removes the ones
+that soar linked for the install that it replaces. Thus an update or a
+reinstall removes them after a setting turns them off. As at
+[removal](./remove.md), this does not include entries and icons in a
+subdirectory of the package.
 
 An update of a variant that is not the linked one does not take the entries
 of the linked variant because of its own `desktop_integration = true`. For

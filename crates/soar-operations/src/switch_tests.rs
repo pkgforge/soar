@@ -295,3 +295,34 @@ async fn switching_to_a_variant_the_index_lacks_keeps_its_desktop_entry() {
 
     assert_eq!(fs::read_link(&entry).unwrap(), dir.join("foo.desktop"));
 }
+
+#[tokio::test]
+async fn switching_to_a_variant_the_index_lacks_removes_entries_its_repository_turns_off() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = context(root.path()).config().clone();
+    config.repositories = vec![soar_config::repository::Repository {
+        name: "second".into(),
+        url: "https://example.com/metadata".into(),
+        desktop_integration: Some(false),
+        pubkey: None,
+        enabled: Some(true),
+        signature_verification: None,
+        sync_interval: None,
+    }];
+    let ctx = SoarContext::new(config, Arc::new(NullSink));
+    add(&ctx, root.path(), "first", true);
+    let second = add(&ctx, root.path(), "second", true);
+    let dir = root.path().join("packages/second-1");
+    fs::write(
+        dir.join("foo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+    let entry = root.path().join("desktop/foo-soar.desktop");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(dir.join("foo.desktop"), &entry).unwrap();
+
+    switch_variant(&ctx, second).await.unwrap();
+
+    assert!(fs::symlink_metadata(&entry).is_err());
+}

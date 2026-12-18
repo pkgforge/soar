@@ -151,11 +151,16 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
     // The selected variant can keep entries from before a setting turned
     // them off. An index entry found by name alone can be another package's,
     // so only the install's own setting or the configuration removes them.
+    // A repository that is no longer configured has no setting.
+    let repo_name = selected_package.repo_name.as_str();
+    let configured = repo_name == "local"
+        || config.desktop_integration.is_some()
+        || config.get_repository(repo_name).is_some();
     let turned_off = match selected_package.desktop_integration {
         Some(setting) => !setting,
-        None => !config.has_desktop_integration(&selected_package.repo_name),
+        None => configured && !config.has_desktop_integration(repo_name),
     };
-    if integrate == Some(false) && turned_off {
+    if turned_off {
         remove_desktop_links(config, &install_dir)?;
     }
     let integrate = integrate.unwrap_or(false);
