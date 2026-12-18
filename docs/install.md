@@ -103,6 +103,12 @@ An update of a variant that is not the linked one does not take the entries
 of the linked variant because of its own `desktop_integration = true`. For
 such an update, only rules 2 to 4 can turn the entries on.
 
+After it links or removes an icon, Soar updates the modification time of the
+`hicolor` directory, which tells GNOME Shell and GTK to read the icons again.
+They then also stop using an `icon-theme.cache` in that directory, since it is
+older than the directory. Thus the app shows its icon the next time they read
+the theme, without a restart of the shell.
+
 ### onelf dependency sets
 
 An onelf package can run on a shared dependency set, such as GTK, instead of

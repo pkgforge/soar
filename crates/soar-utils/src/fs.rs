@@ -8,12 +8,13 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 use nix::{
     dir::Dir,
     errno::Errno,
-    fcntl::{OFlag, openat},
+    fcntl::{Flock, FlockArg, OFlag, openat},
     sys::stat::{Mode, SFlag, fchmod, fstat},
     unistd::{UnlinkatFlags, unlinkat},
 };
@@ -1024,6 +1025,54 @@ pub fn is_elf<P: AsRef<Path>>(path: P) -> bool {
         .ok()
         .map(|magic| magic == [0x7f, 0x45, 0x4c, 0x46])
         .unwrap_or(false)
+}
+
+/// Tells icon lookups that the icon theme in `theme_dir` has changed, as
+/// `xdg-icon-resource` does.
+///
+/// GNOME Shell and GTK rescan a theme only when the mtime of its directory
+/// changes, and they use an `icon-theme.cache` only while it is at least as
+/// new as the directory. Both compare whole seconds, so the mtime is set to
+/// now or, if later, to the second after the previous mtime and after the
+/// cache. That marks the theme changed even twice in one second, and retires
+/// a cache that does not list a new icon, so lookups read the directory. No
+/// external tool is run. The refresh is best effort, since a missed one costs
+/// a stale icon and not an install.
+///
+/// `before` is the mtime of the directory before the change, when the change
+/// can have reset it, such as by creating a size directory.
+pub fn refresh_icon_theme(theme_dir: &Path, before: Option<SystemTime>) {
+    let Ok(dir) = File::open(theme_dir) else {
+        return;
+    };
+    // Held while the mtime is read and set, so a slower refresh in another
+    // thread or process cannot set an older second over a newer one.
+    let locked = Flock::lock(dir, FlockArg::LockExclusive);
+    let dir: &File = match &locked {
+        Ok(lock) => lock,
+        Err((dir, _)) => dir,
+    };
+    let after = |path: &Path| {
+        fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(next_second)
+    };
+    let mtime = [
+        after(theme_dir),
+        after(&theme_dir.join("icon-theme.cache")),
+        before.and_then(next_second),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(SystemTime::now(), SystemTime::max);
+    let _ = dir.set_modified(mtime);
+}
+
+/// The start of the whole second after `time`, when it can be represented.
+fn next_second(time: SystemTime) -> Option<SystemTime> {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(since.as_secs().checked_add(1)?))
 }
 
 #[cfg(test)]

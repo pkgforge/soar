@@ -10,7 +10,7 @@ use tempfile::tempdir;
 
 use super::{
     has_managed_name, owning_profile, path_inside_packages, remove_command_links,
-    remove_desktop_links, remove_provide_symlinks,
+    remove_desktop_links, remove_install_links, remove_provide_symlinks,
 };
 
 #[test]
@@ -312,4 +312,71 @@ fn only_a_name_with_the_soar_suffix_and_an_extension_is_managed() {
     assert!(!has_managed_name(Path::new("apps/custom-soar")));
     assert!(!has_managed_name(Path::new("apps/custom-soar.")));
     assert!(!has_managed_name(Path::new("com.example.Foo.desktop")));
+}
+
+/// Runs `test` in a child process whose XDG_DATA_HOME is a fresh directory,
+/// and returns that directory inside the child. Other tests can read
+/// XDG_DATA_HOME in parallel.
+fn icon_test_root(test: &str) -> Option<std::path::PathBuf> {
+    const CHILD: &str = "SOAR_TEST_ICON_CASE";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(
+            soar_utils::path::icons_dir(false),
+            root.join("data/icons/hicolor")
+        );
+        return Some(root);
+    }
+
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .arg("--exact")
+        .arg(format!("package::remove::tests::{test}"))
+        .current_dir(&root)
+        .env("HOME", &root)
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CONFIG_HOME", root.join("config"));
+    // Soar takes its paths from these before its config.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("SOAR_") {
+            child.env_remove(name);
+        }
+    }
+    child.env(CHILD, test);
+    let status = child.status().unwrap();
+    assert!(status.success(), "{test} failed: {status}");
+    // An exact filter that matches zero tests also exits successfully.
+    assert!(root.join("ran").exists(), "{test} did not run");
+    None
+}
+
+#[test]
+fn removing_an_icon_marks_the_icon_theme_changed() {
+    let Some(root) = icon_test_root("removing_an_icon_marks_the_icon_theme_changed") else {
+        return;
+    };
+    fs::write(root.join("ran"), "").unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    config.bin_path = Some(root.join("bin").display().to_string());
+    config.desktop_path = Some(root.join("applications").display().to_string());
+    let theme = root.join("data/icons/hicolor");
+    let apps = theme.join("scalable/apps");
+    fs::create_dir_all(&apps).unwrap();
+    let install = root.join("packages/tool-1.0-aaaaaaaaaaaa");
+    let other = root.join("packages/other-1.0-aaaaaaaaaaaa");
+    fs::create_dir_all(&install).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    File::create(install.join("tool.svg")).unwrap();
+    symlink(install.join("tool.svg"), apps.join("tool-soar.svg")).unwrap();
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    File::open(&theme).unwrap().set_modified(long_ago).unwrap();
+
+    remove_install_links(&config, &other, None).unwrap();
+    assert_eq!(fs::metadata(&theme).unwrap().modified().unwrap(), long_ago);
+
+    remove_install_links(&config, &install, None).unwrap();
+    assert!(apps.join("tool-soar.svg").symlink_metadata().is_err());
+    assert!(fs::metadata(&theme).unwrap().modified().unwrap() > long_ago);
 }

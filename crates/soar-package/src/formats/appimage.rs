@@ -7,7 +7,7 @@ use squishy::appimage::{AppImage, AppImageEntryKind};
 
 use super::{
     PNG_MAGIC_BYTES,
-    common::{symlink_desktop_with_config, symlink_icon_with_mode},
+    common::{link_icon, symlink_desktop_with_config},
 };
 use crate::{
     error::{ErrorContext, Result},
@@ -28,10 +28,13 @@ use crate::{
 /// * `pkg_icon_name` - Managed name of the already-linked icon that matches this
 ///   package, if there is one
 /// * `has_desktop` - Whether a desktop file was already found
+/// * `linked_icon` - Set as soon as it links an icon, so a later failure
+///   cannot hide the link
 ///
 /// # Errors
 ///
 /// Returns [`crate::error::PackageError`] if extraction or symlink creation fails.
+#[allow(clippy::too_many_arguments)]
 pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
     install_dir: P,
     file_path: P,
@@ -40,6 +43,7 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
     pkg_icon_name: Option<&str>,
     has_desktop: bool,
     config: &soar_config::config::Config,
+    linked_icon: &mut bool,
 ) -> Result<()> {
     if has_icon && has_desktop {
         return Ok(());
@@ -84,7 +88,14 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
         fs::rename(&dest, &final_path)
             .with_context(|| format!("renaming from {dest} to {final_path}"))?;
 
-        if symlink_icon_with_mode(install_dir, &final_path, pkg_name, config.is_system())?.is_some()
+        if link_icon(
+            install_dir,
+            Path::new(&final_path),
+            pkg_name,
+            config.is_system(),
+            linked_icon,
+        )?
+        .is_some()
         {
             icon_name = Some(pkg_name);
         }

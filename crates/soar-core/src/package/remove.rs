@@ -12,7 +12,7 @@ use soar_config::{
 use soar_db::{models::types::PackageProvide, repository::core::CoreRepository};
 use soar_utils::{
     error::FileSystemResult,
-    fs::{remove_contained_dir, walk_dir},
+    fs::{refresh_icon_theme, remove_contained_dir, walk_dir},
 };
 use tracing::{debug, trace, warn};
 
@@ -165,27 +165,39 @@ fn remove_desktop_links_into(
         walk_dir(&desktop_path, &mut remove_action)?;
     }
 
+    let mut removed_icon = false;
     let mut remove_action = |path: &Path| -> FileSystemResult<()> {
         if ours(path) {
             trace!("removing icon symlink: {}", path.display());
-            unlink(path);
+            removed_icon |= unlink(path);
         }
         Ok(())
     };
     let icons_path = config.get_icons_path();
-    if icons_path.is_dir() {
-        walk_dir(icons_path, &mut remove_action)?;
+    let walked = if icons_path.is_dir() {
+        walk_dir(&icons_path, &mut remove_action)
+    } else {
+        Ok(())
+    };
+    // Icons removed before a failure are gone all the same.
+    if removed_icon {
+        refresh_icon_theme(&icons_path, None);
     }
+    walked?;
     Ok(())
 }
 
-/// Removes the link at `path`. A failure leaves only a stale entry or icon,
-/// so it is reported and the removal goes on.
-fn unlink(path: &Path) {
-    if let Err(err) = fs::remove_file(path)
-        && err.kind() != std::io::ErrorKind::NotFound
-    {
-        warn!("could not remove {}: {err}", path.display());
+/// Removes the link at `path`, and tells whether it did. A failure leaves
+/// only a stale entry or icon, so it is reported and the removal goes on.
+fn unlink(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                warn!("could not remove {}: {err}", path.display());
+            }
+            false
+        }
     }
 }
 

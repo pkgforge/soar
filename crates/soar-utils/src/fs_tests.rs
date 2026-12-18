@@ -774,3 +774,147 @@ fn test_create_symlink_target_invalid_parent() {
     let result = create_symlink(&source, &target);
     assert!(result.is_err());
 }
+
+/// An mtime well in the past, to tell a refresh from an unchanged theme.
+fn long_ago() -> SystemTime {
+    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)
+}
+
+#[test]
+fn refreshing_an_icon_theme_marks_it_changed_without_creating_a_cache() {
+    let dir = tempdir().unwrap();
+    File::open(dir.path())
+        .unwrap()
+        .set_modified(long_ago())
+        .unwrap();
+
+    refresh_icon_theme(dir.path(), None);
+
+    let mtime = fs::metadata(dir.path()).unwrap().modified().unwrap();
+    assert!(mtime > long_ago());
+    assert!(!dir.path().join("icon-theme.cache").exists());
+}
+
+#[test]
+fn refreshing_a_missing_icon_theme_does_nothing() {
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("hicolor");
+
+    refresh_icon_theme(&missing, None);
+
+    assert!(!missing.exists());
+}
+
+#[test]
+fn refreshing_an_icon_theme_retires_its_cache() {
+    let dir = tempdir().unwrap();
+    let cache = dir.path().join("icon-theme.cache");
+    fs::write(&cache, b"stale").unwrap();
+    let long_ago = long_ago();
+    File::open(&cache).unwrap().set_modified(long_ago).unwrap();
+    File::open(dir.path())
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+
+    refresh_icon_theme(dir.path(), None);
+
+    let theme = fs::metadata(dir.path()).unwrap().modified().unwrap();
+    assert!(theme > fs::metadata(&cache).unwrap().modified().unwrap());
+    assert_eq!(fs::read(&cache).unwrap(), b"stale");
+}
+
+#[test]
+fn refreshing_an_icon_theme_retires_a_cache_built_this_second() {
+    let dir = tempdir().unwrap();
+    let cache = dir.path().join("icon-theme.cache");
+    fs::write(&cache, b"fresh").unwrap();
+
+    refresh_icon_theme(dir.path(), None);
+
+    let seconds = |path: &Path| {
+        fs::metadata(path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    assert!(seconds(dir.path()) > seconds(&cache));
+}
+
+#[test]
+fn refreshing_an_icon_theme_twice_marks_it_changed_twice() {
+    let dir = tempdir().unwrap();
+    let cache = dir.path().join("icon-theme.cache");
+    fs::write(&cache, b"future").unwrap();
+    let in_an_hour = SystemTime::now() + Duration::from_secs(3600);
+    File::open(&cache)
+        .unwrap()
+        .set_modified(in_an_hour)
+        .unwrap();
+    let seconds = |path: &Path| {
+        fs::metadata(path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+
+    refresh_icon_theme(dir.path(), None);
+    let first = seconds(dir.path());
+    refresh_icon_theme(dir.path(), None);
+
+    assert!(first > seconds(&cache));
+    assert!(seconds(dir.path()) > first);
+}
+
+#[test]
+fn the_second_after_the_last_time_there_is_cannot_be_named() {
+    let last = SystemTime::UNIX_EPOCH + Duration::new(i64::MAX as u64, 0);
+
+    assert_eq!(next_second(last), None);
+}
+
+#[test]
+fn a_change_that_reset_the_theme_still_moves_it_on() {
+    let dir = tempdir().unwrap();
+    let cache = dir.path().join("icon-theme.cache");
+    fs::write(&cache, b"future").unwrap();
+    let in_an_hour = SystemTime::now() + Duration::from_secs(3600);
+    File::open(&cache)
+        .unwrap()
+        .set_modified(in_an_hour)
+        .unwrap();
+    refresh_icon_theme(dir.path(), None);
+    let seen = fs::metadata(dir.path()).unwrap().modified().unwrap();
+    // Creating a size directory sets the theme back to now.
+    fs::create_dir(dir.path().join("64x64")).unwrap();
+
+    refresh_icon_theme(dir.path(), Some(seen));
+
+    assert!(fs::metadata(dir.path()).unwrap().modified().unwrap() > seen);
+}
+
+#[test]
+fn a_refresh_waits_for_another_to_finish() {
+    let dir = tempdir().unwrap();
+    File::open(dir.path())
+        .unwrap()
+        .set_modified(long_ago())
+        .unwrap();
+    let held = Flock::lock(File::open(dir.path()).unwrap(), FlockArg::LockExclusive).unwrap();
+    let theme = dir.path().to_path_buf();
+    let refresh = std::thread::spawn(move || refresh_icon_theme(&theme, None));
+    std::thread::sleep(Duration::from_millis(200));
+    let mtime = || fs::metadata(dir.path()).unwrap().modified().unwrap();
+    assert_eq!(mtime(), long_ago(), "the refresh did not wait");
+
+    drop(held);
+    refresh.join().unwrap();
+
+    assert!(mtime() > long_ago());
+}

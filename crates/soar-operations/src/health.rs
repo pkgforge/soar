@@ -6,7 +6,11 @@ use std::{
 use soar_core::{SoarResult, database::models::InstalledPackage, package::remove::PackageRemover};
 use soar_db::repository::core::CoreRepository;
 use soar_events::{RemoveStage, SoarEvent};
-use soar_utils::{error::FileSystemResult, fs::walk_dir, path::resolve_path};
+use soar_utils::{
+    error::FileSystemResult,
+    fs::{refresh_icon_theme, walk_dir},
+    path::resolve_path,
+};
 use tracing::debug;
 
 use crate::{
@@ -148,6 +152,11 @@ pub fn remove_broken_symlinks(ctx: &SoarContext) -> SoarResult<Vec<PathBuf>> {
         if is_dangling(&path) && std::fs::remove_file(&path).is_ok() {
             removed.push(path);
         }
+    }
+
+    let icons_path = ctx.config().get_icons_path();
+    if removed.iter().any(|path| path.starts_with(&icons_path)) {
+        refresh_icon_theme(&icons_path, None);
     }
 
     Ok(removed)
