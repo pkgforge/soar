@@ -9,8 +9,8 @@ use tempfile::TempDir;
 
 use super::{
     create_portable_link, desktop_command, exec_line, integrate_package, integrate_pending_package,
-    managed_icon_name, setup_portable_dir, symlink_desktop_with_config, symlink_icon_with_mode,
-    with_wm_class,
+    link_icon, managed_icon_name, setup_portable_dir, symlink_desktop_with_config,
+    symlink_icon_with_mode, with_wm_class,
 };
 use crate::traits::PackageExt;
 
@@ -1330,4 +1330,21 @@ async fn an_onelf_icon_linked_before_a_failed_desktop_entry_marks_the_icon_theme
             .is_symlink()
     );
     assert!(after > before);
+}
+
+#[test]
+fn a_failed_icon_link_counts_as_a_change_to_the_theme() {
+    let dir = TempDir::new().unwrap();
+    let mut changed = false;
+
+    let linked = link_icon(
+        dir.path(),
+        &dir.path().join("tool.svg"),
+        "tool",
+        false,
+        &mut changed,
+    );
+
+    assert!(linked.is_err());
+    assert!(changed);
 }

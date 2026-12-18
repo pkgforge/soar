@@ -129,6 +129,21 @@ fn may_replace_icon_link(link: &Path, source: &Path, install_dir: &Path, pkg_nam
                 .is_some_and(|rest| rest.starts_with('-')))
 }
 
+/// Links an icon as [`symlink_icon_with_mode`] does, and sets `changed`
+/// when the icon theme may have changed. A failure counts, since replacing
+/// a link removes the old one first.
+pub(crate) fn link_icon(
+    install_dir: &Path,
+    real_path: &Path,
+    pkg_name: &str,
+    system_mode: bool,
+    changed: &mut bool,
+) -> Result<Option<PathBuf>> {
+    let linked = symlink_icon_with_mode(install_dir, real_path, pkg_name, system_mode);
+    *changed |= linked.as_ref().map_or(true, Option::is_some);
+    linked
+}
+
 /// Links an icon of a package into the icons directory.
 ///
 /// A raster icon is normalized to a supported dimension and linked as
@@ -917,8 +932,15 @@ pub async fn integrate_pending_package<P: AsRef<Path>, T: PackageExt>(
     };
     let mut icon_stems: HashSet<String> = HashSet::new();
     for path in &icon_paths {
-        if symlink_icon_with_mode(install_dir, path, pkg_name, system_mode)?.is_some() {
-            refresh.linked_icon = true;
+        if link_icon(
+            install_dir,
+            path,
+            pkg_name,
+            system_mode,
+            &mut refresh.linked_icon,
+        )?
+        .is_some()
+        {
             icon_stems.insert(
                 path.file_stem()
                     .unwrap_or_default()

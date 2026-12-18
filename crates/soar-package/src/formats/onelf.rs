@@ -18,7 +18,7 @@ use stipplefs::{
     source::FileSource,
 };
 
-use super::common::{managed_icon_name, symlink_desktop_with_config, symlink_icon_with_mode};
+use super::common::{link_icon, managed_icon_name, symlink_desktop_with_config};
 use crate::{
     error::{ErrorContext, PackageError, Result},
     traits::PackageExt,
@@ -412,10 +412,14 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
             let icon_dest = install_dir.join(format!("{stem}.{ext}"));
             fs::write(&icon_dest, &icon_data)
                 .with_context(|| format!("writing icon to {}", icon_dest.display()))?;
-            let linked =
-                symlink_icon_with_mode(install_dir, &icon_dest, pkg_name, config.is_system())?;
-            *linked_icon |= linked.is_some();
-            linked.map(|_| managed_icon_name(pkg_name, stem))
+            link_icon(
+                install_dir,
+                &icon_dest,
+                pkg_name,
+                config.is_system(),
+                linked_icon,
+            )?
+            .map(|_| managed_icon_name(pkg_name, stem))
         } else {
             None
         };
@@ -438,9 +442,13 @@ pub async fn integrate_onelf<P: AsRef<Path>, T: PackageExt>(
         let icon_dest = install_dir.join(format!("{pkg_name}.{ext}"));
         fs::write(&icon_dest, &icon_data)
             .with_context(|| format!("writing icon to {}", icon_dest.display()))?;
-        *linked_icon |=
-            symlink_icon_with_mode(install_dir, &icon_dest, pkg_name, config.is_system())?
-                .is_some();
+        link_icon(
+            install_dir,
+            &icon_dest,
+            pkg_name,
+            config.is_system(),
+            linked_icon,
+        )?;
     }
 
     Ok(())

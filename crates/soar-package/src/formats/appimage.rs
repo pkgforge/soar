@@ -7,7 +7,7 @@ use squishy::appimage::{AppImage, AppImageEntryKind};
 
 use super::{
     PNG_MAGIC_BYTES,
-    common::{symlink_desktop_with_config, symlink_icon_with_mode},
+    common::{link_icon, symlink_desktop_with_config},
 };
 use crate::{
     error::{ErrorContext, Result},
@@ -88,10 +88,16 @@ pub async fn integrate_appimage<P: AsRef<Path>, T: PackageExt>(
         fs::rename(&dest, &final_path)
             .with_context(|| format!("renaming from {dest} to {final_path}"))?;
 
-        if symlink_icon_with_mode(install_dir, &final_path, pkg_name, config.is_system())?.is_some()
+        if link_icon(
+            install_dir,
+            Path::new(&final_path),
+            pkg_name,
+            config.is_system(),
+            linked_icon,
+        )?
+        .is_some()
         {
             icon_name = Some(pkg_name);
-            *linked_icon = true;
         }
     }
 
