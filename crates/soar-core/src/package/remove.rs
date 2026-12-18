@@ -443,11 +443,17 @@ impl PackageRemover {
         }
         // Found while the directory is there, since an app names the file
         // it runs by its real path.
-        let app_entries = self
-            .config
-            .get_desktop_path()
-            .map(|desktop_dir| app_entries::find(&desktop_dir, installed_path))
-            .unwrap_or_default();
+        let app_entries = match self.config.get_desktop_path() {
+            Ok(desktop_dir) => {
+                app_entries::find(&desktop_dir, installed_path).map_err(|err| {
+                    SoarError::Custom(format!(
+                        "reading desktop entries in {}: {err}",
+                        desktop_dir.display()
+                    ))
+                })?
+            }
+            Err(_) => Vec::new(),
+        };
         let already_gone = !fs::symlink_metadata(&self.package.installed_path).is_ok();
         // A missing root holds nothing to delete: warn and keep going, the
         // way a missing package directory does below.
@@ -473,10 +479,13 @@ impl PackageRemover {
 
         trace!("removing package from database");
         let package_id = self.package.id as i32;
-        self.db.transaction(|conn| {
-            CoreRepository::delete_portable(conn, package_id)?;
-            CoreRepository::delete(conn, package_id)
-        })?;
+        self.db
+            .transaction(|conn| {
+                CoreRepository::delete_portable(conn, package_id)?;
+                CoreRepository::delete(conn, package_id)
+            })
+            // The directory is gone, so the entries of the app cannot run.
+            .inspect_err(|_| app_entries::remove(&app_entries))?;
 
         for symlink in &removed_symlinks {
             debug!("removed symlink: {}", symlink.display());

@@ -192,8 +192,9 @@ pub async fn perform_removal(
         let next = match successor(ctx, &gone) {
             Ok(next) => next,
             Err(err) => {
-                // Without the install that takes over, the entries of the
-                // app stay as they are.
+                // The program of the entries is gone, and nothing else
+                // would remove them later.
+                app_entries::remove(&app_entries);
                 failed.push(FailedInfo {
                     pkg_name: gone.pkg_name.clone(),
                     error: format!(

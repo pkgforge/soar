@@ -150,10 +150,17 @@ fn remove_versions(
             // for example because this version was not linked. It follows
             // the newer one, or goes with this version, also when its
             // directory is already gone.
-            let leftover = config
-                .get_desktop_path()
-                .map(|desktop_dir| app_entries::find(&desktop_dir, installed_path))
-                .unwrap_or_default();
+            let leftover = match config.get_desktop_path() {
+                Ok(desktop_dir) => {
+                    app_entries::find(&desktop_dir, installed_path).map_err(|err| {
+                        SoarError::Custom(format!(
+                            "reading desktop entries in {}: {err}",
+                            desktop_dir.display()
+                        ))
+                    })?
+                }
+                Err(_) => Vec::new(),
+            };
             if installed_path.exists() {
                 // The deletion stays bound to open descriptors, so a link
                 // swapped in along the path fails it instead of redirecting

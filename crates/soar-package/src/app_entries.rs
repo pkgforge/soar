@@ -48,15 +48,21 @@ pub struct AppEntry {
 /// The entries in `desktop_dir` that an app wrote for itself and that run a
 /// program inside `install_dir`. The directory is matched as given and as
 /// resolved, since an app names the file it runs from by its real path.
-pub fn find(desktop_dir: &Path, install_dir: &Path) -> Vec<AppEntry> {
+///
+/// A missing desktop directory holds no entries. Any other error reading it
+/// is returned, since a caller that deletes the install would otherwise
+/// leave its entries behind.
+pub fn find(desktop_dir: &Path, install_dir: &Path) -> std::io::Result<Vec<AppEntry>> {
     let mut dirs = vec![install_dir.to_path_buf()];
     if let Some(real) = real_path(install_dir)
         && real != install_dir
     {
         dirs.push(real);
     }
-    let Ok(entries) = fs::read_dir(desktop_dir) else {
-        return Vec::new();
+    let entries = match fs::read_dir(desktop_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
     };
     let mut found: Vec<AppEntry> = entries
         .flatten()
@@ -77,7 +83,7 @@ pub fn find(desktop_dir: &Path, install_dir: &Path) -> Vec<AppEntry> {
         })
         .collect();
     found.sort_by(|a, b| a.path.cmp(&b.path));
-    found
+    Ok(found)
 }
 
 /// Points each of `entries` at the same program in `install_dir`, the
@@ -99,7 +105,7 @@ pub fn move_to(entries: &[AppEntry], install_dir: &Path) {
 /// Moves the entries in `desktop_dir` that run a program inside `from` to
 /// the same program in `to`, as [`move_to`] does.
 pub fn move_between(desktop_dir: &Path, from: &Path, to: &Path) {
-    move_to(&find(desktop_dir, from), to);
+    move_to(&find(desktop_dir, from).unwrap_or_default(), to);
 }
 
 /// Whether an entry in `desktop_dir` that an app wrote for itself shows in
@@ -112,10 +118,14 @@ pub fn shows_program(desktop_dir: &Path, install_dir: &Path, program: &Path) -> 
     let Ok(program) = fs::canonicalize(program) else {
         return false;
     };
-    find(desktop_dir, install_dir).iter().any(|entry| {
-        entry.shown
-            && fs::canonicalize(entry.dir.join(&entry.program)).is_ok_and(|runs| runs == program)
-    })
+    find(desktop_dir, install_dir)
+        .unwrap_or_default()
+        .iter()
+        .any(|entry| {
+            entry.shown
+                && fs::canonicalize(entry.dir.join(&entry.program))
+                    .is_ok_and(|runs| runs == program)
+        })
 }
 
 /// Removes `entries`. An entry that the app has since pointed elsewhere is
@@ -154,7 +164,8 @@ fn move_entry(entry: &AppEntry, to: &Path) -> Result<()> {
     };
     // Only a quoted path can hold a space, so a path that gains one would
     // split the command.
-    if to_text.contains(char::is_whitespace) && !from.contains(char::is_whitespace) {
+    let blank = |c: char| c == ' ' || c == '\t';
+    if to_text.contains(blank) && !from.contains(blank) {
         return Ok(());
     }
     let content = fs::read_to_string(&entry.path)
@@ -320,47 +331,66 @@ fn repoint(content: &str, from: &str, to: &str) -> String {
     content
         .split_inclusive('\n')
         .map(|line| {
-            let is_path_key = line
-                .split_once('=')
-                .is_some_and(|(key, _)| PATH_KEYS.contains(&key.trim()));
-            if is_path_key {
-                replace_paths(line, from, to)
-            } else {
-                line.to_owned()
+            match path_key(line) {
+                Some("Exec") => replace_paths(line, from, to),
+                Some(_) => replace_value(line, from, to),
+                None => line.to_owned(),
             }
         })
         .collect()
+}
+
+/// The key of `line` when it is one that holds paths.
+fn path_key(line: &str) -> Option<&str> {
+    line.split_once('=')
+        .map(|(key, _)| key.trim())
+        .filter(|key| PATH_KEYS.contains(key))
 }
 
 /// Whether a path key of `content`, read with its escapes, still names a
 /// path in the directory `dir`.
 fn names_path(content: &str, dir: &str) -> bool {
     content.lines().any(|line| {
-        let is_path_key = line
-            .split_once('=')
-            .is_some_and(|(key, _)| PATH_KEYS.contains(&key.trim()));
         let line = unescape(line);
-        is_path_key && replace_paths(&line, dir, "") != line
+        repoint(&line, dir, "") != line
     })
 }
 
-/// `line` with each `from` that starts a path replaced by `to`. A path
-/// starts after the `=`, a quote or a space, so a longer path that ends with
-/// `from` is kept. It is the whole path, or `from` is a directory in it, so
-/// a path that only starts with the same name is kept too.
+/// `line`, whose value is a single path, with that path made to start with
+/// `to` when it is `from` or a path in it.
+fn replace_value(line: &str, from: &str, to: &str) -> String {
+    let (key, value) = line.split_once('=').unwrap_or((line, ""));
+    let path = value.trim_start();
+    let lead = &value[..value.len() - path.len()];
+    let (from, to) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
+    match path.strip_prefix(from) {
+        Some(rest) if rest.starts_with('/') || rest.trim().is_empty() => {
+            format!("{key}={lead}{to}{rest}")
+        }
+        _ => line.to_owned(),
+    }
+}
+
+/// `line`, an `Exec`, with each `from` that starts a path replaced by `to`.
+/// A path starts after the `=`, a quote or, outside quotes, a space, so a
+/// longer path that ends with `from` is kept. It is the whole argument, or
+/// `from` is a directory in it, so a path that only starts with the same
+/// name is kept too.
 fn replace_paths(line: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = 0;
     for (at, _) in line.match_indices(from) {
+        let quoted = in_quotes(&line[..at]);
+        let blank = |c: char| c == ' ' || c == '\t';
         let starts_path = line[..at]
             .chars()
             .next_back()
-            .is_some_and(|c| matches!(c, '=' | '"' | ' ' | '\t'));
+            .is_some_and(|c| c == '=' || c == '"' || (!quoted && blank(c)));
         let ends_name = from.ends_with('/')
             || line[at + from.len()..]
                 .chars()
                 .next()
-                .is_none_or(|c| c == '/' || c == '"' || c.is_whitespace());
+                .is_none_or(|c| matches!(c, '/' | '"' | '\r' | '\n') || (!quoted && blank(c)));
         if starts_path && ends_name && at >= rest {
             out.push_str(&line[rest..at]);
             out.push_str(to);
@@ -369,6 +399,23 @@ fn replace_paths(line: &str, from: &str, to: &str) -> String {
     }
     out.push_str(&line[rest..]);
     out
+}
+
+/// Whether the end of `text`, the start of an `Exec` line, is inside a
+/// quoted argument.
+fn in_quotes(text: &str) -> bool {
+    let mut quoted = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+    }
+    quoted
 }
 
 /// The real path of `path`. When `path` is gone, it is the real path of

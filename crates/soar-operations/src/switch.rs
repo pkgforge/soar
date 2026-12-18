@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use soar_core::{
     SoarResult,
@@ -96,16 +96,24 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
     // it after the switch. An entry that the app wrote for itself runs the
     // selected variant instead of the one that was linked. An entry of a
     // kept variant that was not linked stays.
+    // The entries move first, so a failed link removal cannot leave one
+    // behind.
     let desktop_dir = config.get_desktop_path().ok();
-    for path in others {
-        let took_over = was_linked.contains(&path);
-        let path = PathBuf::from(path);
-        if path != install_dir {
-            if let Some(desktop_dir) = desktop_dir.as_deref().filter(|_| took_over) {
-                app_entries::move_between(desktop_dir, &path, &install_dir);
-            }
-            remove_install_links(config, &path, None)?;
+    let others: Vec<PathBuf> = others
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| *path != install_dir)
+        .collect();
+    if let Some(desktop_dir) = &desktop_dir {
+        for path in others
+            .iter()
+            .filter(|path| was_linked.iter().any(|linked| Path::new(linked) == *path))
+        {
+            app_entries::move_between(desktop_dir, path, &install_dir);
         }
+    }
+    for path in &others {
+        remove_install_links(config, path, None)?;
     }
 
     let symlinks = mangle_package_symlinks(
