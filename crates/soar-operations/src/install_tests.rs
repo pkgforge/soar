@@ -2890,6 +2890,18 @@ async fn install_tool(
     db: &DieselDatabase,
     mode: InstallMode,
 ) -> SoarResult<(PathBuf, Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, PathBuf)>)> {
+    // An environment override must never redirect the install out of the
+    // temporary directory that the fixture configured.
+    let config = ctx.config();
+    let configured = |path: Option<&String>| PathBuf::from(path.unwrap());
+    assert_eq!(
+        config.get_bin_path().unwrap(),
+        configured(config.bin_path.as_ref())
+    );
+    assert_eq!(
+        config.get_packages_path(None).unwrap(),
+        configured(config.profile["default"].packages_path.as_ref())
+    );
     install_single_package(
         ctx,
         target,
