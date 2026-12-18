@@ -1080,8 +1080,6 @@ fn the_portable_root_is_resolved_only_for_an_option_that_uses_it() {
     assert!(setup(Some("")).is_err());
 }
 
-/// The mtimes of the icon theme in `root` before and after integrating
-/// `noteboard` from an install that holds `files`.
 const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
 
 /// A plain ELF program with no resources of its own.
