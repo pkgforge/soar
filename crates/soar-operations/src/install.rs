@@ -1913,11 +1913,18 @@ fn links_into(bin: &Path, dir: &Path) -> Vec<(PathBuf, PathBuf)> {
 /// Fails when the ELF programs in `dir` are all built for machines that this
 /// system does not run. One that runs here is enough, since an archive can
 /// ship programs for several machines. A package without ELF programs is not
-/// checked. A directory that cannot be read fails the install, since it can
-/// hold the only programs.
+/// checked. Without a program that runs here, a directory that cannot be
+/// read fails the install, since it can hold the only programs.
 fn check_machines(pkg_name: &str, dir: &Path) -> SoarResult<()> {
     let mut foreign = HashSet::new();
-    if runs_here(dir, &mut foreign)? || foreign.is_empty() {
+    let mut unreadable = None;
+    if runs_here(dir, &mut foreign, &mut unreadable) {
+        return Ok(());
+    }
+    if let Some(err) = unreadable {
+        return Err(err);
+    }
+    if foreign.is_empty() {
         return Ok(());
     }
     let mut names: Vec<String> = foreign.into_iter().map(elf::machine_name).collect();
@@ -1934,28 +1941,44 @@ fn check_machines(pkg_name: &str, dir: &Path) -> SoarResult<()> {
 /// collected in `foreign` until one that does is found. Only regular files
 /// are read, so a pipe cannot stall the install. A symlink counts for the
 /// regular file it names, such as the file an integrated install links, but
-/// a linked directory is not entered.
-fn runs_here(dir: &Path, foreign: &mut HashSet<u16>) -> SoarResult<bool> {
+/// a linked directory is not entered. The scan goes on past a directory
+/// that cannot be read, and the first such error is kept in `unreadable`,
+/// so the result does not depend on the order of the entries.
+fn runs_here(dir: &Path, foreign: &mut HashSet<u16>, unreadable: &mut Option<SoarError>) -> bool {
     let context = || format!("reading package directory {}", dir.display());
-    for entry in fs::read_dir(dir).with_context(context)? {
-        let entry = entry.with_context(context)?;
-        let path = entry.path();
-        let kind = entry.file_type().with_context(context)?;
+    let entries = match fs::read_dir(dir).with_context(context) {
+        Ok(entries) => entries,
+        Err(err) => {
+            unreadable.get_or_insert(err);
+            return false;
+        }
+    };
+    for entry in entries {
+        let found = entry
+            .and_then(|entry| entry.file_type().map(|kind| (entry.path(), kind)))
+            .with_context(context);
+        let (path, kind) = match found {
+            Ok(found) => found,
+            Err(err) => {
+                unreadable.get_or_insert(err);
+                continue;
+            }
+        };
         if kind.is_dir() {
-            if runs_here(&path, foreign)? {
-                return Ok(true);
+            if runs_here(&path, foreign, unreadable) {
+                return true;
             }
         } else if (kind.is_file()
             || kind.is_symlink() && fs::metadata(&path).is_ok_and(|m| m.is_file()))
             && let Some(machine) = elf::program_machine(&path)
         {
             if elf::host_runs(machine) {
-                return Ok(true);
+                return true;
             }
             foreign.insert(machine);
         }
     }
-    Ok(false)
+    false
 }
 
 fn verify_signatures(pubkey_str: &str, install_dir: &Path) -> SoarResult<usize> {

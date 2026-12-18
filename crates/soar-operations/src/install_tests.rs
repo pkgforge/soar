@@ -3132,7 +3132,7 @@ fn a_pipe_does_not_stall_reading_machines() {
     // Opening a pipe blocks the thread, so it runs on one of its own.
     std::thread::spawn(move || {
         let mut foreign = HashSet::new();
-        sender.send((runs_here(&path, &mut foreign).unwrap(), foreign))
+        sender.send((runs_here(&path, &mut foreign, &mut None), foreign))
     });
 
     let (runs, foreign) = receiver
@@ -3445,4 +3445,27 @@ fn a_directory_that_cannot_be_read_fails_the_check() {
     }
     let err = result.unwrap_err().to_string();
     assert!(err.contains("reading package directory"), "{err}");
+}
+
+#[test]
+fn a_program_that_runs_here_passes_beside_directories_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("f"), elf_for(native_machine())).unwrap();
+    let hidden: Vec<_> = ["a", "c", "e", "g", "i", "k"]
+        .into_iter()
+        .map(|name| dir.path().join(name))
+        .collect();
+    for hidden in &hidden {
+        fs::create_dir(hidden).unwrap();
+        fs::set_permissions(hidden, fs::Permissions::from_mode(0o111)).unwrap();
+    }
+
+    let result = check_machines("tool", dir.path());
+
+    for hidden in &hidden {
+        fs::set_permissions(hidden, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    result.unwrap();
 }
