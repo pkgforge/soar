@@ -297,18 +297,12 @@ async fn switching_to_a_variant_the_index_lacks_keeps_its_desktop_entry() {
 }
 
 #[tokio::test]
-async fn switching_to_a_variant_the_index_lacks_removes_entries_its_repository_turns_off() {
+async fn switching_to_a_variant_the_index_lacks_removes_entries_the_settings_turn_off() {
     let root = tempfile::tempdir().unwrap();
     let mut config = context(root.path()).config().clone();
-    config.repositories = vec![soar_config::repository::Repository {
-        name: "second".into(),
-        url: "https://example.com/metadata".into(),
-        desktop_integration: Some(false),
-        pubkey: None,
-        enabled: Some(true),
-        signature_verification: None,
-        sync_interval: None,
-    }];
+    // A configured repository would be synced into the global repositories
+    // path, so the setting comes from `settings` instead.
+    config.desktop_integration = Some(false);
     let ctx = SoarContext::new(config, Arc::new(NullSink));
     add(&ctx, root.path(), "first", true);
     let second = add(&ctx, root.path(), "second", true);
