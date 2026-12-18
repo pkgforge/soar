@@ -14,7 +14,7 @@ use std::{
 use nix::{
     dir::Dir,
     errno::Errno,
-    fcntl::{OFlag, openat},
+    fcntl::{Flock, FlockArg, OFlag, openat},
     sys::stat::{Mode, SFlag, fchmod, fstat},
     unistd::{UnlinkatFlags, unlinkat},
 };
@@ -1044,6 +1044,13 @@ pub fn is_elf<P: AsRef<Path>>(path: P) -> bool {
 pub fn refresh_icon_theme(theme_dir: &Path, before: Option<SystemTime>) {
     let Ok(dir) = File::open(theme_dir) else {
         return;
+    };
+    // Held while the mtime is read and set, so a slower refresh in another
+    // thread or process cannot set an older second over a newer one.
+    let locked = Flock::lock(dir, FlockArg::LockExclusive);
+    let dir: &File = match &locked {
+        Ok(lock) => lock,
+        Err((dir, _)) => dir,
     };
     let after = |path: &Path| {
         fs::metadata(path)

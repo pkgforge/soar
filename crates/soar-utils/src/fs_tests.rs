@@ -898,3 +898,23 @@ fn a_change_that_reset_the_theme_still_moves_it_on() {
 
     assert!(fs::metadata(dir.path()).unwrap().modified().unwrap() > seen);
 }
+
+#[test]
+fn a_refresh_waits_for_another_to_finish() {
+    let dir = tempdir().unwrap();
+    File::open(dir.path())
+        .unwrap()
+        .set_modified(long_ago())
+        .unwrap();
+    let held = Flock::lock(File::open(dir.path()).unwrap(), FlockArg::LockExclusive).unwrap();
+    let theme = dir.path().to_path_buf();
+    let refresh = std::thread::spawn(move || refresh_icon_theme(&theme, None));
+    std::thread::sleep(Duration::from_millis(200));
+    let mtime = || fs::metadata(dir.path()).unwrap().modified().unwrap();
+    assert_eq!(mtime(), long_ago(), "the refresh did not wait");
+
+    drop(held);
+    refresh.join().unwrap();
+
+    assert!(mtime() > long_ago());
+}
