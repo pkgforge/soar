@@ -414,3 +414,20 @@ fn a_record_does_not_undo_a_newer_entry() {
 
     assert_eq!(load(&entry).unwrap().locked["tool"], locked("2.0"));
 }
+
+#[test]
+fn a_package_block_can_turn_off_desktop_integration() {
+    let dir = TempDir::new().unwrap();
+    let entry = write(
+        &dir,
+        "soar.stav",
+        "package beeper {\n  url = \"https://example.com/beeper.AppImage\"\n  \
+         desktop_integration = false\n}\n",
+    );
+
+    let config = load(&entry).unwrap();
+
+    assert_eq!(detailed(&config, "beeper").desktop_integration, Some(false));
+    let resolved = config.packages["beeper"].resolve("beeper", None);
+    assert_eq!(resolved.desktop_integration, Some(false));
+}

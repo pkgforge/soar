@@ -21,6 +21,7 @@ diesel::table! {
         download_url -> Nullable<Text>,
         update_info -> Nullable<Text>,
         file_stamps -> Nullable<Jsonb>,
+        desktop_integration -> Nullable<Bool>,
     }
 
 }

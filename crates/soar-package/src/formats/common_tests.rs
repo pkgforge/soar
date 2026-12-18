@@ -388,6 +388,7 @@ async fn integration_skips_shipped_symlinks_and_leaves_targets_alone() {
         None,
         None,
         None,
+        true,
         &config,
     )
     .await
@@ -634,6 +635,7 @@ async fn packages_sharing_an_app_name_keep_their_own_icons() {
             None,
             None,
             None,
+            true,
             &config,
         )
         .await
@@ -691,6 +693,7 @@ async fn failed_portable_setup_restores_prior_links_without_touching_files() {
         None,
         None,
         None,
+        true,
         &config,
     )
     .await;
@@ -728,6 +731,7 @@ async fn dropping_pending_portable_links_only_undoes_this_installs_writes() {
         None,
         None,
         None,
+        true,
         &config,
     )
     .await
@@ -793,6 +797,7 @@ async fn pending_portable_links_use_each_formats_actual_binary_and_suffix() {
             data.to_str(),
             None,
             None,
+            true,
             &config,
         )
         .await
@@ -963,6 +968,7 @@ async fn walked_entry(magic: &[u8]) -> String {
         None,
         None,
         None,
+        true,
         &config,
     )
     .await
@@ -984,4 +990,45 @@ async fn a_shipped_entry_is_matched_by_its_own_name() {
 async fn an_entry_soar_wrote_for_an_appimage_gets_no_guessed_class() {
     let content = walked_entry(&crate::APPIMAGE_MAGIC_BYTES).await;
     assert!(!content.contains("StartupWMClass"), "{content}");
+}
+
+#[tokio::test]
+async fn without_desktop_integration_only_portable_dirs_are_set_up() {
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_config::<&str>(&[]);
+    let applications = dir.path().join("applications");
+    config.desktop_path = Some(applications.to_string_lossy().into_owned());
+    fs::create_dir_all(&applications).unwrap();
+    let bin = dir.path().join("desktop");
+    let mut bytes = [0; 809];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[8..12].copy_from_slice(&crate::APPIMAGE_MAGIC_BYTES);
+    fs::write(&bin, bytes).unwrap();
+    let shipped = "[Desktop Entry]\nName=Tool\nExec=tool\n";
+    let entry = dir.path().join("tool.desktop");
+    fs::write(&entry, shipped).unwrap();
+    let data = dir.path().join("data");
+
+    integrate_pending_package(
+        dir.path(),
+        &TestPackage,
+        Some(&bin),
+        None,
+        data.to_str(),
+        None,
+        None,
+        None,
+        false,
+        &config,
+    )
+    .await
+    .unwrap()
+    .keep();
+
+    assert_eq!(fs::read_dir(&applications).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(&entry).unwrap(), shipped);
+    assert_eq!(
+        fs::read_link(bin.with_extension("home")).unwrap(),
+        data.join("desktop.home")
+    );
 }

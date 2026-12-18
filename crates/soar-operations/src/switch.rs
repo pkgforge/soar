@@ -115,30 +115,31 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
 
     let actual_bin = symlinks.first().map(|(src, _)| src.as_path());
 
-    let integrate = selected_package.repo_name == "local" || {
-        let metadata_mgr = ctx.metadata_manager().await?;
-        let pkg: Vec<Package> = metadata_mgr
-            .query_repo(&selected_package.repo_name, |conn| {
-                MetadataRepository::find_filtered(
-                    conn,
-                    Some(&selected_package.pkg_name),
-                    selected_package.pkg_id.as_deref(),
-                    selected_package.pkg_family.as_deref(),
-                    None,
-                    Some(1),
-                    None,
-                )
-            })?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| {
-                let mut package: Package = p.into();
-                package.repo_name = selected_package.repo_name.clone();
-                package
-            })
-            .collect();
-        !pkg.is_empty() && pkg.iter().all(|p| has_desktop_integration(p, config))
-    };
+    let integrate = selected_package.desktop_integration != Some(false)
+        && (selected_package.repo_name == "local" || {
+            let metadata_mgr = ctx.metadata_manager().await?;
+            let pkg: Vec<Package> = metadata_mgr
+                .query_repo(&selected_package.repo_name, |conn| {
+                    MetadataRepository::find_filtered(
+                        conn,
+                        Some(&selected_package.pkg_name),
+                        selected_package.pkg_id.as_deref(),
+                        selected_package.pkg_family.as_deref(),
+                        None,
+                        Some(1),
+                        None,
+                    )
+                })?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| {
+                    let mut package: Package = p.into();
+                    package.repo_name = selected_package.repo_name.clone();
+                    package
+                })
+                .collect();
+            !pkg.is_empty() && pkg.iter().all(|p| has_desktop_integration(p, config))
+        });
 
     let installed_pkg: InstalledPackage = selected_package.into();
 
@@ -148,7 +149,11 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
         || installed_pkg.portable_share.is_some()
         || installed_pkg.portable_cache.is_some();
 
-    if integrate {
+    // As at install, a package with no command has nothing to integrate.
+    // Without desktop integration, this still sets up the portable
+    // directories the way the format of the package needs them.
+    let integrable = actual_bin.is_some() || install_dir.join(&installed_pkg.pkg_name).is_file();
+    if integrable && (integrate || has_portable) {
         integrate_package(
             &install_dir,
             &installed_pkg,
@@ -158,6 +163,7 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
             installed_pkg.portable_config.as_deref(),
             installed_pkg.portable_share.as_deref(),
             installed_pkg.portable_cache.as_deref(),
+            integrate,
             config,
         )
         .await?;

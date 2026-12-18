@@ -8,7 +8,10 @@ use soar_config::{config::Config, profile::Profile};
 use soar_db::models::types::PackageProvide;
 use tempfile::tempdir;
 
-use super::{owning_profile, path_inside_packages, remove_command_links, remove_provide_symlinks};
+use super::{
+    has_managed_name, owning_profile, path_inside_packages, remove_command_links,
+    remove_desktop_links, remove_provide_symlinks,
+};
 
 #[test]
 fn removes_owned_provide_symlink() {
@@ -269,4 +272,44 @@ fn removes_a_profile_install_recorded_as_default() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn cleanup_takes_only_soar_links_to_the_top_of_the_install() {
+    let root = tempdir().unwrap();
+    let config = two_profiles(root.path());
+    let desktop = root.path().join("desktop");
+    fs::create_dir_all(&desktop).unwrap();
+    let installed = root.path().join("default/packages/foo-1.0-abc");
+    let other = root.path().join("default/packages/foo-1.0-abcd");
+    for dir in [&installed, &other] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("foo.desktop"), "").unwrap();
+    }
+    let ours = desktop.join("foo-soar.desktop");
+    let theirs = desktop.join("bar-soar.desktop");
+    let unnamed = desktop.join("com.example.Foo.desktop");
+    symlink(installed.join("foo.desktop"), &ours).unwrap();
+    symlink(other.join("foo.desktop"), &theirs).unwrap();
+    symlink(installed.join("foo.desktop"), &unnamed).unwrap();
+
+    remove_desktop_links(&config, &installed).unwrap();
+
+    assert!(ours.symlink_metadata().is_err());
+    for kept in [&theirs, &unnamed] {
+        assert!(
+            kept.symlink_metadata().is_ok(),
+            "{} was removed",
+            kept.display()
+        );
+    }
+}
+
+#[test]
+fn only_a_name_with_the_soar_suffix_and_an_extension_is_managed() {
+    assert!(has_managed_name(Path::new("apps/foo-soar.svg")));
+    assert!(has_managed_name(Path::new("foo-soar.desktop")));
+    assert!(!has_managed_name(Path::new("apps/custom-soar")));
+    assert!(!has_managed_name(Path::new("apps/custom-soar.")));
+    assert!(!has_managed_name(Path::new("com.example.Foo.desktop")));
 }

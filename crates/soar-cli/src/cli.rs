@@ -350,6 +350,12 @@ pub enum Commands {
         #[arg(required = false, long)]
         binary_only: bool,
 
+        /// Give the package no desktop entries or icons
+        ///
+        /// For an app that registers its own. Updates of the package keep this.
+        #[arg(required = false, long)]
+        no_desktop: bool,
+
         /// Integrate local files where they are instead of copying them
         ///
         /// The file is linked into soar's bin dir, desktop entries and icons.

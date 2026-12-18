@@ -3,7 +3,7 @@ use std::path::Path;
 use diesel::connection::SimpleConnection as _;
 
 use super::*;
-use crate::connection::DbConnection;
+use crate::{connection::DbConnection, repository::core::CoreRepository};
 
 #[derive(QueryableByName)]
 struct UserVersion {
@@ -460,4 +460,46 @@ fn an_install_with_a_derived_portable_directory_keeps_its_family() {
         Some("dl.example.com.builds.beeper-4.2.892-x86_64.appimage")
     );
     assert_eq!(family(&mut conn, 2).as_deref(), Some("127.0.0.1:8244"));
+}
+
+#[test]
+fn installs_keep_their_records_and_default_desktop_integration() {
+    let mut conn = SqliteConnection::establish(":memory:").unwrap();
+    while conn
+        .pending_migrations(CORE_MIGRATIONS)
+        .unwrap()
+        .first()
+        .is_some_and(|m| m.name().version() != "202612170000000000".into())
+    {
+        conn.run_next_migration(CORE_MIGRATIONS).unwrap();
+    }
+    conn.batch_execute(
+        "INSERT INTO packages (id, repo_name, pkg_id, pkg_name, pkg_family, version, size,
+                               installed_path, installed_date, profile, pinned, is_installed,
+                               download_url)
+         VALUES
+         (42, 'local', NULL, 'beeper', 'dl.example.com.builds', '4.2.892', 55, '/pkg/beeper',
+          '2026-12-01', 'work', 1, 1, 'https://dl.example.com/builds/beeper-4.2.892.AppImage'),
+         (43, 'soarpkgs', 'bat', 'bat', 'bat', '1.0', 7, '/pkg/bat', '2026-12-02', 'default', 0,
+          1, NULL);
+         INSERT INTO portable_package (package_id, portable_home) VALUES (42, '/home/beeper');",
+    )
+    .unwrap();
+
+    apply_migrations(&mut conn, &DbType::Core).unwrap();
+
+    assert_eq!(pending(&mut conn), 0);
+    assert_eq!(rows(&mut conn, "packages"), 2);
+    assert_eq!(count(&mut conn, "desktop_integration IS NULL"), 2);
+    let beeper = CoreRepository::find_by_id_with_portable(&mut conn, 42)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (beeper.pkg_name.as_str(), beeper.version.as_str()),
+        ("beeper", "4.2.892")
+    );
+    assert!(beeper.pinned && beeper.is_installed);
+    assert_eq!(beeper.profile, "work");
+    assert_eq!(beeper.portable_home.as_deref(), Some("/home/beeper"));
+    assert_eq!(beeper.desktop_integration, None);
 }

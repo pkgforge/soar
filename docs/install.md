@@ -74,6 +74,15 @@ into the same install, or to a file of the same name in another version of
 the package, which is a directory named after the package beside it. Soar
 leaves other icon links alone.
 
+Some apps add their own desktop entry when they start, and the desktop then
+shows the app twice. To install such an app without a desktop entry or icon
+from soar, pass `--no-desktop`. Updates of the package, installs of its
+other versions and [`soar use`](./use.md) keep this setting. An install with this setting removes
+the desktop entries and icons that soar linked for the install that it
+replaces. As at [removal](./remove.md), this does not include entries and icons
+in a subdirectory of the package. In `soar.stav`, set
+`desktop_integration = false` in the block of the package.
+
 ### onelf dependency sets
 
 An onelf package can run on a shared dependency set, such as GTK, instead of
@@ -220,6 +229,7 @@ When installing from a URL, Soar attempts to automatically detect package metada
 | `--version` | Override the version |
 | `--pkg-type` | Override the package type (e.g., appimage, flatimage, archive) |
 | `--binary-only` | Install only binaries, skip other files |
+| `--no-desktop` | Do not add a desktop entry or icon for the package |
 | `--no-verify` | Skip checksum and signature verification |
 | `--portable [DIR]` | Set portable dir for home & config (optional value) |
 | `--portable-home [DIR]` | Set custom home directory (optional value) |

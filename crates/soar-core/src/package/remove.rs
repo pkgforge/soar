@@ -128,13 +128,33 @@ pub fn remove_install_links(
         remove_links_into(&dir, installed_path, &mut removed_symlinks);
     }
 
+    remove_desktop_links_into(config, installed_path, false)?;
+    Ok(removed_symlinks)
+}
+
+/// Removes the desktop entries and icons that soar linked to the files at
+/// the top of `installed_path`. Links that point anywhere else, or that soar
+/// did not name, are kept.
+pub fn remove_desktop_links(config: &Config, installed_path: &Path) -> SoarResult<()> {
+    remove_desktop_links_into(config, installed_path, true)
+}
+
+/// Removes the desktop entry and icon links into `installed_path`. With
+/// `managed_only`, only those under a name soar gives its links: the others
+/// can be the user's or the app's own, and their files stay.
+fn remove_desktop_links_into(
+    config: &Config,
+    installed_path: &Path,
+    managed_only: bool,
+) -> SoarResult<()> {
+    let ours = |path: &Path| {
+        (!managed_only || has_managed_name(path))
+            && fs::read_link(path).is_ok_and(|target| target.parent() == Some(installed_path))
+    };
     let mut remove_action = |path: &Path| -> FileSystemResult<()> {
-        if path.extension() == Some(&OsString::from("desktop"))
-            && let Ok(real_path) = fs::read_link(path)
-            && real_path.parent() == Some(installed_path)
-        {
+        if path.extension() == Some(&OsString::from("desktop")) && ours(path) {
             trace!("removing desktop file: {}", path.display());
-            let _ = fs::remove_file(path);
+            unlink(path);
         }
         Ok(())
     };
@@ -146,11 +166,9 @@ pub fn remove_install_links(
     }
 
     let mut remove_action = |path: &Path| -> FileSystemResult<()> {
-        if let Ok(real_path) = fs::read_link(path)
-            && real_path.parent() == Some(installed_path)
-        {
+        if ours(path) {
             trace!("removing icon symlink: {}", path.display());
-            let _ = fs::remove_file(path);
+            unlink(path);
         }
         Ok(())
     };
@@ -158,7 +176,26 @@ pub fn remove_install_links(
     if icons_path.is_dir() {
         walk_dir(icons_path, &mut remove_action)?;
     }
-    Ok(removed_symlinks)
+    Ok(())
+}
+
+/// Removes the link at `path`. A failure leaves only a stale entry or icon,
+/// so it is reported and the removal goes on.
+fn unlink(path: &Path) {
+    if let Err(err) = fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!("could not remove {}: {err}", path.display());
+    }
+}
+
+/// Whether `path` has a name soar gives the desktop entries and icons it
+/// links: `<name>-soar.<ext>`.
+fn has_managed_name(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| !ext.is_empty())
+        && path
+            .file_stem()
+            .is_some_and(|stem| stem.to_string_lossy().ends_with("-soar"))
 }
 
 /// Formats bytes into human-readable string (e.g., "1.5 MiB")

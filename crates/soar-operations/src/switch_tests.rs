@@ -136,3 +136,111 @@ async fn switching_to_a_url_install_restores_its_desktop_entry() {
         entry
     );
 }
+
+#[tokio::test]
+async fn switching_to_an_install_without_desktop_integration_links_no_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    add_version(&ctx, root.path(), "local", "1", true);
+    let dir = root.path().join("packages/local-2");
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    fs::write(dir.join("bin/foo"), "#!/bin/sh\nexec true\n").unwrap();
+    fs::set_permissions(dir.join("bin/foo"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        dir.join("foo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+    let path = dir.display().to_string();
+    let id = ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_id: Some("local"),
+                    pkg_name: "foo",
+                    version: "2",
+                    installed_path: &path,
+                    installed_date: "2026-12-17 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    unlinked: true,
+                    desktop_integration: Some(false),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+
+    switch_variant(&ctx, id as u64).await.unwrap();
+
+    assert!(
+        fs::symlink_metadata(root.path().join("desktop/foo-soar.desktop")).is_err(),
+        "no desktop entry was expected"
+    );
+    assert_eq!(
+        fs::read_link(root.path().join("bin/foo")).unwrap(),
+        dir.join("bin/foo")
+    );
+}
+
+#[tokio::test]
+async fn switching_to_a_variant_without_a_command_skips_desktop_integration() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    add_version(&ctx, root.path(), "local", "1", true);
+    let local = add_version(&ctx, root.path(), "local", "2", true);
+    fs::remove_dir_all(root.path().join("packages/local-2/bin")).unwrap();
+
+    switch_variant(&ctx, local).await.unwrap();
+}
+
+#[tokio::test]
+async fn switching_to_an_install_without_desktop_integration_keeps_its_portable_layout() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    add_version(&ctx, root.path(), "local", "1", true);
+    let dir = root.path().join("packages/local-2");
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    let bin = dir.join("bin/foo");
+    let mut bytes = [0u8; 809];
+    bytes[8..12].copy_from_slice(&soar_package::FLATIMAGE_MAGIC_BYTES);
+    fs::write(&bin, bytes).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let data = root.path().join("data");
+    let path = dir.display().to_string();
+    let id = ctx
+        .diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| {
+            let id = CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_id: Some("local"),
+                    pkg_name: "foo",
+                    version: "2",
+                    installed_path: &path,
+                    installed_date: "2026-12-17 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    unlinked: true,
+                    desktop_integration: Some(false),
+                    ..Default::default()
+                },
+            )?;
+            CoreRepository::upsert_portable(conn, id, None, None, data.to_str(), None, None)?;
+            Ok(id)
+        })
+        .unwrap();
+
+    switch_variant(&ctx, id as u64).await.unwrap();
+
+    assert_eq!(
+        fs::read_link(bin.with_file_name(".foo.config")).unwrap(),
+        data.join("foo.config")
+    );
+}

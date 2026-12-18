@@ -155,6 +155,7 @@ fn a_resumed_install_records_the_profile_that_finished_it() {
         "2026-12-09 00:00:00",
         "/packages/demo-1",
         "default",
+        None,
     )
     .unwrap()
     .unwrap();

@@ -2481,3 +2481,355 @@ async fn a_pending_record_elsewhere_does_not_clear_a_foreign_directory() {
         "not from soar"
     );
 }
+
+#[tokio::test]
+async fn the_last_kept_version_takes_the_desktop_entry_and_use_gives_it_back() {
+    let root = tempfile::tempdir().unwrap();
+    let applications = root.path().join("applications");
+    fs::create_dir_all(&applications).unwrap();
+    let mut config = local_tool(root.path(), "1.0", None).0.config().clone();
+    config.desktop_path = Some(applications.display().to_string());
+    config.db_path = Some(root.path().join("db").display().to_string());
+    let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
+    let db = ctx.diesel_core_db().unwrap().clone();
+    let mut dirs = Vec::new();
+    for version in ["1.0", "2.0"] {
+        let (_, mut target) = local_tool(root.path(), version, None);
+        target.package.desktop_integration = None;
+        target.keep_others = true;
+        target.hooks = Some(soar_config::packages::PackageHooks {
+            post_extract: Some(
+                "printf '[Desktop Entry]\\nType=Application\\nName=Tool\\nExec=tool\\n' \
+                 > \"$INSTALL_DIR/tool.desktop\""
+                    .into(),
+            ),
+            ..Default::default()
+        });
+        let (dir, _, _) = install_single_package(
+            &ctx,
+            &target,
+            db.clone(),
+            false,
+            false,
+            PortableConfig::default(),
+            InstallMode::Install,
+        )
+        .await
+        .unwrap();
+        dirs.push(dir);
+    }
+    let entry = applications.join("tool-soar.desktop");
+    assert_eq!(fs::read_link(&entry).unwrap(), dirs[1].join("tool.desktop"));
+
+    let first = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .into_iter()
+        .find(|p| p.version == "1.0")
+        .unwrap();
+    crate::switch::switch_variant(&ctx, first.id as u64)
+        .await
+        .unwrap();
+
+    assert_eq!(fs::read_link(&entry).unwrap(), dirs[0].join("tool.desktop"));
+}
+
+fn recorded_desktop_integration(db: &DieselDatabase, version: &str) -> Option<bool> {
+    db.with_conn(|conn| {
+        CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+    })
+    .unwrap()
+    .into_iter()
+    .find(|p| p.version == version && p.is_installed)
+    .unwrap()
+    .desktop_integration
+}
+
+#[tokio::test]
+async fn a_release_keeps_the_desktop_integration_of_the_install_it_replaces() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    target.desktop_integration = Some(false);
+    install_single_package(
+        &ctx,
+        &target,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Install,
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorded_desktop_integration(&db, "1.0"), Some(false));
+
+    let (_, mut next) = local_tool(root.path(), "2.0", None);
+    next.existing_install = Some(
+        db.with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into(),
+    );
+    install_single_package(
+        &ctx,
+        &next,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Update,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(recorded_desktop_integration(&db, "2.0"), Some(false));
+}
+
+#[tokio::test]
+async fn an_install_that_does_not_say_records_no_desktop_integration() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, target) = local_tool(root.path(), "1.0", None);
+    install_single_package(
+        &ctx,
+        &target,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        InstallMode::Install,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(recorded_desktop_integration(&db, "1.0"), None);
+}
+
+/// A local `tool` that ships a desktop entry. Returns the directory desktop
+/// entries are linked into.
+fn tool_with_desktop_entry(root: &Path) -> (SoarContext, InstallTarget, PathBuf) {
+    let (ctx, mut target) = local_tool(root, "2.0", None);
+    let applications = root.join("applications");
+    fs::create_dir_all(&applications).unwrap();
+    let mut config = ctx.config().clone();
+    config.desktop_path = Some(applications.display().to_string());
+    let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
+    target.package.desktop_integration = None;
+    target.hooks = Some(soar_config::packages::PackageHooks {
+        post_extract: Some(
+            "printf '[Desktop Entry]\\nType=Application\\nName=Tool\\nExec=tool\\n' \
+             > \"$INSTALL_DIR/tool.desktop\""
+                .into(),
+        ),
+        ..Default::default()
+    });
+    (ctx, target, applications)
+}
+
+/// Installs [`tool_with_desktop_entry`], then installs it again without
+/// desktop integration in place of the first install, from a copy at another
+/// path when `elsewhere`. Tells whether the desktop entry is still linked.
+async fn keeps_the_entry_after_a_reinstall_without_desktop(elsewhere: bool) -> bool {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target, applications) = tool_with_desktop_entry(root.path());
+    let install = |target: InstallTarget| {
+        let (ctx, db) = (&ctx, db.clone());
+        async move {
+            install_single_package(
+                ctx,
+                &target,
+                db,
+                false,
+                false,
+                PortableConfig::default(),
+                InstallMode::Install,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    install(target.clone()).await;
+    let entry = applications.join("tool-soar.desktop");
+    assert!(entry.symlink_metadata().is_ok());
+
+    target.existing_install = Some(
+        db.with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into(),
+    );
+    target.desktop_integration = Some(false);
+    if elsewhere {
+        let copy = root.path().join("copy/tool");
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::copy(root.path().join("tool"), &copy).unwrap();
+        target.package.download_url = format!("file://{}", copy.display());
+    }
+    install(target).await;
+
+    entry.symlink_metadata().is_ok()
+}
+
+#[tokio::test]
+async fn a_reinstall_without_desktop_integration_removes_the_entry() {
+    assert!(!keeps_the_entry_after_a_reinstall_without_desktop(false).await);
+}
+
+#[tokio::test]
+async fn a_replacement_without_desktop_integration_removes_the_entry_of_the_old_install() {
+    assert!(!keeps_the_entry_after_a_reinstall_without_desktop(true).await);
+}
+
+#[tokio::test]
+async fn a_forced_install_of_another_version_keeps_the_desktop_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let (ctx, mut first) = local_tool(root.path(), "1.0", None);
+    let mut config = ctx.config().clone();
+    config.db_path = Some(root.path().join("db").display().to_string());
+    let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
+    let db = ctx.diesel_core_db().unwrap().clone();
+    first.desktop_integration = Some(false);
+    let report = perform_installation(&ctx, vec![first], &InstallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report.installed.len(), 1);
+    let (_, next) = local_tool(root.path(), "2.0", None);
+    assert!(next.existing_install.is_none());
+
+    let report = perform_installation(&ctx, vec![next], &InstallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(report.installed.len(), 1);
+    assert_eq!(recorded_desktop_integration(&db, "2.0"), Some(false));
+}
+
+/// Installs `targets` one at a time through `ctx`, as separate requests.
+async fn install_each(ctx: &SoarContext, targets: Vec<InstallTarget>) {
+    for target in targets {
+        let report = perform_installation(ctx, vec![target], &InstallOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            report.installed.len(),
+            1,
+            "failed: {:?}",
+            report.failed.len()
+        );
+    }
+}
+
+/// A context for `root` whose core database lives there too.
+fn context_with_db(root: &Path) -> SoarContext {
+    let (ctx, _) = local_tool(root, "1.0", None);
+    let mut config = ctx.config().clone();
+    config.db_path = Some(root.join("db").display().to_string());
+    SoarContext::new(config, Arc::new(soar_events::NullSink))
+}
+
+#[tokio::test]
+async fn a_package_without_an_id_does_not_take_the_setting_of_one_with_an_id() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context_with_db(root.path());
+    let (_, plain) = local_tool(root.path(), "1.0", None);
+    let (_, mut special) = local_tool(root.path(), "2.0", None);
+    special.package.pkg_id = Some("special".into());
+    special.desktop_integration = Some(false);
+    special.keep_others = true;
+    let (_, next) = local_tool(root.path(), "3.0", None);
+
+    install_each(&ctx, vec![plain, special, next]).await;
+
+    let db = ctx.diesel_core_db().unwrap();
+    assert_eq!(recorded_desktop_integration(db, "3.0"), None);
+}
+
+#[tokio::test]
+async fn a_reinstall_of_a_kept_version_keeps_its_own_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context_with_db(root.path());
+    let (_, first) = local_tool(root.path(), "1.0", None);
+    let (_, mut second) = local_tool(root.path(), "2.0", None);
+    second.desktop_integration = Some(false);
+    second.keep_others = true;
+    install_each(&ctx, vec![first, second]).await;
+    let db = ctx.diesel_core_db().unwrap().clone();
+    let (_, mut again) = local_tool(root.path(), "1.0", None);
+    again.existing_install = Some(
+        db.with_conn(|conn| {
+            CoreRepository::list_filtered(
+                conn,
+                None,
+                None,
+                None,
+                Some("1.0"),
+                None,
+                None,
+                None,
+                None,
+            )
+        })
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into(),
+    );
+    again.keep_others = true;
+
+    install_each(&ctx, vec![again]).await;
+
+    assert_eq!(recorded_desktop_integration(&db, "1.0"), None);
+}
+
+#[tokio::test]
+async fn a_family_spelled_in_another_case_keeps_the_desktop_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context_with_db(root.path());
+    let (_, mut first) = local_tool(root.path(), "1.0", None);
+    first.package.pkg_family = Some("Desktop".into());
+    first.desktop_integration = Some(false);
+    let (_, mut next) = local_tool(root.path(), "2.0", None);
+    next.package.pkg_family = Some("desktop".into());
+
+    install_each(&ctx, vec![first, next]).await;
+
+    let db = ctx.diesel_core_db().unwrap();
+    assert_eq!(recorded_desktop_integration(db, "2.0"), Some(false));
+}
+
+#[tokio::test]
+async fn the_newest_kept_version_gives_its_setting_when_none_is_linked() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context_with_db(root.path());
+    let (_, first) = local_tool(root.path(), "1.0", None);
+    let (_, mut second) = local_tool(root.path(), "2.0", None);
+    second.desktop_integration = Some(false);
+    second.keep_others = true;
+    install_each(&ctx, vec![first, second]).await;
+    let db = ctx.diesel_core_db().unwrap().clone();
+    db.with_conn(|conn| {
+        let rows =
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)?;
+        for row in rows {
+            CoreRepository::set_unlinked(conn, row.id, true)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let (_, mut third) = local_tool(root.path(), "3.0", None);
+    third.keep_others = true;
+
+    install_each(&ctx, vec![third]).await;
+
+    assert_eq!(recorded_desktop_integration(&db, "3.0"), Some(false));
+}

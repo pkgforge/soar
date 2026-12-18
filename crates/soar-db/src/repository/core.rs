@@ -87,6 +87,9 @@ pub struct InstalledPackageWithPortable {
     pub download_url: Option<String>,
     pub update_info: Option<String>,
     pub file_stamps: Option<Vec<FileStamp>>,
+    /// Whether the install gets desktop entries and icons. `None` when the
+    /// request did not say, which leaves the decision to soar.
+    pub desktop_integration: Option<bool>,
 }
 
 impl From<(Package, Option<PortablePackage>)> for InstalledPackageWithPortable {
@@ -118,6 +121,7 @@ impl From<(Package, Option<PortablePackage>)> for InstalledPackageWithPortable {
             download_url: pkg.download_url,
             update_info: pkg.update_info,
             file_stamps: pkg.file_stamps,
+            desktop_integration: pkg.desktop_integration,
         }
     }
 }
@@ -407,7 +411,8 @@ impl CoreRepository {
 
     /// Updates an installed package after successful installation.
     /// Only updates the record with is_installed=false (the newly created one).
-    /// A resumed install records the profile of the attempt that finished it.
+    /// A resumed install records the profile and desktop integration of the
+    /// attempt that finished it.
     #[allow(clippy::too_many_arguments)]
     pub fn record_installation(
         conn: &mut SqliteConnection,
@@ -421,6 +426,7 @@ impl CoreRepository {
         installed_date: &str,
         installed_path: &str,
         profile: &str,
+        desktop_integration: Option<bool>,
     ) -> QueryResult<Option<i32>> {
         let provides = provides.map(|v| serde_json::to_value(v).unwrap_or_default());
         diesel::update(
@@ -439,6 +445,7 @@ impl CoreRepository {
             packages::checksum.eq(checksum),
             packages::installed_path.eq(installed_path),
             packages::profile.eq(profile),
+            packages::desktop_integration.eq(desktop_integration),
         ))
         .returning(packages::id)
         .get_result(conn)
@@ -598,6 +605,29 @@ impl CoreRepository {
             .count()
             .get_result(conn)?;
         Ok(count > 0)
+    }
+
+    /// The desktop setting of the installed copy of a package, the linked one
+    /// first, then the newest. The id and family match as elsewhere: none
+    /// matches only none.
+    pub fn installed_desktop_integration(
+        conn: &mut SqliteConnection,
+        repo_name: &str,
+        pkg_name: &str,
+        pkg_id: Option<&str>,
+        pkg_family: Option<&str>,
+    ) -> QueryResult<Option<bool>> {
+        packages::table
+            .filter(packages::repo_name.eq(repo_name))
+            .filter(packages::pkg_name.eq(pkg_name))
+            .filter(match_pkg_id(pkg_id))
+            .filter(match_pkg_family(pkg_family))
+            .filter(packages::is_installed.eq(true))
+            .order((packages::unlinked.asc(), packages::id.desc()))
+            .select(packages::desktop_integration)
+            .first::<Option<bool>>(conn)
+            .optional()
+            .map(Option::flatten)
     }
 
     /// Deletes pending (is_installed=false) records for a package and returns their paths.
