@@ -64,9 +64,11 @@ pub fn find(desktop_dir: &Path, install_dir: &Path) -> std::io::Result<Vec<AppEn
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err),
     };
-    let mut found: Vec<AppEntry> = entries
-        .flatten()
-        .map(|entry| entry.path())
+    let paths = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut found: Vec<AppEntry> = paths
+        .into_iter()
         .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
         .filter_map(|path| {
             let (program, shown) = read_entry(&path)?;
@@ -341,9 +343,10 @@ fn repoint(content: &str, from: &str, to: &str) -> String {
 }
 
 /// The key of `line` when it is one that holds paths.
+/// A localized key, such as `Icon[de]`, is the key it localizes.
 fn path_key(line: &str) -> Option<&str> {
     line.split_once('=')
-        .map(|(key, _)| key.trim())
+        .and_then(|(key, _)| key.trim().split('[').next())
         .filter(|key| PATH_KEYS.contains(key))
 }
 
@@ -379,8 +382,17 @@ fn replace_value(line: &str, from: &str, to: &str) -> String {
 fn replace_paths(line: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = 0;
+    let (mut scanned, mut quoted, mut escaped) = (0, false, false);
     for (at, _) in line.match_indices(from) {
-        let quoted = in_quotes(&line[..at]);
+        for c in line[scanned..at].chars() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if quoted => escaped = true,
+                '"' => quoted = !quoted,
+                _ => {}
+            }
+        }
+        scanned = at;
         let blank = |c: char| c == ' ' || c == '\t';
         let starts_path = line[..at]
             .chars()
@@ -399,23 +411,6 @@ fn replace_paths(line: &str, from: &str, to: &str) -> String {
     }
     out.push_str(&line[rest..]);
     out
-}
-
-/// Whether the end of `text`, the start of an `Exec` line, is inside a
-/// quoted argument.
-fn in_quotes(text: &str) -> bool {
-    let mut quoted = false;
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' if quoted => {
-                chars.next();
-            }
-            '"' => quoted = !quoted,
-            _ => {}
-        }
-    }
-    quoted
 }
 
 /// The real path of `path`. When `path` is gone, it is the real path of

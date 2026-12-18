@@ -505,3 +505,27 @@ fn a_desktop_directory_that_cannot_be_read_is_an_error() {
     fs::set_permissions(fx.desktop(), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(found.is_err());
 }
+
+#[test]
+fn a_localized_path_key_is_moved_with_the_key_it_localizes() {
+    assert_eq!(
+        repoint(
+            "Icon[de]=/p/app-1/de.png\nName[de]=/p/app-1\n",
+            "/p/app-1",
+            "/p/app-2"
+        ),
+        "Icon[de]=/p/app-2/de.png\nName[de]=/p/app-1\n"
+    );
+}
+
+#[test]
+fn quotes_are_tracked_across_every_path_of_a_line() {
+    assert_eq!(
+        repoint(
+            "Exec=\"/p/app-1/a \\\" /p/app-1 x\" /p/app-1 /p/app-1/b\n",
+            "/p/app-1",
+            "/p/app-2"
+        ),
+        "Exec=\"/p/app-2/a \\\" /p/app-1 x\" /p/app-2 /p/app-2/b\n"
+    );
+}
