@@ -168,3 +168,25 @@ fn a_resumed_install_records_the_profile_that_finished_it() {
         .unwrap();
     assert_eq!(profile, "default");
 }
+
+#[test]
+fn only_linked_installs_are_listed_as_linked() {
+    let mut db = DbConnection::open(":memory:", DbType::Core).unwrap();
+    let conn = db.conn();
+    let kept = add(conn, "1", "/packages/demo-1");
+    add(conn, "2", "/packages/demo-2");
+    let pending = add(conn, "3", "/packages/demo-3");
+    diesel::update(packages::table.filter(packages::id.eq(kept)))
+        .set(packages::unlinked.eq(true))
+        .execute(conn)
+        .unwrap();
+    diesel::update(packages::table.filter(packages::id.eq(pending)))
+        .set(packages::is_installed.eq(false))
+        .execute(conn)
+        .unwrap();
+
+    assert_eq!(
+        CoreRepository::linked_paths(conn, "demo").unwrap(),
+        ["/packages/demo-2"]
+    );
+}

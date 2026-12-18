@@ -28,6 +28,7 @@ use soar_dl::{
     xattr::{can_resume, read_usable_resume},
 };
 use soar_events::{BuildStage, EventSinkHandle, InstallStage, OperationId, SoarEvent};
+use soar_package::app_entries;
 use soar_utils::{
     hash::{calculate_checksum, hash_string},
     path::{is_safe_component, is_same_path},
@@ -1903,7 +1904,8 @@ impl PackageInstaller {
         }
 
         if !unlinked {
-            let mut others = self.db.with_conn(|conn| {
+            let (mut others, was_linked) = self.db.with_conn(|conn| {
+                let was_linked = CoreRepository::linked_paths(conn, pkg_name)?;
                 CoreRepository::unlink_others(
                     conn,
                     pkg_name,
@@ -1912,6 +1914,7 @@ impl PackageInstaller {
                     self.package.pkg_family.as_deref(),
                     version,
                 )
+                .map(|others| (others, was_linked))
             })?;
 
             if !others.is_empty()
@@ -1927,6 +1930,18 @@ impl PackageInstaller {
             }
             // This install's links are already in place, so only what still
             // points into another install is left to remove.
+            // An entry that the app wrote for itself runs the install it
+            // was started from, and this install takes over from the linked
+            // one. That can be a build of the same version, which stays
+            // linked until cleanup removes it. An entry of a kept install
+            // that was not linked stays.
+            if let Ok(desktop_dir) = self.config.get_desktop_path() {
+                for path in was_linked.iter().map(Path::new) {
+                    if path != self.install_dir {
+                        app_entries::move_between(&desktop_dir, path, &self.install_dir);
+                    }
+                }
+            }
             for path in others {
                 let path = PathBuf::from(path);
                 if path != self.install_dir {

@@ -6,6 +6,7 @@ use std::{
 use soar_core::{SoarResult, database::models::InstalledPackage, package::remove::PackageRemover};
 use soar_db::repository::core::CoreRepository;
 use soar_events::{RemoveStage, SoarEvent};
+use soar_package::app_entries;
 use soar_utils::{
     error::FileSystemResult,
     fs::{refresh_icon_theme, walk_dir},
@@ -107,7 +108,8 @@ pub async fn remove_broken_packages(ctx: &SoarContext) -> SoarResult<RemoveRepor
         };
 
         match removal {
-            Ok(()) => {
+            Ok(app_entries) => {
+                app_entries::remove(&app_entries);
                 ctx.events().emit(SoarEvent::Removing {
                     op_id,
                     pkg_name: pkg_name.clone(),

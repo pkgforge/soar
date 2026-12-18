@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use soar_config::config::Config;
 use soar_db::models::core::NewPackage;
@@ -194,4 +197,114 @@ fn a_url_naming_several_kept_releases_asks_which_to_remove() {
     };
     assert_eq!(candidates.len(), 2);
     assert_eq!(resolved_ids(&ctx, url, true), [old, new]);
+}
+
+/// A context whose paths lie under a temporary root, with linked `foo` 2,
+/// kept `foo` 1 when asked for, and an entry that `foo` 2 wrote for itself.
+struct OwnEntry {
+    ctx: SoarContext,
+    /// The linked install.
+    linked: InstalledPackage,
+    /// The entry that the app wrote.
+    entry: PathBuf,
+    /// The install directories of `foo` 1 and `foo` 2.
+    dirs: [PathBuf; 2],
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+fn app_with_own_entry(root: &Path, kept: bool) -> OwnEntry {
+    let turn = crate::test_env::data_home(&root.join("data"));
+    // Removal reads the hooks that the packages file declares.
+    // SAFETY: test-only, and changed only by the holder of the turn.
+    unsafe { std::env::set_var("SOAR_PACKAGES_CONFIG", root.join("packages.stav")) };
+    let mut config = Config::default_config::<&str>(&[]);
+    config.db_path = Some(root.join("db").display().to_string());
+    config.bin_path = Some(root.join("bin").display().to_string());
+    config.desktop_path = Some(root.join("applications").display().to_string());
+    config.repositories = Vec::new();
+    config.profile.get_mut("default").unwrap().packages_path =
+        Some(root.join("packages").display().to_string());
+    let ctx = SoarContext::new(config, Arc::new(NullSink));
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::create_dir_all(root.join("applications")).unwrap();
+    let dirs = ["1", "2"].map(|version| root.join(format!("packages/foo-{version}")));
+    let mut linked = None;
+    for (version, dir) in [("1", &dirs[0]), ("2", &dirs[1])] {
+        if version == "1" && !kept {
+            continue;
+        }
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("foo"), "").unwrap();
+        let db = ctx.diesel_core_db().unwrap();
+        let id = db
+            .with_conn(|conn| {
+                CoreRepository::insert(
+                    conn,
+                    &NewPackage {
+                        repo_name: "local",
+                        pkg_name: "foo",
+                        version,
+                        installed_path: &dir.display().to_string(),
+                        installed_date: "2026-12-09 00:00:00",
+                        profile: "default",
+                        is_installed: true,
+                        unlinked: version == "1",
+                        desktop_integration: Some(false),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        linked = Some(
+            db.with_conn(|conn| CoreRepository::find_by_id(conn, id))
+                .unwrap()
+                .unwrap()
+                .into(),
+        );
+    }
+    let entry = root.join("applications/Foo.desktop");
+    std::fs::write(&entry, own_entry(&dirs[1])).unwrap();
+    OwnEntry {
+        ctx,
+        linked: linked.unwrap(),
+        entry,
+        dirs,
+        _turn: turn,
+    }
+}
+
+fn own_entry(dir: &Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec={}/foo %U\n",
+        dir.display()
+    )
+}
+
+#[tokio::test]
+async fn removing_the_linked_install_hands_the_apps_entry_to_the_one_that_takes_over() {
+    let root = tempfile::tempdir().unwrap();
+    let fx = app_with_own_entry(root.path(), true);
+
+    let report = perform_removal(&fx.ctx, vec![fx.linked.clone()])
+        .await
+        .unwrap();
+
+    assert_eq!(report.relinked.len(), 1, "{:?}", report.failed);
+    assert_eq!(
+        std::fs::read_to_string(&fx.entry).unwrap(),
+        own_entry(&fx.dirs[0])
+    );
+}
+
+#[tokio::test]
+async fn removing_the_last_install_removes_the_apps_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let fx = app_with_own_entry(root.path(), false);
+
+    let report = perform_removal(&fx.ctx, vec![fx.linked.clone()])
+        .await
+        .unwrap();
+
+    assert_eq!(report.removed.len(), 1, "{:?}", report.failed);
+    assert!(std::fs::symlink_metadata(&fx.entry).is_err());
 }

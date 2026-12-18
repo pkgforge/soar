@@ -771,3 +771,155 @@ fn install_records_the_profile_it_installs_into() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].profile, "work");
 }
+
+#[test]
+fn a_linked_install_takes_the_apps_entry_of_the_linked_one_only() {
+    use std::sync::Arc;
+
+    use soar_db::repository::core::CoreRepository;
+
+    use super::{Config, DieselDatabase, InstallTarget, PackageInstaller};
+
+    let root = tempdir().unwrap();
+    let packages = root.path().join("packages");
+    let desktop = root.path().join("applications");
+    fs::create_dir_all(&desktop).unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    for (version, unlinked) in [("1", false), ("2", true), ("3", true)] {
+        let dir = packages.join(format!("foo-{version}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("foo"), "").unwrap();
+        db.with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &soar_db::models::core::NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    version,
+                    installed_path: &dir.to_string_lossy(),
+                    installed_date: "2026-12-18 00:00:00",
+                    profile: "default",
+                    is_installed: version != "3",
+                    unlinked,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    }
+    let entry = |version: &str| {
+        format!(
+            "[Desktop Entry]\nType=Application\nExec={}/foo-{version}/foo\n",
+            packages.display()
+        )
+    };
+    fs::write(desktop.join("Foo.desktop"), entry("1")).unwrap();
+    fs::write(desktop.join("Foo 2.desktop"), entry("2")).unwrap();
+
+    let mut config = Config::default_config_for_mode(&["none"], false);
+    config.bin_path = Some(root.path().join("bin").display().to_string());
+    config.desktop_path = Some(desktop.display().to_string());
+    let target = InstallTarget {
+        package: Package {
+            pkg_name: "foo".into(),
+            version: "3".into(),
+            repo_name: "local".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let installer = ready(PackageInstaller::new(
+        &target,
+        packages.join("foo-3"),
+        None,
+        db.clone(),
+        Vec::new(),
+        config,
+        Arc::new(soar_events::NullSink),
+        0,
+    ))
+    .unwrap();
+    ready(installer.record(false, None, None, None, None, None)).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(desktop.join("Foo.desktop")).unwrap(),
+        entry("3")
+    );
+    assert_eq!(
+        fs::read_to_string(desktop.join("Foo 2.desktop")).unwrap(),
+        entry("2")
+    );
+}
+
+#[test]
+fn a_new_build_of_the_same_version_takes_the_apps_entry() {
+    use std::sync::Arc;
+
+    use soar_db::repository::core::CoreRepository;
+
+    use super::{Config, DieselDatabase, InstallTarget, PackageInstaller};
+
+    let root = tempdir().unwrap();
+    let packages = root.path().join("packages");
+    let desktop = root.path().join("applications");
+    fs::create_dir_all(&desktop).unwrap();
+    let (old, new) = (packages.join("foo-1-old"), packages.join("foo-1-new"));
+    for dir in [&old, &new] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("foo"), "").unwrap();
+    }
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    db.with_conn(|conn| {
+        CoreRepository::insert(
+            conn,
+            &soar_db::models::core::NewPackage {
+                repo_name: "local",
+                pkg_name: "foo",
+                version: "1",
+                installed_path: &old.to_string_lossy(),
+                installed_date: "2026-12-18 00:00:00",
+                profile: "default",
+                is_installed: true,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let entry = |dir: &Path| {
+        format!(
+            "[Desktop Entry]\nType=Application\nExec={}/foo\n",
+            dir.display()
+        )
+    };
+    fs::write(desktop.join("Foo.desktop"), entry(&old)).unwrap();
+
+    let mut config = Config::default_config_for_mode(&["none"], false);
+    config.bin_path = Some(root.path().join("bin").display().to_string());
+    config.desktop_path = Some(desktop.display().to_string());
+    let target = InstallTarget {
+        package: Package {
+            pkg_name: "foo".into(),
+            version: "1".into(),
+            repo_name: "local".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let installer = ready(PackageInstaller::new(
+        &target,
+        &new,
+        None,
+        db.clone(),
+        Vec::new(),
+        config,
+        Arc::new(soar_events::NullSink),
+        0,
+    ))
+    .unwrap();
+    ready(installer.record(false, None, None, None, None, None)).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(desktop.join("Foo.desktop")).unwrap(),
+        entry(&new)
+    );
+}

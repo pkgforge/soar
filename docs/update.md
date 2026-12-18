@@ -78,6 +78,9 @@ switch back, run [`soar use bat`](./use.md) and select the older version.
 Retained copies take up disk space and are not pinned by this option.
 A later upgrade without `--keep` can remove unpinned versions.
 
+A desktop entry that the app wrote for itself is pointed at the new
+version. See [Entries that apps write](./install.md#entries-that-apps-write).
+
 Soar keeps distinct versions. A recipe or update feed can replace a build
 of the same version, for example after a change to the recipe's file layout.
 A repository update skips a version that is already installed.

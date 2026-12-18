@@ -74,7 +74,7 @@ When you run `soar use <package>`, soar:
 3. Marks the selected variant active in the database and the others inactive.
 4. Removes the links of the other variants: commands, manual pages, completions, desktop entries and icons.
 5. Links the primary binary and every provides symlink (for example `cat`, `ls`, `chmod`) of the selected variant. If a regular file, or a link that Soar does not own, already has the name of a command, Soar leaves it in place and does not link that command. Soar replaces such a link only when its target is missing.
-6. Links the desktop entries and icons of the selected variant, when desktop integration is on for it.
+6. Links the desktop entries and icons of the selected variant, when desktop integration is on for it. An entry that the app wrote for itself for the variant that was linked is pointed at the selected variant. When the menu shows such an entry for the command of the selected variant, Soar links no desktop entry or icon of its own.
 
 The steps below walk through the interactive selection.
 
@@ -148,6 +148,8 @@ All binaries listed in the package's `provides` field:
 ### Desktop entries and icons
 
 Soar removes the desktop entries and icons of the other variants and links those of the selected variant. A variant from a repository gets them only when desktop integration is on for that repository and the package does not turn it off. A variant installed from a URL or a local file gets them unless `desktop_integration` in `settings` is `false`. A variant installed with `--no-desktop`, or with `desktop_integration` in its package block, follows that setting before these rules. When `--no-desktop`, the package block, `settings` or the repository turns them off, Soar also removes the ones that the selected variant had. This is also true when the index no longer has the package. When only the index turns them off, Soar keeps them. Soar also keeps them when the index no longer has the package and no setting turns them off. A repository that is no longer in the configuration has no setting. Soar does not remove the entries and icons that a package keeps in a subdirectory. Such a link stays until the selected variant replaces that same link.
+
+An app can write a desktop entry for itself when it starts. When the entry ran the variant that was linked, Soar points it at the selected variant. When the menu shows the entry and it runs the command of the selected variant, Soar links no desktop entry or icon of its own for that variant. See [Entries that apps write](./install.md#entries-that-apps-write).
 When the desktop entry of the selected variant starts its own command, the
 application menu starts the selected variant:
 

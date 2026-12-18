@@ -2784,6 +2784,55 @@ async fn keeps_the_entry_after_a_reinstall_without_desktop(elsewhere: bool) -> b
 }
 
 #[tokio::test]
+async fn a_reinstall_links_no_entry_for_an_app_with_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target, applications) = tool_with_desktop_entry(root.path(), None);
+    let install = |target: InstallTarget| {
+        let (ctx, db) = (&ctx, db.clone());
+        async move {
+            install_single_package(
+                ctx,
+                &target,
+                db,
+                false,
+                false,
+                PortableConfig::default(),
+                InstallMode::Install,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    install(target.clone()).await;
+    let entry = applications.join("tool-soar.desktop");
+    assert!(entry.symlink_metadata().is_ok());
+    let installed: InstalledPackage = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into();
+    let own = applications.join("Tool.desktop");
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=Tool\nExec={}/tool %U\n",
+        installed.installed_path
+    );
+    fs::write(&own, &content).unwrap();
+    target.existing_install = Some(installed);
+
+    install(target).await;
+
+    assert!(
+        entry.symlink_metadata().is_err(),
+        "soar kept a second entry"
+    );
+    assert_eq!(fs::read_to_string(&own).unwrap(), content);
+}
+
+#[tokio::test]
 async fn a_reinstall_without_desktop_integration_removes_the_entry() {
     assert!(!keeps_the_entry_after_a_reinstall_without_desktop(false).await);
 }

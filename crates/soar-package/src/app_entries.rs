@@ -1,0 +1,358 @@
+//! Desktop entries that an app writes for itself.
+//!
+//! Some apps write a desktop entry for themselves when they start, as a
+//! regular file in the desktop directory, with an `Exec` that runs the file
+//! they were started from. When that file lies in an install directory, the
+//! entry belongs to that install: soar moves it to the install that takes
+//! over, and removes it when the install goes. An entry that runs a command
+//! by name, or through the bin directory, belongs to no install and is left
+//! alone.
+
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Component, Path, PathBuf},
+};
+
+use tracing::{debug, warn};
+
+use crate::error::{ErrorContext, Result};
+
+/// The largest file that is read as a desktop entry.
+const MAX_ENTRY_SIZE: u64 = 1 << 20;
+
+/// The keys whose paths follow the program to another install.
+const PATH_KEYS: [&str; 3] = ["Exec", "TryExec", "Icon"];
+
+/// A desktop entry that an app wrote for itself, whose program lies in an
+/// install directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppEntry {
+    /// The desktop entry file.
+    pub path: PathBuf,
+    /// The install directory, as the entry names it.
+    dir: PathBuf,
+    /// The program, relative to `dir`.
+    program: PathBuf,
+    /// Whether the menu shows the entry.
+    shown: bool,
+}
+
+/// The entries in `desktop_dir` that an app wrote for itself and that run a
+/// program inside `install_dir`. The directory is matched as given and as
+/// resolved, since an app names the file it runs from by its real path.
+pub fn find(desktop_dir: &Path, install_dir: &Path) -> Vec<AppEntry> {
+    let mut dirs = vec![install_dir.to_path_buf()];
+    if let Ok(real) = fs::canonicalize(install_dir)
+        && real != install_dir
+    {
+        dirs.push(real);
+    }
+    let Ok(entries) = fs::read_dir(desktop_dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<AppEntry> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
+        .filter_map(|path| {
+            let (program, shown) = read_entry(&path)?;
+            dirs.iter().find_map(|dir| {
+                let rel = program.strip_prefix(dir).ok()?;
+                rel.components().next()?;
+                Some(AppEntry {
+                    path: path.clone(),
+                    dir: dir.clone(),
+                    program: rel.to_path_buf(),
+                    shown,
+                })
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
+/// Points each of `entries` at the same program in `install_dir`, the
+/// install that takes over. An entry is left as it is when `install_dir`
+/// lacks its program, or when its paths cannot be rewritten as they are
+/// written.
+pub fn move_to(entries: &[AppEntry], install_dir: &Path) {
+    for entry in entries {
+        if let Err(err) = move_entry(entry, install_dir) {
+            warn!(
+                "could not point the desktop entry {} at {}: {err}",
+                entry.path.display(),
+                install_dir.display()
+            );
+        }
+    }
+}
+
+/// Moves the entries in `desktop_dir` that run a program inside `from` to
+/// the same program in `to`, as [`move_to`] does.
+pub fn move_between(desktop_dir: &Path, from: &Path, to: &Path) {
+    move_to(&find(desktop_dir, from), to);
+}
+
+/// Whether an entry in `desktop_dir` that an app wrote for itself shows in
+/// the menu and runs `program`, the command of an install in `install_dir`.
+/// Soar then links no entry of its own for the install, so the app shows
+/// once. A hidden entry, such as a handler of a URL scheme, an entry that
+/// only some desktops show, or one that runs another program of the install,
+/// does not count.
+pub fn shows_program(desktop_dir: &Path, install_dir: &Path, program: &Path) -> bool {
+    let Ok(program) = fs::canonicalize(program) else {
+        return false;
+    };
+    find(desktop_dir, install_dir).iter().any(|entry| {
+        entry.shown
+            && fs::canonicalize(entry.dir.join(&entry.program)).is_ok_and(|runs| runs == program)
+    })
+}
+
+/// Removes `entries`. An entry that the app has since pointed elsewhere is
+/// kept.
+pub fn remove(entries: &[AppEntry]) {
+    for entry in entries {
+        if !still_runs(entry) {
+            continue;
+        }
+        if let Err(err) = fs::remove_file(&entry.path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(
+                "could not remove the desktop entry {}: {err}",
+                entry.path.display()
+            );
+        }
+    }
+}
+
+fn move_entry(entry: &AppEntry, to: &Path) -> Result<()> {
+    if entry.dir == to || !still_runs(entry) {
+        return Ok(());
+    }
+    let target = to.join(&entry.program);
+    if fs::symlink_metadata(&target).is_err() {
+        debug!(
+            entry = %entry.path.display(),
+            "keeping a desktop entry whose program the new install lacks"
+        );
+        return Ok(());
+    }
+    let (Some(from), Some(to_text)) = (writable(&entry.dir), writable(to)) else {
+        debug!(entry = %entry.path.display(), "keeping a desktop entry whose paths need escaping");
+        return Ok(());
+    };
+    // Only a quoted path can hold a space, so a path that gains one would
+    // split the command.
+    if to_text.contains(char::is_whitespace) && !from.contains(char::is_whitespace) {
+        return Ok(());
+    }
+    let content = fs::read_to_string(&entry.path)
+        .with_context(|| format!("reading {}", entry.path.display()))?;
+    let moved = repoint(&content, &format!("{from}/"), &format!("{to_text}/"));
+    if main_exec(&moved).and_then(program) != Some(target) {
+        return Ok(());
+    }
+    replace_file(&entry.path, &moved)
+}
+
+/// Whether `entry` is still a regular file that runs its program, as it did
+/// when it was found.
+fn still_runs(entry: &AppEntry) -> bool {
+    read_entry(&entry.path).is_some_and(|(program, _)| program == entry.dir.join(&entry.program))
+}
+
+/// The program that the desktop entry at `path` runs, and whether the menu
+/// shows the entry, when it is a regular file of a reasonable size whose
+/// `Exec` names a program by an absolute path.
+fn read_entry(path: &Path) -> Option<(PathBuf, bool)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_ENTRY_SIZE {
+        return None;
+    }
+    let content = fs::read_to_string(path).ok()?;
+    let program = main_exec(&content).and_then(program)?;
+    // An entry that only some desktops show may be hidden in this one.
+    let shown = main_value(&content, "Type") == Some("Application")
+        && main_value(&content, "NoDisplay") != Some("true")
+        && main_value(&content, "Hidden") != Some("true")
+        && main_value(&content, "OnlyShowIn").is_none()
+        && main_value(&content, "NotShowIn").is_none();
+    Some((program, shown))
+}
+
+/// The value of `Exec` in the `[Desktop Entry]` group.
+fn main_exec(content: &str) -> Option<&str> {
+    main_value(content, "Exec")
+}
+
+/// The value of `key` in the `[Desktop Entry]` group.
+fn main_value<'a>(content: &'a str, key: &str) -> Option<&'a str> {
+    let mut in_main = false;
+    for line in content.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_main = line == "[Desktop Entry]";
+            continue;
+        }
+        if in_main
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim() == key
+        {
+            return Some(value.trim());
+        }
+    }
+    None
+}
+
+/// The program that an `Exec` value runs, when it is an absolute path that
+/// does not climb out of a directory. A program run through `env` is the
+/// first argument after the variables.
+fn program(exec: &str) -> Option<PathBuf> {
+    let mut args = exec_args(exec)?.into_iter();
+    let mut first = args.next()?;
+    if Path::new(&first)
+        .file_name()
+        .is_some_and(|name| name == "env")
+    {
+        first = args.find(|arg| !arg.contains('='))?;
+    }
+    let path = PathBuf::from(first);
+    (path.is_absolute() && !path.components().any(|c| c == Component::ParentDir)).then_some(path)
+}
+
+/// The arguments of an `Exec` value, as the desktop entry specification
+/// quotes them. `None` for an unterminated quote.
+fn exec_args(exec: &str) -> Option<Vec<String>> {
+    let exec = unescape(exec);
+    let mut chars = exec.chars().peekable();
+    let mut args = Vec::new();
+    loop {
+        while chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+        let Some(&first) = chars.peek() else {
+            return Some(args);
+        };
+        let mut arg = String::new();
+        if first == '"' {
+            chars.next();
+            loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => arg.push(chars.next()?),
+                    c => arg.push(c),
+                }
+            }
+        } else {
+            while let Some(c) = chars.next_if(|c| *c != ' ' && *c != '\t') {
+                arg.push(c);
+            }
+        }
+        args.push(arg);
+    }
+}
+
+/// A string value with the escapes of the desktop entry specification
+/// undone. A backslash before any other character stays for the quoting of
+/// `Exec`.
+fn unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// `path` as text that an `Exec` value holds as it is, inside quotes or
+/// out: one without the characters that need escaping there.
+fn writable(path: &Path) -> Option<&str> {
+    path.to_str().filter(|text| {
+        !text.contains(|c: char| matches!(c, '"' | '`' | '$' | '\\' | '%') || c.is_control())
+    })
+}
+
+/// `content` with each path that starts with `from` in the path keys of
+/// every group made to start with `to` instead.
+fn repoint(content: &str, from: &str, to: &str) -> String {
+    content
+        .split_inclusive('\n')
+        .map(|line| {
+            let is_path_key = line
+                .split_once('=')
+                .is_some_and(|(key, _)| PATH_KEYS.contains(&key.trim()));
+            if is_path_key {
+                replace_paths(line, from, to)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// `line` with each `from` that starts a path replaced by `to`. A path
+/// starts after the `=`, a quote or a space, so a longer path that ends with
+/// `from` is kept.
+fn replace_paths(line: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = 0;
+    for (at, _) in line.match_indices(from) {
+        let starts_path = line[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| matches!(c, '=' | '"' | ' ' | '\t'));
+        if starts_path && at >= rest {
+            out.push_str(&line[rest..at]);
+            out.push_str(to);
+            rest = at + from.len();
+        }
+    }
+    out.push_str(&line[rest..]);
+    out
+}
+
+/// Replaces the file at `path` with `content` in one step, with the same
+/// permissions.
+fn replace_file(path: &Path, content: &str) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mode = fs::metadata(path)
+        .with_context(|| format!("reading metadata of {}", path.display()))?
+        .permissions()
+        .mode();
+    let mut file = tempfile::Builder::new()
+        .prefix(".")
+        .suffix(".soar-tmp")
+        .tempfile_in(dir)
+        .with_context(|| format!("creating a file in {}", dir.display()))?;
+    file.write_all(content.as_bytes())
+        .with_context(|| "writing the desktop entry".into())?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode & 0o7777))
+        .with_context(|| "setting the permissions of the desktop entry".into())?;
+    file.persist(path)
+        .map_err(|err| err.error)
+        .with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "app_entries_tests.rs"]
+mod tests;

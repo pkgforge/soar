@@ -10,7 +10,7 @@ use soar_db::repository::{
     core::{CoreRepository, SortDirection},
     metadata::MetadataRepository,
 };
-use soar_package::{formats::common::setup_portable_dir, integrate_package};
+use soar_package::{app_entries, formats::common::setup_portable_dir, integrate_package};
 use tracing::debug;
 
 use crate::{
@@ -77,12 +77,14 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
     // is never left in a state where all variants are unlinked.
     // A reinstall can replace the row after it was read. Nothing is unlinked
     // then, or no variant would stay linked.
-    let others = diesel_db
+    let (others, was_linked) = diesel_db
         .transaction(|conn| {
+            let was_linked = CoreRepository::linked_paths(conn, pkg_name)?;
             if CoreRepository::link_by_row_id(conn, selected_package.id)? == 0 {
                 return Ok(None);
             }
-            CoreRepository::unlink_all_but(conn, pkg_name, selected_package.id).map(Some)
+            CoreRepository::unlink_all_but(conn, pkg_name, selected_package.id)
+                .map(|others| Some((others, was_linked)))
         })?
         .ok_or_else(|| SoarError::Custom("The selected variant is no longer installed".into()))?;
 
@@ -91,10 +93,17 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
     let install_dir = PathBuf::from(&selected_package.installed_path);
 
     // A command only the previous variant had would otherwise keep running
-    // it after the switch.
+    // it after the switch. An entry that the app wrote for itself runs the
+    // selected variant instead of the one that was linked. An entry of a
+    // kept variant that was not linked stays.
+    let desktop_dir = config.get_desktop_path().ok();
     for path in others {
+        let took_over = was_linked.contains(&path);
         let path = PathBuf::from(path);
         if path != install_dir {
+            if let Some(desktop_dir) = desktop_dir.as_deref().filter(|_| took_over) {
+                app_entries::move_between(desktop_dir, &path, &install_dir);
+            }
             remove_install_links(config, &path, None)?;
         }
     }
@@ -160,10 +169,17 @@ pub async fn switch_variant(ctx: &SoarContext, id: u64) -> SoarResult<()> {
         Some(setting) => !setting,
         None => configured && !config.has_desktop_integration(repo_name),
     };
-    if turned_off {
+    // An app that wrote an entry for itself shows up once, under its own.
+    let app_owned = desktop_dir
+        .as_deref()
+        .zip(actual_bin)
+        .is_some_and(|(desktop_dir, command)| {
+            app_entries::shows_program(desktop_dir, &install_dir, command)
+        });
+    if turned_off || app_owned {
         remove_desktop_links(config, &install_dir)?;
     }
-    let integrate = integrate.unwrap_or(false);
+    let integrate = integrate.unwrap_or(false) && !app_owned;
 
     let installed_pkg: InstalledPackage = selected_package.into();
 

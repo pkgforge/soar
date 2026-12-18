@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use soar_config::config::Config;
 use soar_db::repository::core::CoreRepository;
+use soar_package::app_entries;
 use soar_utils::{fs::remove_contained_dir, path::is_same_path};
 use tracing::warn;
 
@@ -147,12 +148,24 @@ fn remove_versions(
             // The deletion stays bound to open descriptors, so a link
             // swapped in along the path fails it instead of redirecting it.
             let root = packages_root(profile)?;
+            // An entry that the app wrote for itself and that still runs
+            // this version was not taken over when the newer one was linked,
+            // for example because this version was not linked. It follows
+            // the newer one, or goes with this version.
+            let leftover = config
+                .get_desktop_path()
+                .map(|desktop_dir| app_entries::find(&desktop_dir, installed_path))
+                .unwrap_or_default();
             remove_contained_dir(&root, installed_path).map_err(|err| {
                 SoarError::Custom(format!(
                     "removing old package directory {}: {err}",
                     installed_path.display()
                 ))
             })?;
+            if let Some(latest) = &latest {
+                app_entries::move_to(&leftover, Path::new(latest));
+            }
+            app_entries::remove(&leftover);
             removed(installed_path);
         }
         cleared.push(*id);

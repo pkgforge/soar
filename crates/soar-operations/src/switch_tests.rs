@@ -350,3 +350,60 @@ async fn switching_to_a_variant_the_index_lacks_removes_entries_the_settings_tur
 
     assert!(fs::symlink_metadata(&entry).is_err());
 }
+
+#[tokio::test]
+async fn switching_moves_the_linked_variants_entry_and_links_none_of_soars() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let first = add_version(&ctx, root.path(), "local", "1", true);
+    let second = add_version(&ctx, root.path(), "local", "2", true);
+    add_version(&ctx, root.path(), "local", "3", true);
+    ctx.diesel_core_db()
+        .unwrap()
+        .with_conn(|conn| CoreRepository::link_by_row_id(conn, first as i32))
+        .unwrap();
+    let (first_dir, second_dir) = (
+        root.path().join("packages/local-1"),
+        root.path().join("packages/local-2"),
+    );
+    fs::write(
+        second_dir.join("foo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n",
+    )
+    .unwrap();
+    let own = root.path().join("desktop/Foo.desktop");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(
+        &own,
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Foo\nExec=\"{}/bin/foo\" %U\n",
+            first_dir.display()
+        ),
+    )
+    .unwrap();
+    let kept = root.path().join("desktop/Foo 3.desktop");
+    let kept_entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Foo 3\nExec={}/packages/local-3/bin/foo\n",
+        root.path().display()
+    );
+    fs::write(&kept, &kept_entry).unwrap();
+
+    switch_variant(&ctx, second).await.unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&kept).unwrap(),
+        kept_entry,
+        "the entry of a kept variant moved"
+    );
+    assert_eq!(
+        fs::read_to_string(&own).unwrap(),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Foo\nExec=\"{}/bin/foo\" %U\n",
+            second_dir.display()
+        )
+    );
+    assert!(
+        fs::symlink_metadata(root.path().join("desktop/foo-soar.desktop")).is_err(),
+        "soar linked a second entry"
+    );
+}
