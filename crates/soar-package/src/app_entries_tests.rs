@@ -190,27 +190,68 @@ fn moving_points_every_path_of_the_entry_at_the_new_install() {
 #[test]
 fn moving_keeps_an_entry_whose_program_the_new_install_lacks() {
     let fx = Fixture::new();
-    fs::remove_file(fx.install(2).join("app")).unwrap();
     let content = entry(&format!("{}/app", fx.install(1).display()));
     let path = fx.write_entry("App.desktop", &content);
+    let program = fx.install(2).join("app");
+    let lacks: [&dyn Fn(); 3] = [
+        &|| fs::remove_file(&program).unwrap(),
+        &|| fs::create_dir(&program).unwrap(),
+        &|| std::os::unix::fs::symlink("missing", &program).unwrap(),
+    ];
 
-    move_between(&fx.desktop(), &fx.install(1), &fx.install(2));
+    for lack in lacks {
+        lack();
+        move_between(&fx.desktop(), &fx.install(1), &fx.install(2));
 
-    assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        let _ = fs::remove_dir(&program).or_else(|_| fs::remove_file(&program));
+    }
 }
 
 #[test]
 fn moving_keeps_an_entry_when_the_new_path_would_need_escaping() {
     let fx = Fixture::new();
-    let odd = fx.root.path().join("packages/app-100%");
-    fs::create_dir_all(&odd).unwrap();
-    fs::write(odd.join("app"), "").unwrap();
     let content = entry(&format!("{}/app", fx.install(1).display()));
     let path = fx.write_entry("App.desktop", &content);
 
-    move_between(&fx.desktop(), &fx.install(1), &odd);
+    for name in ["app-100%", "John's", "app~rc1", "app(2)", "app#2"] {
+        let odd = fx.root.path().join("packages").join(name);
+        fs::create_dir_all(&odd).unwrap();
+        fs::write(odd.join("app"), "").unwrap();
 
-    assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        move_between(&fx.desktop(), &fx.install(1), &odd);
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), content, "{name}");
+    }
+}
+
+#[test]
+fn an_entry_whose_try_exec_cannot_run_does_not_stand_in_for_soars() {
+    let fx = Fixture::new();
+    let dir = fx.install(1);
+    let command = dir.join("app");
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = fx.write_entry(
+        "App.desktop",
+        &format!(
+            "{}TryExec={}\n",
+            entry(&command.display().to_string()),
+            dir.join("missing").display()
+        ),
+    );
+    assert!(!shows_program(&fx.desktop(), &dir, &command));
+
+    fs::write(
+        &path,
+        format!(
+            "{}TryExec={}\n",
+            entry(&command.display().to_string()),
+            command.display()
+        ),
+    )
+    .unwrap();
+
+    assert!(shows_program(&fx.desktop(), &dir, &command));
 }
 
 #[test]

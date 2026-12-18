@@ -202,6 +202,15 @@ fn clears_an_old_version_recorded_as_default_in_another_profile() {
 
 #[test]
 fn an_old_version_hands_the_apps_entry_to_the_newest_one() {
+    hands_over_the_apps_entry(false);
+}
+
+#[test]
+fn an_old_version_whose_directory_is_gone_hands_over_the_apps_entry() {
+    hands_over_the_apps_entry(true);
+}
+
+fn hands_over_the_apps_entry(already_gone: bool) {
     use soar_db::{models::core::NewPackage, repository::core::CoreRepository};
 
     use crate::database::{connection::DieselDatabase, models::Package};
@@ -251,6 +260,10 @@ fn an_old_version_hands_the_apps_entry_to_the_newest_one() {
         version: "2".to_owned(),
         ..Default::default()
     };
+
+    if already_gone {
+        fs::remove_dir_all(&old).unwrap();
+    }
 
     super::remove_old_versions(&package, &db, false, &config).unwrap();
 

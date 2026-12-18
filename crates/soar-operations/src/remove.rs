@@ -189,11 +189,16 @@ pub async fn perform_removal(
     // Removed after the whole batch, so nothing about to go is linked first.
     let mut relinked = Vec::new();
     for (gone, app_entries) in vacated {
+        // The entries of the app still go with the removed install, as
+        // nothing else would remove them later.
         let next = successor(ctx, &gone).unwrap_or_else(|err| {
-            warn!(
-                "could not find an install to link in place of {}: {err}",
-                gone.version
-            );
+            failed.push(FailedInfo {
+                pkg_name: gone.pkg_name.clone(),
+                error: format!(
+                    "removed {}, but could not find an install to link in its place: {err}",
+                    gone.version
+                ),
+            });
             None
         });
         // The app's own entries run the install that takes over, before the

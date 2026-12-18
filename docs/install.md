@@ -125,8 +125,9 @@ in the directory of an install. Soar then does these things:
 - When the entry runs the command of the linked install and the menu shows
   it, Soar does not link a desktop entry or icon of its own for it, and
   removes the ones that it linked before. A hidden entry, such as a handler
-  for links, an entry that only some desktops show, or an entry for another
-  program of the install, does not stop Soar from linking its own.
+  for links, an entry that only some desktops show, an entry whose `TryExec`
+  cannot run, or an entry for another program of the install, does not stop
+  Soar from linking its own.
 - When the install goes, through [`soar remove`](./remove.md) or after an
   update, Soar points the entry at the install that takes its place. When no
   install takes its place, or that install does not have the same program,

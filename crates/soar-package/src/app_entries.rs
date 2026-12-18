@@ -23,6 +23,11 @@ use crate::error::{ErrorContext, Result};
 const MAX_ENTRY_SIZE: u64 = 1 << 20;
 
 /// The keys whose paths follow the program to another install.
+/// The characters of the desktop entry specification that an `Exec` path
+/// cannot hold without escaping or quoting, apart from spaces, and `%`,
+/// which starts a field code.
+const RESERVED: &str = "\"'`$\\%><~|&;*?#()";
+
 const PATH_KEYS: [&str; 3] = ["Exec", "TryExec", "Icon"];
 
 /// A desktop entry that an app wrote for itself, whose program lies in an
@@ -135,7 +140,7 @@ fn move_entry(entry: &AppEntry, to: &Path) -> Result<()> {
         return Ok(());
     }
     let target = to.join(&entry.program);
-    if fs::symlink_metadata(&target).is_err() {
+    if !fs::metadata(&target).is_ok_and(|meta| meta.is_file()) {
         debug!(
             entry = %entry.path.display(),
             "keeping a desktop entry whose program the new install lacks"
@@ -181,7 +186,8 @@ fn read_entry(path: &Path) -> Option<(PathBuf, bool)> {
         && main_value(&content, "NoDisplay") != Some("true")
         && main_value(&content, "Hidden") != Some("true")
         && main_value(&content, "OnlyShowIn").is_none()
-        && main_value(&content, "NotShowIn").is_none();
+        && main_value(&content, "NotShowIn").is_none()
+        && main_value(&content, "TryExec").is_none_or(|try_exec| can_run(&unescape(try_exec)));
     Some((program, shown))
 }
 
@@ -282,12 +288,25 @@ fn unescape(value: &str) -> String {
     out
 }
 
+/// Whether `program`, a path or a command name that `PATH` finds, is an
+/// executable file, as a desktop checks the `TryExec` of an entry.
+fn can_run(program: &str) -> bool {
+    let executable = |path: &Path| {
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        return executable(Path::new(program));
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|dirs| std::env::split_paths(&dirs).any(|dir| executable(&dir.join(program))))
+}
+
 /// `path` as text that an `Exec` value holds as it is, inside quotes or
-/// out: one without the characters that need escaping there.
+/// out: one without the characters that need escaping or quoting there,
+/// apart from spaces.
 fn writable(path: &Path) -> Option<&str> {
-    path.to_str().filter(|text| {
-        !text.contains(|c: char| matches!(c, '"' | '`' | '$' | '\\' | '%') || c.is_control())
-    })
+    path.to_str()
+        .filter(|text| !text.contains(|c: char| RESERVED.contains(c) || c.is_control()))
 }
 
 /// `content` with each path that starts with `from` in the path keys of
