@@ -170,7 +170,10 @@ pub(crate) fn target(
     at: &Recipe,
     existing: Option<InstalledPackage>,
 ) -> InstallTarget {
-    crate::apply::create_install_target(&at_version(pkg, at), package, existing)
+    let mut target = crate::apply::create_install_target(&at_version(pkg, at), package, existing);
+    // A recipe names the machine of each artifact it installs.
+    target.skip_arch_check = true;
+    target
 }
 
 #[cfg(test)]

@@ -106,6 +106,9 @@ struct Package {
   desktop_integration: Option<Bool>
   ## Installs under the system root rather than your own.
   system:          Option<Bool>
+  ## `false` installs a download built for a machine this system does not
+  ## run, for a system that runs it through an emulator.
+  arch_check:      Option<Bool>
 }
 
 ## A shell that soar links package completions for.

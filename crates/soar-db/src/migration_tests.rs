@@ -503,3 +503,47 @@ fn installs_keep_their_records_and_default_desktop_integration() {
     assert_eq!(beeper.portable_home.as_deref(), Some("/home/beeper"));
     assert_eq!(beeper.desktop_integration, None);
 }
+
+#[test]
+fn installs_keep_their_records_and_have_the_arch_check() {
+    let mut conn = SqliteConnection::establish(":memory:").unwrap();
+    while conn
+        .pending_migrations(CORE_MIGRATIONS)
+        .unwrap()
+        .first()
+        .is_some_and(|m| m.name().version() != "202612170001000000".into())
+    {
+        conn.run_next_migration(CORE_MIGRATIONS).unwrap();
+    }
+    conn.batch_execute(
+        "INSERT INTO packages (id, repo_name, pkg_id, pkg_name, pkg_family, version, size,
+                               installed_path, installed_date, profile, pinned, is_installed,
+                               download_url)
+         VALUES
+         (42, 'local', NULL, 'dostoevsky', 'github.com.meroving', '1.3.0', 55, '/pkg/dostoevsky',
+          '2026-12-01', 'work', 1, 1, 'https://github.com/meroving/dostoevsky.AppImage'),
+         (43, 'soarpkgs', 'bat', 'bat', 'bat', '1.0', 7, '/pkg/bat', '2026-12-02', 'default', 0,
+          1, NULL);
+         INSERT INTO portable_package (package_id, portable_home) VALUES (42, '/home/dost');",
+    )
+    .unwrap();
+
+    apply_migrations(&mut conn, &DbType::Core).unwrap();
+
+    assert_eq!(pending(&mut conn), 0);
+    assert_eq!(count(&mut conn, "arch_check IS NULL"), 2);
+    let app = crate::repository::core::CoreRepository::find_by_id_with_portable(&mut conn, 42)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            app.pkg_name.as_str(),
+            app.version.as_str(),
+            app.profile.as_str()
+        ),
+        ("dostoevsky", "1.3.0", "work")
+    );
+    assert!(app.pinned && app.is_installed);
+    assert_eq!(app.portable_home.as_deref(), Some("/home/dost"));
+    assert_eq!(app.arch_check, None);
+}

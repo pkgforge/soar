@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{BufReader, Read},
     path::{Path, PathBuf},
@@ -43,6 +44,7 @@ use soar_db::{
 use soar_events::{InstallStage, SoarEvent, UpdateCleanupStage, VerifyStage};
 use soar_package::formats::common::{PendingPortableLinks, integrate_pending_package};
 use soar_utils::{
+    elf,
     hash::{calculate_checksum, hash_string},
     lock::FileLock,
     path::{is_safe_component, is_same_path},
@@ -758,6 +760,7 @@ pub(crate) async fn install_targets(
     // running unreported.
     let mut targets = targets;
     for target in &mut targets {
+        let pkg = &target.package;
         if options.no_desktop {
             target.desktop_integration = Some(false);
         } else if target.desktop_integration.is_none()
@@ -768,9 +771,22 @@ pub(crate) async fn install_targets(
         {
             // Another version of the package replaces no install that it
             // could take the setting from, but it is still the same app.
-            let pkg = &target.package;
             target.desktop_integration = diesel_db.with_conn(|conn| {
                 CoreRepository::installed_desktop_integration(
+                    conn,
+                    &pkg.repo_name,
+                    &pkg.pkg_name,
+                    pkg.pkg_id.as_deref(),
+                    pkg.pkg_family.as_deref(),
+                )
+            })?;
+        }
+        if options.no_arch_check {
+            target.arch_check = Some(false);
+        } else if target.arch_check.is_none() && target.replaced_package().is_none() {
+            // As above, for the arch check.
+            target.arch_check = diesel_db.with_conn(|conn| {
+                CoreRepository::installed_arch_check(
                     conn,
                     &pkg.repo_name,
                     &pkg.pkg_name,
@@ -1410,6 +1426,12 @@ async fn install_single_package(
         }
     }
 
+    // Checked before any command is published, so a refused install leaves
+    // the commands of other packages as they were.
+    if !target.skips_arch_check() {
+        check_machines(&pkg.pkg_name, &install_dir)?;
+    }
+
     events.emit(SoarEvent::Installing {
         op_id,
         pkg_name: pkg.pkg_name.clone(),
@@ -1889,6 +1911,77 @@ fn links_into(bin: &Path, dir: &Path) -> Vec<(PathBuf, PathBuf)> {
             target.ancestors().any(is_dir).then_some((link, target))
         })
         .collect()
+}
+
+/// Fails when the ELF programs in `dir` are all built for machines that this
+/// system does not run. One that runs here is enough, since an archive can
+/// ship programs for several machines. A package without ELF programs is not
+/// checked. Without a program that runs here, a directory that cannot be
+/// read fails the install, since it can hold the only programs.
+fn check_machines(pkg_name: &str, dir: &Path) -> SoarResult<()> {
+    let mut foreign = HashSet::new();
+    let mut unreadable = None;
+    if runs_here(dir, &mut foreign, &mut unreadable) {
+        return Ok(());
+    }
+    if let Some(err) = unreadable {
+        return Err(err);
+    }
+    if foreign.is_empty() {
+        return Ok(());
+    }
+    let mut names: Vec<String> = foreign.into_iter().map(elf::machine_name).collect();
+    names.sort();
+    Err(SoarError::Custom(format!(
+        "Refusing to install {pkg_name}: it is built for {}, which this {} system does not run (use --no-arch-check, or `arch_check = false` in soar.stav, to install it anyway)",
+        names.join(", "),
+        std::env::consts::ARCH,
+    )))
+}
+
+/// Whether an ELF program or shared library under `dir`, hidden ones
+/// included, runs on this system. The machines of those that do not are
+/// collected in `foreign` until one that does is found. Only regular files
+/// are read, so a pipe cannot stall the install. A symlink counts for the
+/// regular file it names, such as the file an integrated install links, but
+/// a linked directory is not entered. The scan goes on past a directory
+/// that cannot be read, and the first such error is kept in `unreadable`,
+/// so the result does not depend on the order of the entries.
+fn runs_here(dir: &Path, foreign: &mut HashSet<u16>, unreadable: &mut Option<SoarError>) -> bool {
+    let context = || format!("reading package directory {}", dir.display());
+    let entries = match fs::read_dir(dir).with_context(context) {
+        Ok(entries) => entries,
+        Err(err) => {
+            unreadable.get_or_insert(err);
+            return false;
+        }
+    };
+    for entry in entries {
+        let found = entry
+            .and_then(|entry| entry.file_type().map(|kind| (entry.path(), kind)))
+            .with_context(context);
+        let (path, kind) = match found {
+            Ok(found) => found,
+            Err(err) => {
+                unreadable.get_or_insert(err);
+                continue;
+            }
+        };
+        if kind.is_dir() {
+            if runs_here(&path, foreign, unreadable) {
+                return true;
+            }
+        } else if (kind.is_file()
+            || kind.is_symlink() && fs::metadata(&path).is_ok_and(|m| m.is_file()))
+            && let Some(machine) = elf::program_machine(&path)
+        {
+            if elf::host_runs(machine) {
+                return true;
+            }
+            foreign.insert(machine);
+        }
+    }
+    false
 }
 
 fn verify_signatures(pubkey_str: &str, install_dir: &Path) -> SoarResult<usize> {

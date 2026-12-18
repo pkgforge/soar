@@ -799,6 +799,8 @@ fn resolve_local_update(
         sandbox: resolved.sandbox.clone(),
         arch_map: resolved.arch_map.clone(),
         desktop_integration: resolved.desktop_integration,
+        arch_check: resolved.arch_check,
+        skip_arch_check: false,
     };
 
     Ok(Some(UpdateInfo {
@@ -1252,6 +1254,14 @@ pub async fn perform_update(
         .into_iter()
         .map(|mut u| {
             u.target.keep_others |= keep_old;
+            if u.declared
+                && let Some(check) = resolved_packages
+                    .iter()
+                    .filter(|r| declares(r, &u.target.package))
+                    .find_map(|r| r.arch_check)
+            {
+                u.target.arch_check = Some(check);
+            }
             u.target
         })
         .collect();

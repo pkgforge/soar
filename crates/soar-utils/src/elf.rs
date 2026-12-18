@@ -1,19 +1,141 @@
-//! Reading named sections out of an ELF file.
+//! Reading the machine and named sections of an ELF file.
 //!
 //! An AppImage is an ELF, and the one section soar cares about is `.upd_info`,
-//! which names where updates come from. Only 64-bit little-endian files are
-//! read, which is every AppImage soar installs; anything else reports no
-//! section rather than guessing at its layout.
+//! which names where updates come from. Sections are read only from 64-bit
+//! little-endian files, which is every AppImage soar installs; anything else
+//! reports no section rather than guessing at its layout. The machine is read
+//! from any ELF program, since a program built for another machine is what it
+//! finds.
 
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
+
+use nix::fcntl::OFlag;
 
 const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const CLASS_64: u8 = 2;
 const DATA_LE: u8 = 1;
+
+const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
+const EM_386: u16 = 3;
+const EM_S390: u16 = 22;
+const EM_PPC: u16 = 20;
+const EM_PPC64: u16 = 21;
+const EM_ARM: u16 = 40;
+const EM_X86_64: u16 = 62;
+const EM_AARCH64: u16 = 183;
+const EM_RISCV: u16 = 243;
+const EM_LOONGARCH: u16 = 258;
+
+/// The CPUs that Linux runs on. Any other machine, such as a GPU, a
+/// microcontroller or BPF, is code that a package can carry for a device.
+/// Machine 6 is left out, since it names both the legacy i486 and the Intel
+/// MCU.
+const CPU_MACHINES: [u16; 17] = [
+    EM_386,
+    EM_S390,
+    EM_PPC,
+    EM_PPC64,
+    EM_ARM,
+    EM_X86_64,
+    EM_AARCH64,
+    EM_RISCV,
+    EM_LOONGARCH,
+    // SPARC, m68k, MIPS, PA-RISC, SPARC V9, SuperH, IA-64 and Alpha, which
+    // no host in `arch_runs` runs.
+    2,
+    4,
+    8,
+    15,
+    43,
+    42,
+    50,
+    0x9026,
+];
+
+/// The `e_machine` of the ELF program or shared library at `path`.
+///
+/// Returns `None` for a file that is not an ELF file, for another kind of
+/// ELF file such as an object file, for one built for a machine that is not
+/// the CPU of a system soar knows, and for one that cannot be read. Those
+/// say nothing of where the package runs.
+pub fn program_machine(path: impl AsRef<Path>) -> Option<u16> {
+    let mut head = [0u8; 20];
+    // Not blocking, so a path that became a pipe cannot stall the read.
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlag::O_NONBLOCK.bits())
+        .open(path)
+        .ok()?;
+    // A kernel stream, such as tracefs's `trace_pipe`, looks like an empty
+    // regular file and blocks a read.
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() < head.len() as u64 {
+        return None;
+    }
+    file.read_exact(&mut head).ok()?;
+    if head[..4] != ELF_MAGIC {
+        return None;
+    }
+    let read = |at: usize| {
+        let bytes = [head[at], head[at + 1]];
+        match head[5] {
+            DATA_LE => Some(u16::from_le_bytes(bytes)),
+            2 => Some(u16::from_be_bytes(bytes)),
+            _ => None,
+        }
+    };
+    let is_program = matches!(read(16)?, ET_EXEC | ET_DYN);
+    read(18).filter(|machine| is_program && CPU_MACHINES.contains(machine))
+}
+
+/// Whether this system runs ELF files built for `machine` without an
+/// emulator. A system of an architecture soar does not know runs everything,
+/// so nothing is refused on a guess.
+pub fn host_runs(machine: u16) -> bool {
+    arch_runs(std::env::consts::ARCH, machine)
+}
+
+/// Whether a system of the Rust architecture `arch` runs ELF files built for
+/// `machine`. A 64-bit x86, Arm or PowerPC system also runs 32-bit programs
+/// of its family.
+fn arch_runs(arch: &str, machine: u16) -> bool {
+    let runs: &[u16] = match arch {
+        "x86_64" => &[EM_X86_64, EM_386],
+        "x86" => &[EM_386],
+        "aarch64" => &[EM_AARCH64, EM_ARM],
+        "arm" => &[EM_ARM],
+        "riscv64" => &[EM_RISCV],
+        "loongarch64" => &[EM_LOONGARCH],
+        "powerpc64" => &[EM_PPC64, EM_PPC],
+        "s390x" => &[EM_S390],
+        _ => return true,
+    };
+    runs.contains(&machine)
+}
+
+/// The name of `machine` for messages, such as `aarch64`.
+pub fn machine_name(machine: u16) -> String {
+    let name = match machine {
+        EM_386 => "i386",
+        EM_X86_64 => "x86_64",
+        EM_ARM => "arm",
+        EM_AARCH64 => "aarch64",
+        EM_RISCV => "riscv",
+        EM_LOONGARCH => "loongarch",
+        8 => "mips",
+        EM_PPC => "powerpc",
+        EM_PPC64 => "powerpc64",
+        EM_S390 => "s390",
+        _ => return format!("ELF machine {machine}"),
+    };
+    name.to_owned()
+}
 
 /// The contents of the named section, with trailing NUL padding removed.
 ///

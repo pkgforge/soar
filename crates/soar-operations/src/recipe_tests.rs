@@ -446,3 +446,26 @@ recipe tool {
     let (_, sandbox) = declared.of("tool", "local", "2.0").unwrap();
     assert_eq!(sandbox.unwrap().fs_write, ["/srv/shared", "/srv/tool-2.0"]);
 }
+
+#[test]
+fn a_recipe_install_skips_the_arch_check_without_recording_an_exemption() {
+    let (_dir, pkg) = declared(
+        r#"
+recipe tool {
+  version = "1.0"
+  update  = github(repo = "owner/tool")
+  artifact main {
+    arch = host.arch
+    url  = "https://example.com/tool"
+  }
+}
+"#,
+        None,
+    );
+
+    let (package, at) = plan(&pkg, pkg.recipe.as_deref().unwrap(), false).unwrap();
+
+    let target = target(&pkg, package, &at, None);
+    assert!(target.skips_arch_check());
+    assert!(!target.arch_exempt());
+}

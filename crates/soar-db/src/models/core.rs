@@ -36,6 +36,9 @@ pub struct Package {
     /// Whether the install gets desktop entries and icons, when it was set
     /// for this package.
     pub desktop_integration: Option<bool>,
+    /// Whether the install skipped the check that it is built for a machine
+    /// this system runs: `Some(false)` when it did.
+    pub arch_check: Option<bool>,
 }
 
 impl Queryable<packages::SqlType, Sqlite> for Package {
@@ -61,6 +64,7 @@ impl Queryable<packages::SqlType, Sqlite> for Package {
         Option<String>,
         Option<String>,
         Option<Value>,
+        Option<bool>,
         Option<bool>,
     );
 
@@ -88,6 +92,7 @@ impl Queryable<packages::SqlType, Sqlite> for Package {
             update_info: row.19,
             file_stamps: json_vec!(row.20),
             desktop_integration: row.21,
+            arch_check: row.22,
         })
     }
 }
@@ -130,6 +135,9 @@ pub struct NewPackage<'a> {
     /// Whether the install gets desktop entries and icons. `None` when the
     /// request did not say, which leaves the decision to soar.
     pub desktop_integration: Option<bool>,
+    /// Whether the install skipped the check that it is built for a machine
+    /// this system runs: `Some(false)` when it did.
+    pub arch_check: Option<bool>,
 }
 
 #[derive(Default, Insertable)]

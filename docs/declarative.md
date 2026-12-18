@@ -127,6 +127,7 @@ portable = { home = "~/.pkg", config = "~/.pkg/config" }
 | `version_command` | String | Custom command to fetch latest version and download URL |
 | `binary_only` | Boolean | Only extract binaries, skip other files |
 | `desktop_integration` | Boolean | `false` installs the package without a desktop entry or icon, for an app that adds its own. `soar apply` uses it when it installs or updates the package, and later updates keep it |
+| `arch_check` | Boolean | `false` installs a package built for a machine this system does not run, for a system that runs it through an emulator. `true` checks it again after an install without the check. Unset keeps the setting of the installed package (default: checked) |
 | `binaries` | Array | Map multiple binaries to custom names (see [Binary Mappings](#binary-mappings)) |
 | `install_patterns` | Array | **Deprecated.** Only the OCI download path applies these; the declarative format does not use them |
 | `portable` | Object | Configure portable directories (see [Portable](#portable)) |

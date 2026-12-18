@@ -186,6 +186,9 @@ pub struct InstalledPackage {
     /// Whether the install gets desktop entries and icons, when it was set
     /// for this package.
     pub desktop_integration: Option<bool>,
+    /// Whether the install skipped the check that it is built for a machine
+    /// this system runs: `Some(false)` when it did.
+    pub arch_check: Option<bool>,
 }
 
 impl InstalledPackage {
@@ -251,6 +254,7 @@ impl From<InstalledPackageWithPortable> for InstalledPackage {
             update_info: pkg.update_info,
             file_stamps: pkg.file_stamps,
             desktop_integration: pkg.desktop_integration,
+            arch_check: pkg.arch_check,
         }
     }
 }
@@ -286,6 +290,7 @@ impl From<soar_db::repository::core::InstalledPackage> for InstalledPackage {
             update_info: pkg.update_info,
             file_stamps: pkg.file_stamps,
             desktop_integration: pkg.desktop_integration,
+            arch_check: pkg.arch_check,
         }
     }
 }

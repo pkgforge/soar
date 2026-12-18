@@ -24,6 +24,8 @@ pub struct InstallOptions {
     /// Link local files where they lie instead of copying them.
     pub integrate: bool,
     pub no_verify: bool,
+    /// Install a package built for a machine this system does not run.
+    pub no_arch_check: bool,
     pub name_override: Option<String>,
     pub version_override: Option<String>,
     pub pkg_type_override: Option<String>,

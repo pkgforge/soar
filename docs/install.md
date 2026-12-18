@@ -251,6 +251,7 @@ When installing from a URL, Soar attempts to automatically detect package metada
 | `--binary-only` | Install only binaries, skip other files |
 | `--no-desktop` | Do not add a desktop entry or icon for the package |
 | `--no-verify` | Skip checksum and signature verification |
+| `--no-arch-check` | Install a package built for a machine this system does not run |
 | `--portable [DIR]` | Set portable dir for home & config (optional value) |
 | `--portable-home [DIR]` | Set custom home directory (optional value) |
 | `--portable-config [DIR]` | Set custom config directory (optional value) |
@@ -487,6 +488,36 @@ Example: install a package from a trusted development build.
 ```sh
 soar add https://internal.example.com/builds/myapp.appimage --no-verify
 ```
+
+### Packages for another architecture
+
+After the download, and before it links any command, Soar reads the ELF header
+of each program and shared library in the package. When all of them are built
+for machines that this system does not run, Soar refuses the install, and an
+install that it was to replace stays. For example, an `aarch64` AppImage does
+not install on an `x86_64` system. An `x86_64` system also runs `i386`
+programs, and an `aarch64` system also runs 32-bit Arm programs. A package with
+one program for this system installs, since an archive can ship programs for
+several machines. Soar does not check a package that has no ELF programs, such
+as one of scripts, and it does not check a recipe, which names the
+architecture of each artifact itself. If Soar cannot read a directory of the
+package and finds no program that runs on this system, the install fails,
+since that directory can hold the programs.
+
+If your system runs such programs through an emulator, such as qemu with
+`binfmt_misc`, install the package with `--no-arch-check`:
+
+```sh
+soar add https://example.com/app-aarch64.AppImage --no-arch-check
+```
+
+Soar records that the package was installed this way. Updates, reinstalls and
+installs of other versions of the package keep this setting, so they need no
+flag. In `soar.stav`, set `arch_check = false` in the block of the package.
+Set `arch_check = true` there to check the package again. `soar apply` and
+updates of the declared package use the setting, and an install that passes
+the check clears the recorded exemption. A plain `soar install` keeps the
+recorded exemption.
 
 ### Show package information
 

@@ -346,6 +346,11 @@ pub struct PackageOptions {
     /// them out, for an app that registers its own.
     pub desktop_integration: Option<bool>,
 
+    /// Whether soar refuses a download built for a machine this system does
+    /// not run. `false` installs it anyway, for a system that runs it through
+    /// an emulator.
+    pub arch_check: Option<bool>,
+
     /// Custom architecture name mapping.
     /// Maps standard architecture names (e.g., "x86_64", "aarch64") to custom values
     /// used by the package source (e.g., "amd64", "arm64", "x64").
@@ -417,6 +422,10 @@ pub struct ResolvedPackage {
     pub desktop_integration: Option<bool>,
     pub system: bool,
     pub arch_map: Option<HashMap<String, String>>,
+    /// Whether soar refuses a download built for a machine this system does
+    /// not run. `None` when the declaration does not say, which keeps the
+    /// check.
+    pub arch_check: Option<bool>,
     /// What the lock file records for this package, when its declaration
     /// names no version.
     pub locked: Option<Locked>,
@@ -472,6 +481,7 @@ impl PackageSpec {
                     desktop_integration: None,
                     system: defaults.and_then(|d| d.system).unwrap_or(false),
                     arch_map: None,
+                    arch_check: None,
                     locked: None,
                     declared: None,
                     recipe: None,
@@ -535,6 +545,7 @@ impl PackageSpec {
                         .or_else(|| defaults.and_then(|d| d.system))
                         .unwrap_or(false),
                     arch_map: opts.arch_map.clone(),
+                    arch_check: opts.arch_check,
                     locked: None,
                     declared: None,
                     recipe: None,

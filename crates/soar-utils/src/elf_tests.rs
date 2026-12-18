@@ -74,3 +74,109 @@ fn absent_section_and_non_elf_report_nothing() {
     let (_dir, plain) = write(b"#!/bin/sh\necho hi\n");
     assert_eq!(section_data(&plain, ".upd_info"), None);
 }
+
+/// The first bytes of an ELF file of `class`, `data` and `kind` built for
+/// `machine`.
+fn elf_header(class: u8, data: u8, kind: u16, machine: u16) -> Vec<u8> {
+    let bytes = |value: u16| {
+        if data == 2 {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        }
+    };
+    let mut head = vec![0x7f, b'E', b'L', b'F', class, data, 1];
+    head.resize(16, 0);
+    head.extend(bytes(kind));
+    head.extend(bytes(machine));
+    head
+}
+
+/// The first bytes of an executable of `class` and `data` built for
+/// `machine`.
+fn header(class: u8, data: u8, machine: u16) -> Vec<u8> {
+    elf_header(class, data, ET_EXEC, machine)
+}
+
+#[test]
+fn reads_the_machine_of_any_class_and_byte_order() {
+    for (class, data) in [(2, 1), (1, 1), (2, 2)] {
+        let (_dir, path) = write(&header(class, data, EM_AARCH64));
+        assert_eq!(
+            program_machine(&path),
+            Some(EM_AARCH64),
+            "class {class} data {data}"
+        );
+    }
+}
+
+#[test]
+fn a_script_or_a_short_file_has_no_machine() {
+    let (_dir, script) = write(b"#!/bin/sh\necho hi\n");
+    assert_eq!(program_machine(&script), None);
+    let (_dir, short) = write(&header(2, 1, EM_X86_64)[..19]);
+    assert_eq!(program_machine(&short), None);
+    let (_dir, none) = write(&header(2, 1, 0));
+    assert_eq!(program_machine(&none), None);
+}
+
+#[test]
+fn code_for_a_device_has_no_machine() {
+    // Intel MCU (or legacy i486), CUDA, AMD GPU, BPF and AVR.
+    for device in [6, 190, 224, 247, 83] {
+        let (_dir, code) = write(&elf_header(2, 1, ET_DYN, device));
+        assert_eq!(program_machine(&code), None, "machine {device}");
+    }
+}
+
+#[test]
+fn a_shared_library_counts_and_an_object_file_does_not() {
+    let (_dir, library) = write(&elf_header(2, 1, ET_DYN, EM_AARCH64));
+    assert_eq!(program_machine(&library), Some(EM_AARCH64));
+    let (_dir, object) = write(&elf_header(2, 1, 1, EM_AARCH64));
+    assert_eq!(program_machine(&object), None);
+}
+
+#[test]
+fn a_system_runs_its_own_machine_and_the_32_bit_one_of_its_family() {
+    assert!(arch_runs("x86_64", EM_X86_64));
+    assert!(arch_runs("x86_64", EM_386));
+    assert!(!arch_runs("x86_64", EM_AARCH64));
+    assert!(arch_runs("aarch64", EM_ARM));
+    assert!(!arch_runs("aarch64", EM_X86_64));
+    assert!(!arch_runs("riscv64", EM_X86_64));
+    assert!(arch_runs("powerpc64", EM_PPC));
+}
+
+#[test]
+fn a_system_of_an_unknown_architecture_runs_everything() {
+    assert!(arch_runs("sparc64", EM_X86_64));
+}
+
+#[test]
+fn a_pipe_is_not_waited_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // Opening a pipe would block the thread, so it runs on one of its own.
+    std::thread::spawn(move || sender.send(program_machine(&pipe)));
+
+    let machine = receiver
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("reading the machine waited on the pipe");
+    assert_eq!(machine, None);
+}
+
+#[test]
+fn a_program_for_a_cpu_no_host_runs_counts() {
+    let (_dir, mips) = write(&header(1, 2, 8));
+
+    assert_eq!(program_machine(&mips), Some(8));
+    assert!(!arch_runs("x86_64", 8));
+}

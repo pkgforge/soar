@@ -2936,3 +2936,651 @@ async fn the_newest_kept_version_gives_its_setting_when_none_is_linked() {
 
     assert_eq!(recorded_desktop_integration(&db, "3.0"), Some(false));
 }
+
+/// An ELF program built for `machine`.
+fn elf_for(machine: u16) -> Vec<u8> {
+    let mut elf = vec![0u8; 809];
+    elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    elf[16] = 2;
+    elf[18..20].copy_from_slice(&machine.to_le_bytes());
+    elf
+}
+
+/// An ELF program built for a machine that this system does not run, or
+/// `None` on a system that soar lets run everything.
+fn foreign_elf() -> Option<Vec<u8>> {
+    let machine = [62, 243]
+        .into_iter()
+        .find(|&m| !soar_utils::elf::host_runs(m));
+    if machine.is_none() {
+        eprintln!("skipping: every machine runs here");
+    }
+    machine.map(elf_for)
+}
+
+/// A machine that this system runs.
+fn native_machine() -> u16 {
+    [62, 3, 183, 40, 243, 258, 21, 22]
+        .into_iter()
+        .find(|&m| soar_utils::elf::host_runs(m))
+        .unwrap()
+}
+
+/// A hook that writes the header of a program built for `machine` to `name`
+/// in the install directory.
+fn writes_program(name: &str, machine: u16) -> soar_config::packages::PackageHooks {
+    let header: String = elf_for(machine)[..20]
+        .iter()
+        .map(|byte| format!("\\{byte:03o}"))
+        .collect();
+    soar_config::packages::PackageHooks {
+        post_extract: Some(format!("printf '{header}' > \"$INSTALL_DIR/{name}\"")),
+        ..Default::default()
+    }
+}
+
+/// Fails unless `result` is a refusal by the arch check.
+fn assert_refused<T>(result: SoarResult<T>) {
+    match result {
+        Err(err) => assert!(err.to_string().contains("--no-arch-check"), "{err}"),
+        Ok(_) => panic!("the install was expected to be refused"),
+    }
+}
+
+async fn install_tool(
+    ctx: &SoarContext,
+    target: &InstallTarget,
+    db: &DieselDatabase,
+    mode: InstallMode,
+) -> SoarResult<(PathBuf, Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, PathBuf)>)> {
+    // An environment override must never redirect the install out of the
+    // temporary directory that the fixture configured.
+    let config = ctx.config();
+    let configured = |path: Option<&String>| PathBuf::from(path.unwrap());
+    assert_eq!(
+        config.get_bin_path().unwrap(),
+        configured(config.bin_path.as_ref())
+    );
+    assert_eq!(
+        config.get_packages_path(None).unwrap(),
+        configured(config.profile["default"].packages_path.as_ref())
+    );
+    install_single_package(
+        ctx,
+        target,
+        db.clone(),
+        false,
+        false,
+        PortableConfig::default(),
+        mode,
+    )
+    .await
+}
+
+fn only_install(db: &DieselDatabase) -> InstalledPackage {
+    let mut rows = db
+        .with_conn(|conn| {
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    rows.pop().unwrap().into()
+}
+
+#[tokio::test]
+async fn refuses_a_package_built_for_a_machine_this_system_does_not_run() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, target) = local_tool(root.path(), "1.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+
+    let err = install_tool(&ctx, &target, &db, InstallMode::Install)
+        .await
+        .unwrap_err();
+
+    assert!(err.to_string().contains("--no-arch-check"), "{err}");
+    assert_eq!(db.with_conn(CoreRepository::count).unwrap(), 0);
+    assert!(entries(&root.path().join("packages")).is_empty());
+    assert!(entries(&root.path().join("bin")).is_empty());
+}
+
+#[tokio::test]
+async fn a_package_with_a_program_for_this_system_installs() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    target.hooks = Some(writes_program("helper", native_machine()));
+
+    install_tool(&ctx, &target, &db, InstallMode::Install)
+        .await
+        .unwrap();
+
+    assert_eq!(db.with_conn(CoreRepository::count).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn skipping_the_arch_check_installs_a_package_of_another_machine() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    target.arch_check = Some(false);
+
+    install_tool(&ctx, &target, &db, InstallMode::Install)
+        .await
+        .unwrap();
+
+    assert_eq!(db.with_conn(CoreRepository::count).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_reinstall_keeps_the_working_install() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, target) = local_tool(root.path(), "1.0", None);
+    let (dir, _, _) = install_tool(&ctx, &target, &db, InstallMode::Install)
+        .await
+        .unwrap();
+    let working = fs::read(dir.join("tool")).unwrap();
+    let mut target = target;
+    target.existing_install = Some(only_install(&db));
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+
+    let result = install_tool(&ctx, &target, &db, InstallMode::Install).await;
+
+    assert!(result.is_err(), "the reinstall was expected to fail");
+    assert!(only_install(&db).is_installed);
+    assert_eq!(fs::read(dir.join("tool")).unwrap(), working);
+    assert_eq!(
+        fs::read(root.path().join("bin/tool")).unwrap(),
+        working,
+        "the command no longer runs the working install"
+    );
+}
+
+/// Installs a `tool` built for another machine at 1.0 with the check
+/// skipped, of `old_family` and with the `old_hooks`, then returns a target
+/// for 2.0 of the same build, of `new_family`, that replaces it.
+async fn foreign_update(
+    root: &Path,
+    db: &DieselDatabase,
+    old_family: Option<&str>,
+    new_family: Option<&str>,
+    old_hooks: Option<soar_config::packages::PackageHooks>,
+) -> Option<(SoarContext, InstallTarget, Vec<u8>)> {
+    let foreign = foreign_elf()?;
+    let (ctx, mut target) = local_tool(root, "1.0", None);
+    fs::write(root.join("tool"), &foreign).unwrap();
+    target.arch_check = Some(false);
+    target.package.pkg_family = old_family.map(Into::into);
+    target.hooks = old_hooks;
+    install_tool(&ctx, &target, db, InstallMode::Install)
+        .await
+        .unwrap();
+    let (ctx, mut target) = local_tool(root, "2.0", None);
+    fs::write(root.join("tool"), &foreign).unwrap();
+    target.existing_install = Some(only_install(db));
+    target.package.pkg_family = new_family.map(Into::into);
+    Some((ctx, target, foreign))
+}
+
+#[tokio::test]
+async fn an_update_keeps_the_exemption_of_the_install_it_replaces() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let Some((ctx, target, foreign)) = foreign_update(root.path(), &db, None, None, None).await
+    else {
+        return;
+    };
+
+    let (dir, _, _) = install_tool(&ctx, &target, &db, InstallMode::Update)
+        .await
+        .unwrap();
+
+    assert_eq!(fs::read(dir.join("tool")).unwrap(), foreign);
+}
+
+#[tokio::test]
+async fn a_family_spelled_in_another_case_keeps_the_exemption() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let Some((ctx, target, _)) =
+        foreign_update(root.path(), &db, Some("Vendor"), Some("vendor"), None).await
+    else {
+        return;
+    };
+
+    install_tool(&ctx, &target, &db, InstallMode::Update)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_install_of_another_family_does_not_take_the_exemption_of_one_it_replaces() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let Some((ctx, target, _)) = foreign_update(root.path(), &db, None, Some("other"), None).await
+    else {
+        return;
+    };
+
+    let result = install_tool(&ctx, &target, &db, InstallMode::Update).await;
+
+    assert_refused(result);
+}
+
+#[tokio::test]
+async fn an_update_of_an_install_that_was_checked_is_checked() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    target.hooks = Some(writes_program("helper", native_machine()));
+    install_tool(&ctx, &target, &db, InstallMode::Install)
+        .await
+        .unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "2.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    target.existing_install = Some(only_install(&db));
+
+    let result = install_tool(&ctx, &target, &db, InstallMode::Update).await;
+
+    assert_refused(result);
+}
+
+#[tokio::test]
+async fn a_forced_install_of_another_version_keeps_the_exemption() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (ctx, mut first) = local_tool(root.path(), "1.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    let ctx = with_own_db(&ctx, root.path());
+    first.arch_check = Some(false);
+    let report = perform_installation(&ctx, vec![first], &InstallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report.installed.len(), 1);
+    let (_, next) = local_tool(root.path(), "2.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    assert!(next.existing_install.is_none());
+
+    let report = perform_installation(&ctx, vec![next], &InstallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "failed: {:?}",
+        report.failed.len()
+    );
+}
+
+#[test]
+fn a_pipe_does_not_stall_reading_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(dir.path().join("pipe"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let path = dir.path().to_path_buf();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // Opening a pipe blocks the thread, so it runs on one of its own.
+    std::thread::spawn(move || {
+        let mut foreign = HashSet::new();
+        sender.send((runs_here(&path, &mut foreign, &mut None), foreign))
+    });
+
+    let (runs, foreign) = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .expect("reading the machines stalled on the pipe");
+
+    assert!(!runs && foreign.is_empty());
+}
+
+#[tokio::test]
+async fn an_interrupted_update_does_not_vouch_for_itself() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, target) = local_tool(root.path(), "1.0", None);
+    install_tool(&ctx, &target, &db, InstallMode::Install)
+        .await
+        .unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "2.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    target.existing_install = Some(only_install(&db));
+    let attempt = root
+        .path()
+        .join("packages")
+        .join(install_dir_name(&target.package));
+    fs::create_dir_all(&attempt).unwrap();
+    fs::write(attempt.join("tool"), &foreign).unwrap();
+    let marker = soar_core::package::install::InstallMarker {
+        pkg_id: target.package.pkg_id.clone(),
+        version: "2.0".into(),
+        bsum: None,
+    };
+    fs::write(
+        attempt.join(INSTALL_MARKER_FILE),
+        serde_json::to_string(&marker).unwrap(),
+    )
+    .unwrap();
+
+    let result = install_tool(&ctx, &target, &db, InstallMode::Update).await;
+
+    assert_refused(result);
+}
+
+#[tokio::test]
+async fn an_integrated_file_for_another_machine_is_refused() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    target.integrate = true;
+
+    let result = install_tool(&ctx, &target, &db, InstallMode::Install).await;
+
+    assert_refused(result);
+}
+
+#[tokio::test]
+async fn a_hidden_program_for_another_machine_is_checked() {
+    let Some(machine) = foreign_elf().map(|elf| u16::from_le_bytes([elf[18], elf[19]])) else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    let (ctx, mut target) = local_tool(root.path(), "1.0", None);
+    fs::write(root.path().join("tool"), "#!/bin/sh\nexec \"$0-real\"\n").unwrap();
+    target.hooks = Some(writes_program(".tool-real", machine));
+
+    let result = install_tool(&ctx, &target, &db, InstallMode::Install).await;
+
+    assert_refused(result);
+}
+
+#[tokio::test]
+async fn the_no_arch_check_option_reaches_every_target() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (ctx, target) = local_tool(root.path(), "1.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    let ctx = with_own_db(&ctx, root.path());
+    let options = InstallOptions {
+        no_arch_check: true,
+        ..Default::default()
+    };
+
+    let report = perform_installation(&ctx, vec![target], &options)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "failed: {:?}",
+        report.failed.len()
+    );
+}
+
+/// `ctx` with its core database under `root`. A `SOAR_*` path override must
+/// never send the writes of a fixture to a real store, so the paths that the
+/// install writes are checked.
+fn with_own_db(ctx: &SoarContext, root: &Path) -> SoarContext {
+    let mut config = ctx.config().clone();
+    config.db_path = Some(root.join("db").display().to_string());
+    assert_eq!(config.get_db_path().unwrap(), root.join("db"));
+    assert!(config.get_bin_path().unwrap().starts_with(root));
+    assert!(config.get_packages_path(None).unwrap().starts_with(root));
+    SoarContext::new(config, Arc::new(soar_events::NullSink))
+}
+
+/// Installs a foreign `tool` 1.0 exempt from the arch check, through the
+/// database of a context for `root`, and returns that context.
+async fn exempt_foreign_install(root: &Path, foreign: &[u8], pkg_id: Option<&str>) -> SoarContext {
+    let (ctx, mut first) = local_tool(root, "1.0", None);
+    fs::write(root.join("tool"), foreign).unwrap();
+    let ctx = with_own_db(&ctx, root);
+    first.package.pkg_id = pkg_id.map(String::from);
+    first.arch_check = Some(false);
+    let report = perform_installation(&ctx, vec![first], &InstallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report.installed.len(), 1);
+    ctx
+}
+
+/// The install of `tool` that `ctx` recorded.
+fn recorded_install(ctx: &SoarContext) -> InstalledPackage {
+    only_install(ctx.diesel_core_db().unwrap())
+}
+
+#[tokio::test]
+async fn a_declared_arch_check_overrides_the_recorded_exemption() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let ctx = exempt_foreign_install(root.path(), &foreign, None).await;
+    let (_, mut next) = local_tool(root.path(), "2.0", None);
+    next.existing_install = Some(recorded_install(&ctx));
+    next.arch_check = Some(true);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+
+    let report = perform_installation(&ctx, vec![next], &InstallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(report.failed.len(), 1);
+    assert!(
+        report.failed[0].error.contains("--no-arch-check"),
+        "{}",
+        report.failed[0].error
+    );
+}
+
+#[tokio::test]
+async fn an_exemption_does_not_reach_a_package_of_another_id() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let ctx = exempt_foreign_install(root.path(), &foreign, Some("alpha")).await;
+    let (_, mut replacing) = local_tool(root.path(), "2.0", None);
+    replacing.package.pkg_id = Some("beta".into());
+    replacing.existing_install = Some(recorded_install(&ctx));
+    let (_, mut beside) = local_tool(root.path(), "3.0", None);
+    beside.package.pkg_id = Some("beta".into());
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+
+    for target in [replacing, beside] {
+        assert!(!target.arch_exempt());
+        let report = perform_installation(&ctx, vec![target], &InstallOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(report.failed.len(), 1, "installed a package of another id");
+    }
+}
+
+#[tokio::test]
+async fn a_pending_install_does_not_hide_the_exemption() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let ctx = exempt_foreign_install(root.path(), &foreign, None).await;
+    let mut pending = recorded_install(&ctx);
+    pending.is_installed = false;
+    pending.version = "2.0".into();
+    pending.arch_check = None;
+    let (_, mut next) = local_tool(root.path(), "2.0", None);
+    next.existing_install = Some(pending);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+
+    let report = perform_installation(&ctx, vec![next], &InstallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "failed: {:?}",
+        report.failed.len()
+    );
+}
+
+#[tokio::test]
+async fn an_install_of_another_id_does_not_hide_the_exemption() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let ctx = exempt_foreign_install(root.path(), &foreign, None).await;
+    let mut legacy = recorded_install(&ctx);
+    legacy.pkg_id = Some("legacy".into());
+    legacy.version = "2.0".into();
+    legacy.arch_check = None;
+    let (_, mut next) = local_tool(root.path(), "2.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    next.existing_install = Some(legacy);
+
+    let report = perform_installation(&ctx, vec![next], &InstallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "failed: {:?}",
+        report.failed.len()
+    );
+}
+
+#[tokio::test]
+async fn the_newest_kept_version_decides_the_check_when_none_is_linked() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let ctx = exempt_foreign_install(root.path(), &foreign, None).await;
+    let (_, mut checked) = local_tool(root.path(), "2.0", None);
+    checked.arch_check = Some(true);
+    checked.keep_others = true;
+    let report = perform_installation(&ctx, vec![checked], &InstallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report.installed.len(), 1);
+    let db = ctx.diesel_core_db().unwrap().clone();
+    db.with_conn(|conn| {
+        let rows =
+            CoreRepository::list_filtered(conn, None, None, None, None, None, None, None, None)?;
+        for row in rows {
+            CoreRepository::set_unlinked(conn, row.id, true)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let (_, mut next) = local_tool(root.path(), "3.0", None);
+    fs::write(root.path().join("tool"), &foreign).unwrap();
+    next.keep_others = true;
+
+    let report = perform_installation(&ctx, vec![next], &InstallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.failed.len(),
+        1,
+        "took the exemption of an older version"
+    );
+}
+
+#[tokio::test]
+async fn an_exemption_does_not_reach_a_package_of_another_repository_or_name() {
+    let Some(foreign) = foreign_elf() else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let ctx = exempt_foreign_install(root.path(), &foreign, None).await;
+    for (repo, name) in [("stable", "tool"), ("local", "other")] {
+        let mut row = recorded_install(&ctx);
+        row.repo_name = repo.into();
+        row.pkg_name = name.into();
+        let (_, mut next) = local_tool(root.path(), "2.0", None);
+        next.existing_install = Some(row);
+
+        assert!(!next.arch_exempt(), "took the exemption of {repo}/{name}");
+    }
+}
+
+#[test]
+fn a_directory_that_cannot_be_read_fails_the_check() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let hidden = dir.path().join("lib");
+    fs::create_dir(&hidden).unwrap();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o111)).unwrap();
+    // A privileged user reads it anyway.
+    let readable = fs::read_dir(&hidden).is_ok();
+
+    let result = check_machines("tool", dir.path());
+
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        return;
+    }
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("reading package directory"), "{err}");
+}
+
+#[test]
+fn a_program_that_runs_here_passes_beside_directories_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("f"), elf_for(native_machine())).unwrap();
+    let hidden: Vec<_> = ["a", "c", "e", "g", "i", "k"]
+        .into_iter()
+        .map(|name| dir.path().join(name))
+        .collect();
+    for hidden in &hidden {
+        fs::create_dir(hidden).unwrap();
+        fs::set_permissions(hidden, fs::Permissions::from_mode(0o111)).unwrap();
+    }
+
+    let result = check_machines("tool", dir.path());
+
+    for hidden in &hidden {
+        fs::set_permissions(hidden, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    result.unwrap();
+}
