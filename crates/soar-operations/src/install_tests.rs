@@ -3097,9 +3097,7 @@ async fn a_forced_install_of_another_version_keeps_the_exemption() {
     let root = tempfile::tempdir().unwrap();
     let (ctx, mut first) = local_tool(root.path(), "1.0", None);
     fs::write(root.path().join("tool"), &foreign).unwrap();
-    let mut config = ctx.config().clone();
-    config.db_path = Some(root.path().join("db").display().to_string());
-    let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
+    let ctx = with_own_db(&ctx, root.path());
     first.arch_check = Some(false);
     let report = perform_installation(&ctx, vec![first], &InstallOptions::default())
         .await
@@ -3134,7 +3132,7 @@ fn a_pipe_does_not_stall_reading_machines() {
     // Opening a pipe blocks the thread, so it runs on one of its own.
     std::thread::spawn(move || {
         let mut foreign = HashSet::new();
-        sender.send((runs_here(&path, &mut foreign), foreign))
+        sender.send((runs_here(&path, &mut foreign).unwrap(), foreign))
     });
 
     let (runs, foreign) = receiver
@@ -3220,9 +3218,7 @@ async fn the_no_arch_check_option_reaches_every_target() {
     let root = tempfile::tempdir().unwrap();
     let (ctx, target) = local_tool(root.path(), "1.0", None);
     fs::write(root.path().join("tool"), &foreign).unwrap();
-    let mut config = ctx.config().clone();
-    config.db_path = Some(root.path().join("db").display().to_string());
-    let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
+    let ctx = with_own_db(&ctx, root.path());
     let options = InstallOptions {
         no_arch_check: true,
         ..Default::default()
@@ -3240,14 +3236,24 @@ async fn the_no_arch_check_option_reaches_every_target() {
     );
 }
 
+/// `ctx` with its core database under `root`. A `SOAR_*` path override must
+/// never send the writes of a fixture to a real store, so the paths that the
+/// install writes are checked.
+fn with_own_db(ctx: &SoarContext, root: &Path) -> SoarContext {
+    let mut config = ctx.config().clone();
+    config.db_path = Some(root.join("db").display().to_string());
+    assert_eq!(config.get_db_path().unwrap(), root.join("db"));
+    assert!(config.get_bin_path().unwrap().starts_with(root));
+    assert!(config.get_packages_path(None).unwrap().starts_with(root));
+    SoarContext::new(config, Arc::new(soar_events::NullSink))
+}
+
 /// Installs a foreign `tool` 1.0 exempt from the arch check, through the
 /// database of a context for `root`, and returns that context.
 async fn exempt_foreign_install(root: &Path, foreign: &[u8], pkg_id: Option<&str>) -> SoarContext {
     let (ctx, mut first) = local_tool(root, "1.0", None);
     fs::write(root.join("tool"), foreign).unwrap();
-    let mut config = ctx.config().clone();
-    config.db_path = Some(root.join("db").display().to_string());
-    let ctx = SoarContext::new(config, Arc::new(soar_events::NullSink));
+    let ctx = with_own_db(&ctx, root);
     first.package.pkg_id = pkg_id.map(String::from);
     first.arch_check = Some(false);
     let report = perform_installation(&ctx, vec![first], &InstallOptions::default())
@@ -3418,4 +3424,25 @@ async fn an_exemption_does_not_reach_a_package_of_another_repository_or_name() {
 
         assert!(!next.arch_exempt(), "took the exemption of {repo}/{name}");
     }
+}
+
+#[test]
+fn a_directory_that_cannot_be_read_fails_the_check() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let hidden = dir.path().join("lib");
+    fs::create_dir(&hidden).unwrap();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o111)).unwrap();
+    // A privileged user reads it anyway.
+    let readable = fs::read_dir(&hidden).is_ok();
+
+    let result = check_machines("tool", dir.path());
+
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        return;
+    }
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("reading package directory"), "{err}");
 }

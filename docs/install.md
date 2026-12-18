@@ -480,7 +480,8 @@ programs, and an `aarch64` system also runs 32-bit Arm programs. A package with
 one program for this system installs, since an archive can ship programs for
 several machines. Soar does not check a package that has no ELF programs, such
 as one of scripts, and it does not check a recipe, which names the
-architecture of each artifact itself.
+architecture of each artifact itself. If Soar cannot read a directory of the
+package, the install fails, since that directory can hold the programs.
 
 If your system runs such programs through an emulator, such as qemu with
 `binfmt_misc`, install the package with `--no-arch-check`:

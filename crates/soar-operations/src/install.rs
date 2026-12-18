@@ -1913,10 +1913,11 @@ fn links_into(bin: &Path, dir: &Path) -> Vec<(PathBuf, PathBuf)> {
 /// Fails when the ELF programs in `dir` are all built for machines that this
 /// system does not run. One that runs here is enough, since an archive can
 /// ship programs for several machines. A package without ELF programs is not
-/// checked.
+/// checked. A directory that cannot be read fails the install, since it can
+/// hold the only programs.
 fn check_machines(pkg_name: &str, dir: &Path) -> SoarResult<()> {
     let mut foreign = HashSet::new();
-    if runs_here(dir, &mut foreign) || foreign.is_empty() {
+    if runs_here(dir, &mut foreign)? || foreign.is_empty() {
         return Ok(());
     }
     let mut names: Vec<String> = foreign.into_iter().map(elf::machine_name).collect();
@@ -1934,30 +1935,27 @@ fn check_machines(pkg_name: &str, dir: &Path) -> SoarResult<()> {
 /// are read, so a pipe cannot stall the install. A symlink counts for the
 /// regular file it names, such as the file an integrated install links, but
 /// a linked directory is not entered.
-fn runs_here(dir: &Path, foreign: &mut HashSet<u16>) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
+fn runs_here(dir: &Path, foreign: &mut HashSet<u16>) -> SoarResult<bool> {
+    let context = || format!("reading package directory {}", dir.display());
+    for entry in fs::read_dir(dir).with_context(context)? {
+        let entry = entry.with_context(context)?;
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+        let kind = entry.file_type().with_context(context)?;
         if kind.is_dir() {
-            if runs_here(&path, foreign) {
-                return true;
+            if runs_here(&path, foreign)? {
+                return Ok(true);
             }
         } else if (kind.is_file()
             || kind.is_symlink() && fs::metadata(&path).is_ok_and(|m| m.is_file()))
             && let Some(machine) = elf::program_machine(&path)
         {
             if elf::host_runs(machine) {
-                return true;
+                return Ok(true);
             }
             foreign.insert(machine);
         }
     }
-    false
+    Ok(false)
 }
 
 fn verify_signatures(pubkey_str: &str, install_dir: &Path) -> SoarResult<usize> {
