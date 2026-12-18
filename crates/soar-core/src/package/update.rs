@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use soar_config::config::Config;
 use soar_db::repository::core::CoreRepository;
+use soar_package::app_entries;
 use soar_utils::{fs::remove_contained_dir, path::is_same_path};
 use tracing::warn;
 
@@ -143,17 +144,40 @@ fn remove_versions(
         let is_latest = latest
             .as_deref()
             .is_some_and(|latest| is_same_path(Path::new(latest), installed_path));
-        if installed_path.exists() && !is_latest {
-            // The deletion stays bound to open descriptors, so a link
-            // swapped in along the path fails it instead of redirecting it.
-            let root = packages_root(profile)?;
-            remove_contained_dir(&root, installed_path).map_err(|err| {
-                SoarError::Custom(format!(
-                    "removing old package directory {}: {err}",
-                    installed_path.display()
-                ))
-            })?;
-            removed(installed_path);
+        if !is_latest {
+            // An entry that the app wrote for itself and that still runs
+            // this version was not taken over when the newer one was linked,
+            // for example because this version was not linked. It follows
+            // the newer one, or goes with this version, also when its
+            // directory is already gone.
+            let leftover = match config.get_desktop_path() {
+                Ok(desktop_dir) => {
+                    app_entries::find(&desktop_dir, installed_path).map_err(|err| {
+                        SoarError::Custom(format!(
+                            "reading desktop entries in {}: {err}",
+                            desktop_dir.display()
+                        ))
+                    })?
+                }
+                Err(_) => Vec::new(),
+            };
+            if installed_path.exists() {
+                // The deletion stays bound to open descriptors, so a link
+                // swapped in along the path fails it instead of redirecting
+                // it.
+                let root = packages_root(profile)?;
+                remove_contained_dir(&root, installed_path).map_err(|err| {
+                    SoarError::Custom(format!(
+                        "removing old package directory {}: {err}",
+                        installed_path.display()
+                    ))
+                })?;
+                removed(installed_path);
+            }
+            if let Some(latest) = &latest {
+                app_entries::move_to(&leftover, Path::new(latest));
+            }
+            app_entries::remove(&leftover);
         }
         cleared.push(*id);
     }

@@ -142,6 +142,12 @@ When you remove a package, Soar performs these cleanup operations.
 Soar removes only the links that point into the removed package, so a link
 that another package or your distribution owns stays in place.
 
+Some apps write a desktop entry for themselves when they start. Soar also
+removes such an entry when it runs a program in the removed package, because
+the entry cannot work without it. When another version takes the place of the
+removed one, Soar points the entry at that version instead. See
+[Entries that apps write](./install.md#entries-that-apps-write).
+
 Soar removes only the desktop entries and icons that the package keeps at the
 top of its directory. If the package keeps them in a subdirectory, their links
 can stay after the removal and point to a missing file. This does not occur

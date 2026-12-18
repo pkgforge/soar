@@ -28,6 +28,7 @@
 //! }
 //! ```
 
+pub mod app_entries;
 pub mod error;
 pub mod formats;
 pub mod traits;

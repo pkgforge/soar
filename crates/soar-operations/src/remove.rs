@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use soar_core::{
     SoarResult,
     database::models::InstalledPackage,
@@ -5,6 +7,7 @@ use soar_core::{
 };
 use soar_db::repository::core::{CoreRepository, SortDirection};
 use soar_events::{RemoveStage, SoarEvent};
+use soar_package::app_entries;
 use soar_utils::version::compare_versions;
 use tracing::{debug, trace, warn};
 
@@ -144,9 +147,11 @@ pub async fn perform_removal(
         };
 
         match removal {
-            Ok(()) => {
+            Ok(app_entries) => {
                 if pkg.is_installed && !pkg.unlinked {
-                    vacated.push(pkg.clone());
+                    vacated.push((pkg.clone(), app_entries));
+                } else {
+                    app_entries::remove(&app_entries);
                 }
                 ctx.events().emit(SoarEvent::Removing {
                     op_id,
@@ -183,8 +188,31 @@ pub async fn perform_removal(
 
     // Removed after the whole batch, so nothing about to go is linked first.
     let mut relinked = Vec::new();
-    for gone in vacated {
-        let Some(next) = successor(ctx, &gone)? else {
+    for (gone, app_entries) in vacated {
+        let next = match successor(ctx, &gone) {
+            Ok(next) => next,
+            Err(err) => {
+                // The program of the entries is gone, and nothing else
+                // would remove them later.
+                app_entries::remove(&app_entries);
+                failed.push(FailedInfo {
+                    pkg_name: gone.pkg_name.clone(),
+                    error: format!(
+                        "removed {}, but could not find an install to link in its place: {err}",
+                        gone.version
+                    ),
+                });
+                continue;
+            }
+        };
+        // The app's own entries run the install that takes over, before the
+        // switch decides whether that install needs an entry from soar. An
+        // entry that cannot run it is gone with the removed install.
+        if let Some(next) = &next {
+            app_entries::move_to(&app_entries, Path::new(&next.installed_path));
+        }
+        app_entries::remove(&app_entries);
+        let Some(next) = next else {
             continue;
         };
         match switch_variant(ctx, next.id).await {

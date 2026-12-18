@@ -476,6 +476,17 @@ impl CoreRepository {
             .execute(conn)
     }
 
+    /// The install paths of the installed rows named `pkg_name` that are
+    /// linked.
+    pub fn linked_paths(conn: &mut SqliteConnection, pkg_name: &str) -> QueryResult<Vec<String>> {
+        packages::table
+            .filter(packages::pkg_name.eq(pkg_name))
+            .filter(packages::is_installed.eq(true))
+            .filter(packages::unlinked.eq(false))
+            .select(packages::installed_path)
+            .load(conn)
+    }
+
     /// Unlinks every installed row named `pkg_name` except the row `keep_id`.
     ///
     /// Returns the install paths of the rows it unlinked. A switch selects one

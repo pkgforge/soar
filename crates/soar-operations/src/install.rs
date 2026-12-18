@@ -42,7 +42,10 @@ use soar_db::{
     },
 };
 use soar_events::{InstallStage, SoarEvent, UpdateCleanupStage, VerifyStage};
-use soar_package::formats::common::{PendingPortableLinks, integrate_pending_package};
+use soar_package::{
+    app_entries,
+    formats::common::{PendingPortableLinks, integrate_pending_package},
+};
 use soar_utils::{
     elf,
     hash::{calculate_checksum, hash_string},
@@ -1566,8 +1569,16 @@ async fn install_single_package(
         }
         // An earlier attempt in this directory, or the install this one
         // replaces, can have linked entries that now point at files soar did
-        // not adjust, or at nothing.
-        if !desktop {
+        // not adjust, or at nothing. An app that wrote an entry for itself,
+        // which the record moved to this install, shows up once, under its
+        // own.
+        let app_owned = desktop
+            && symlinks.first().is_some_and(|(command, _)| {
+                ctx.config().get_desktop_path().is_ok_and(|desktop_dir| {
+                    app_entries::shows_program(&desktop_dir, &install_dir, command)
+                })
+            });
+        if !desktop || app_owned {
             let replaced_dir = replaced
                 .map(|e| Path::new(&e.installed_path))
                 .filter(|dir| !is_same_path(dir, &install_dir));

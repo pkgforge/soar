@@ -199,3 +199,78 @@ fn clears_an_old_version_recorded_as_default_in_another_profile() {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].version, "2.0");
 }
+
+#[test]
+fn an_old_version_hands_the_apps_entry_to_the_newest_one() {
+    hands_over_the_apps_entry(false);
+}
+
+#[test]
+fn an_old_version_whose_directory_is_gone_hands_over_the_apps_entry() {
+    hands_over_the_apps_entry(true);
+}
+
+fn hands_over_the_apps_entry(already_gone: bool) {
+    use soar_db::{models::core::NewPackage, repository::core::CoreRepository};
+
+    use crate::database::{connection::DieselDatabase, models::Package};
+
+    let root = tempdir().unwrap();
+    let store = root.path().join("store");
+    let desktop = root.path().join("applications");
+    fs::create_dir_all(&desktop).unwrap();
+    let (old, new) = (store.join("foo-1"), store.join("foo-2"));
+    let db = DieselDatabase::open_core(root.path().join("soar.db")).unwrap();
+    for (version, dir, unlinked) in [("1", &old, true), ("2", &new, false)] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("foo"), "").unwrap();
+        db.with_conn(|conn| {
+            CoreRepository::insert(
+                conn,
+                &NewPackage {
+                    repo_name: "local",
+                    pkg_name: "foo",
+                    version,
+                    installed_path: &dir.to_string_lossy(),
+                    installed_date: "2026-12-18 00:00:00",
+                    profile: "default",
+                    is_installed: true,
+                    unlinked,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    }
+    fs::write(old.join("only-old"), "").unwrap();
+    let entry = |program: &std::path::Path| {
+        format!(
+            "[Desktop Entry]\nType=Application\nExec={}\n",
+            program.display()
+        )
+    };
+    fs::write(desktop.join("Foo.desktop"), entry(&old.join("foo"))).unwrap();
+    fs::write(desktop.join("Gone.desktop"), entry(&old.join("only-old"))).unwrap();
+    let mut config = soar_config::config::Config::default_config::<&str>(&[]);
+    config.desktop_path = Some(desktop.display().to_string());
+    config.profile.get_mut("default").unwrap().packages_path = Some(store.display().to_string());
+    let package = Package {
+        pkg_name: "foo".to_owned(),
+        repo_name: "local".to_owned(),
+        version: "2".to_owned(),
+        ..Default::default()
+    };
+
+    if already_gone {
+        fs::remove_dir_all(&old).unwrap();
+    }
+
+    super::remove_old_versions(&package, &db, false, &config).unwrap();
+
+    assert!(!old.exists());
+    assert_eq!(
+        fs::read_to_string(desktop.join("Foo.desktop")).unwrap(),
+        entry(&new.join("foo"))
+    );
+    assert!(!desktop.join("Gone.desktop").exists());
+}

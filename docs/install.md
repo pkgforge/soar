@@ -74,9 +74,10 @@ into the same install, or to a file of the same name in another version of
 the package, which is a directory named after the package beside it. Soar
 leaves other icon links alone.
 
-Some apps add their own desktop entry when they start, and the desktop then
-shows the app twice. To install such an app without a desktop entry or icon
-from soar, pass `--no-desktop`. Updates of the package, installs of its
+Some apps add their own desktop entry when they start. Soar keeps such an
+entry with the install that it runs, as
+[Entries that apps write](#entries-that-apps-write) describes. To install such
+an app without a desktop entry or icon from soar, pass `--no-desktop`. Updates of the package, installs of its
 other versions and [`soar use`](./use.md) keep this setting. In `soar.stav`, set
 `desktop_integration = false` in the block of the package.
 
@@ -108,6 +109,42 @@ After it links or removes an icon, Soar updates the modification time of the
 They then also stop using an `icon-theme.cache` in that directory, since it is
 older than the directory. Thus the app shows its icon the next time they read
 the theme, without a restart of the shell.
+
+### Entries that apps write
+
+Some apps write a desktop entry for themselves when they start, so the
+desktop can show the app twice. Soar takes an entry as the app's own when it
+is a file in the desktop directory, not a link, and its `Exec` runs a program
+in the directory of an install. Soar then does these things:
+
+- When another install of the package takes the place of the linked one,
+  through an install, an update or [`soar use`](./use.md), Soar points the
+  entry at the same program in that install. Thus the entry still works after
+  the old install goes. Soar changes only the paths in `Exec`, `TryExec`,
+  `Icon` and `Path`. An entry of a kept install that was not linked stays as
+  it is.
+- When the entry runs the command of the linked install and the menu shows
+  it, Soar does not link a desktop entry or icon of its own for it, and
+  removes the ones that it linked before. A hidden entry, such as a handler
+  for links, an entry that only some desktops show, an entry whose `TryExec`
+  you cannot run, an entry that the desktop starts over D-Bus, or an entry
+  for another program of the install, does not stop Soar from linking its
+  own.
+- When the install goes, through [`soar remove`](./remove.md) or after an
+  update, Soar points the entry at the install that takes its place. When no
+  install takes its place, or that install does not have the same program,
+  Soar removes the entry, because it cannot run.
+
+The app writes its entry when it starts, after the install. Thus the app
+shows twice until Soar next installs, updates or links the package. An entry
+that runs the app by name, or through the bin directory, belongs to no
+install, and Soar leaves it alone. Soar also leaves an icon that the app
+copied for itself, because nothing ties that icon to the install. Soar keeps
+an entry that it cannot point at the other install, for example when that
+install does not have the same program, while the install that it runs
+stays. This applies to the desktop directory that Soar links into. In system
+mode, Soar does not see the entries that an app writes in your home
+directory.
 
 ### onelf dependency sets
 

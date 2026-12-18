@@ -19,6 +19,8 @@ soar-config = { workspace = true }
 soar-utils = { workspace = true }
 squishy = { workspace = true }
 stipplefs = { workspace = true }
+nix = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 zstd = { workspace = true }
