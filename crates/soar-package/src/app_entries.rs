@@ -15,6 +15,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use nix::unistd::{AccessFlags, access};
 use tracing::{debug, warn};
 
 use crate::error::{ErrorContext, Result};
@@ -28,7 +29,7 @@ const MAX_ENTRY_SIZE: u64 = 1 << 20;
 /// which starts a field code.
 const RESERVED: &str = "\"'`$\\%><~|&;*?#()";
 
-const PATH_KEYS: [&str; 3] = ["Exec", "TryExec", "Icon"];
+const PATH_KEYS: [&str; 4] = ["Exec", "TryExec", "Icon", "Path"];
 
 /// A desktop entry that an app wrote for itself, whose program lies in an
 /// install directory.
@@ -49,7 +50,7 @@ pub struct AppEntry {
 /// resolved, since an app names the file it runs from by its real path.
 pub fn find(desktop_dir: &Path, install_dir: &Path) -> Vec<AppEntry> {
     let mut dirs = vec![install_dir.to_path_buf()];
-    if let Ok(real) = fs::canonicalize(install_dir)
+    if let Some(real) = real_path(install_dir)
         && real != install_dir
     {
         dirs.push(real);
@@ -158,8 +159,10 @@ fn move_entry(entry: &AppEntry, to: &Path) -> Result<()> {
     }
     let content = fs::read_to_string(&entry.path)
         .with_context(|| format!("reading {}", entry.path.display()))?;
-    let moved = repoint(&content, &format!("{from}/"), &format!("{to_text}/"));
-    if main_exec(&moved).and_then(program) != Some(target) {
+    let moved = repoint(&content, from, to_text);
+    // A path that the entry escapes, such as `\s` for a space, is not
+    // rewritten, and the entry would then still name the old install.
+    if main_exec(&moved).and_then(program) != Some(target) || names_path(&moved, from) {
         return Ok(());
     }
     replace_file(&entry.path, &moved)
@@ -187,6 +190,8 @@ fn read_entry(path: &Path) -> Option<(PathBuf, bool)> {
         && main_value(&content, "Hidden") != Some("true")
         && main_value(&content, "OnlyShowIn").is_none()
         && main_value(&content, "NotShowIn").is_none()
+        // A desktop starts such an entry over D-Bus and not through `Exec`.
+        && main_value(&content, "DBusActivatable") != Some("true")
         && main_value(&content, "TryExec").is_none_or(|try_exec| can_run(&unescape(try_exec)));
     Some((program, shown))
 }
@@ -292,7 +297,7 @@ fn unescape(value: &str) -> String {
 /// executable file, as a desktop checks the `TryExec` of an entry.
 fn can_run(program: &str) -> bool {
     let executable = |path: &Path| {
-        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        fs::metadata(path).is_ok_and(|m| m.is_file()) && access(path, AccessFlags::X_OK).is_ok()
     };
     if program.contains('/') {
         return executable(Path::new(program));
@@ -327,9 +332,22 @@ fn repoint(content: &str, from: &str, to: &str) -> String {
         .collect()
 }
 
+/// Whether a path key of `content`, read with its escapes, still names a
+/// path in the directory `dir`.
+fn names_path(content: &str, dir: &str) -> bool {
+    content.lines().any(|line| {
+        let is_path_key = line
+            .split_once('=')
+            .is_some_and(|(key, _)| PATH_KEYS.contains(&key.trim()));
+        let line = unescape(line);
+        is_path_key && replace_paths(&line, dir, "") != line
+    })
+}
+
 /// `line` with each `from` that starts a path replaced by `to`. A path
 /// starts after the `=`, a quote or a space, so a longer path that ends with
-/// `from` is kept.
+/// `from` is kept. It is the whole path, or `from` is a directory in it, so
+/// a path that only starts with the same name is kept too.
 fn replace_paths(line: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = 0;
@@ -338,7 +356,12 @@ fn replace_paths(line: &str, from: &str, to: &str) -> String {
             .chars()
             .next_back()
             .is_some_and(|c| matches!(c, '=' | '"' | ' ' | '\t'));
-        if starts_path && at >= rest {
+        let ends_name = from.ends_with('/')
+            || line[at + from.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| c == '/' || c == '"' || c.is_whitespace());
+        if starts_path && ends_name && at >= rest {
             out.push_str(&line[rest..at]);
             out.push_str(to);
             rest = at + from.len();
@@ -346,6 +369,25 @@ fn replace_paths(line: &str, from: &str, to: &str) -> String {
     }
     out.push_str(&line[rest..]);
     out
+}
+
+/// The real path of `path`. When `path` is gone, it is the real path of
+/// its nearest existing ancestor, with the rest of `path` after it.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(existing) {
+            return Some(
+                missing
+                    .iter()
+                    .rev()
+                    .fold(real, |real, name| real.join(name)),
+            );
+        }
+        missing.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
 }
 
 /// Replaces the file at `path` with `content` in one step, with the same

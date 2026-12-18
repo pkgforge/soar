@@ -263,6 +263,18 @@ fn a_path_that_only_ends_with_the_install_is_not_moved() {
 }
 
 #[test]
+fn a_path_in_an_install_whose_name_extends_the_old_one_is_not_moved() {
+    assert_eq!(
+        repoint(
+            "Exec=/p/app-10/run /p/app-1/run\nPath=/p/app-1\n",
+            "/p/app-1",
+            "/p/app-2"
+        ),
+        "Exec=/p/app-10/run /p/app-2/run\nPath=/p/app-2\n"
+    );
+}
+
+#[test]
 fn removing_takes_the_entry_unless_the_app_pointed_it_elsewhere() {
     let fx = Fixture::new();
     let gone = fx.write_entry(
@@ -337,13 +349,102 @@ fn only_a_shown_entry_of_the_command_stands_in_for_soars() {
         ),
     );
     fx.write_entry(
+        "dbus.desktop",
+        &format!(
+            "{}DBusActivatable=true\n",
+            entry(&command.display().to_string())
+        ),
+    );
+    fx.write_entry(
         "not-kde.desktop",
         &format!("{}NotShowIn=KDE;\n", entry(&command.display().to_string())),
     );
-    assert_eq!(find(&fx.desktop(), &dir).len(), 6);
+    assert_eq!(find(&fx.desktop(), &dir).len(), 7);
     assert!(!shows_program(&fx.desktop(), &dir, &command));
 
     fx.write_entry("App.desktop", &entry(&command.display().to_string()));
 
     assert!(shows_program(&fx.desktop(), &dir, &command));
+}
+
+#[test]
+fn an_install_that_is_gone_is_found_through_the_real_path_of_its_parent() {
+    let fx = Fixture::new();
+    let alias = fx.root.path().join("alias");
+    std::os::unix::fs::symlink(fx.root.path().join("packages"), &alias).unwrap();
+    let real = fs::canonicalize(fx.install(1)).unwrap();
+    let path = fx.write_entry("App.desktop", &entry(&format!("{}/app", real.display())));
+    fs::remove_dir_all(fx.install(1)).unwrap();
+
+    let found = find(&fx.desktop(), &alias.join("app-1"));
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, path);
+}
+
+#[test]
+fn moving_points_the_working_directory_at_the_new_install() {
+    let fx = Fixture::new();
+    let (old, new) = (fx.install(1), fx.install(2));
+    let path = fx.write_entry(
+        "App.desktop",
+        &format!(
+            "{}Path={}\n",
+            entry(&format!("{}/app", old.display())),
+            old.display()
+        ),
+    );
+
+    move_between(&fx.desktop(), &old, &new);
+
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!(
+            "{}Path={}\n",
+            entry(&format!("{}/app", new.display())),
+            new.display()
+        )
+    );
+}
+
+#[test]
+fn moving_keeps_an_entry_that_names_the_install_through_an_escape() {
+    let fx = Fixture::new();
+    let old = fx.root.path().join("packages/my app-1");
+    let new = fx.root.path().join("packages/my app-2");
+    for dir in [&old, &new] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("app"), "").unwrap();
+    }
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=App\nExec=\"{}/app\"\nTryExec={}/app\n",
+        old.display(),
+        old.display().to_string().replace(' ', "\\s")
+    );
+    let path = fx.write_entry("App.desktop", &content);
+
+    move_between(&fx.desktop(), &old, &new);
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), content);
+}
+
+#[test]
+fn a_try_exec_that_this_user_cannot_run_does_not_stand_in_for_soars() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let fx = Fixture::new();
+    let dir = fx.install(1);
+    let command = dir.join("app");
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o601)).unwrap();
+    fx.write_entry(
+        "App.desktop",
+        &format!(
+            "{}TryExec={}\n",
+            entry(&command.display().to_string()),
+            command.display()
+        ),
+    );
+
+    assert!(!shows_program(&fx.desktop(), &dir, &command));
 }

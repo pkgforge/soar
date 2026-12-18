@@ -2543,6 +2543,7 @@ version = "0.8.1"
 dependencies = [
  "image",
  "miette",
+ "nix 0.32.0",
  "onelf-format",
  "regex",
  "soar-config",

@@ -120,14 +120,16 @@ in the directory of an install. Soar then does these things:
 - When another install of the package takes the place of the linked one,
   through an install, an update or [`soar use`](./use.md), Soar points the
   entry at the same program in that install. Thus the entry still works after
-  the old install goes. Soar changes only the paths in `Exec`, `TryExec` and
-  `Icon`. An entry of a kept install that was not linked stays as it is.
+  the old install goes. Soar changes only the paths in `Exec`, `TryExec`,
+  `Icon` and `Path`. An entry of a kept install that was not linked stays as
+  it is.
 - When the entry runs the command of the linked install and the menu shows
   it, Soar does not link a desktop entry or icon of its own for it, and
   removes the ones that it linked before. A hidden entry, such as a handler
   for links, an entry that only some desktops show, an entry whose `TryExec`
-  cannot run, or an entry for another program of the install, does not stop
-  Soar from linking its own.
+  you cannot run, an entry that the desktop starts over D-Bus, or an entry
+  for another program of the install, does not stop Soar from linking its
+  own.
 - When the install goes, through [`soar remove`](./remove.md) or after an
   update, Soar points the entry at the install that takes its place. When no
   install takes its place, or that install does not have the same program,
