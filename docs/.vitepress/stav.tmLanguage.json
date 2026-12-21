@@ -263,7 +263,7 @@
       "patterns": [
         {
           "name": "support.type.builtin.stav",
-          "match": "\\b(Bool|Int|Float|Str|Path|Data|List|Set|Map|Option|Ref|Part|FnName|Result|Fn)\\b(?!-[0-9A-Za-z]|\\.[0-9])"
+          "match": "\\b(Bool|Int|Float|Str|Bytes|Path|Data|List|Set|Map|Option|Ref|Part|FnName|Result|Fn)\\b(?!-[0-9A-Za-z]|\\.[0-9])"
         },
         {
           "name": "entity.name.type.stav",
@@ -279,7 +279,7 @@
         },
         {
           "name": "support.function.builtin.stav",
-          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|trimEnd|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs|parseJson|parseToml|toJson)\\b(?=\\()"
+          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|trimEnd|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs|parseJson|parseToml|toJson|encodeUtf8|decodeUtf8)\\b(?=\\()"
         },
         {
           "name": "support.function.builtin.stav",

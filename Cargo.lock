@@ -1662,6 +1662,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "normpath"
+version = "1.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b11ce00d2594068e8a27c9146fdc5cf9f3ac38eb42c7cd34d05fea618873ac9f"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2683,13 +2692,16 @@ dependencies = [
 
 [[package]]
 name = "stav"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e89dd192688a8ec6ff0d87ce66da473e4b01bee85e967be2d93fe479c824bf3a"
+checksum = "7f279c077129927af4d89b95b1284007e379ed01318727e47d01f66d9f5a3e9c"
 dependencies = [
  "blake3",
+ "libc",
+ "normpath",
  "regex",
  "regex-syntax",
+ "rustix",
  "serde",
  "serde_json",
  "stacker",
@@ -2698,9 +2710,9 @@ dependencies = [
 
 [[package]]
 name = "stav-caps"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe3707cbf10b8736f2daad492be090201d8315ac1db010c2ca0ede954f7b8544"
+checksum = "1e195bdd9399385c17c3594ad8a95f786a7ff1cfd998bca7d2ca1aabb009718f"
 dependencies = [
  "blake3",
  "rustix",
