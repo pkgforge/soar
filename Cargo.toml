@@ -65,8 +65,8 @@ soar-registry = { version = "0.7.1", path = "crates/soar-registry" }
 soar-utils = { version = "0.6.0", path = "crates/soar-utils" }
 spdx = "0.13.8"
 squishy = { version = "0.5.3", features = ["appimage", "dwarfs"] }
-stav = "0.4.0"
-stav-caps = "0.4.0"
+stav = "0.5.0"
+stav-caps = "0.5.0"
 stipplefs = { version = "0.2.0", default-features = false, features = ["fs", "read", "zstd"] }
 tabled = { version = "0.22", default-features = false, features = ["ansi"] }
 terminal_size = "0.4"
