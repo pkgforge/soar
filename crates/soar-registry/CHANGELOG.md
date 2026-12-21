@@ -1,4 +1,18 @@
 
+## [0.8.0](https://github.com/pkgforge/soar/compare/soar-registry-v0.7.1...soar-registry-v0.8.0) - 2026-12-21
+
+### ⛰️  Features
+
+- *(package)* Support per-file environment variables via bin wrappers ([#246](https://github.com/pkgforge/soar/pull/246)) - ([abd1d9b](https://github.com/pkgforge/soar/commit/abd1d9b9ee549b49d9fa263030f160db43ea366b))
+
+### 🐛 Bug Fixes
+
+- *(config)* Expand variables in paths and apply declared portable paths ([#262](https://github.com/pkgforge/soar/pull/262)) - ([cc0041a](https://github.com/pkgforge/soar/commit/cc0041a5b898b4f7cb1f833dd5d855ae3bdd3d90))
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.7.1](https://github.com/pkgforge/soar/compare/soar-registry-v0.7.0...soar-registry-v0.7.1) - 2026-11-14
 
 ### ⚙️ Miscellaneous Tasks

@@ -1,4 +1,26 @@
 
+## [0.9.0](https://github.com/pkgforge/soar/compare/soar-package-v0.8.1...soar-package-v0.9.0) - 2026-12-21
+
+### ⛰️  Features
+
+- *(install)* Keep an app's own desktop entry with its install ([#293](https://github.com/pkgforge/soar/pull/293)) - ([d067b33](https://github.com/pkgforge/soar/commit/d067b335d22df21f3de45e56e363945c3c37bcc2))
+- *(install)* Let a package opt out of desktop integration ([#289](https://github.com/pkgforge/soar/pull/289)) - ([0cc367d](https://github.com/pkgforge/soar/commit/0cc367d409a16063b3fb5d7f496c886b6a77cf5e))
+
+### 🐛 Bug Fixes
+
+- *(config)* Expand variables in paths and apply declared portable paths ([#262](https://github.com/pkgforge/soar/pull/262)) - ([cc0041a](https://github.com/pkgforge/soar/commit/cc0041a5b898b4f7cb1f833dd5d855ae3bdd3d90))
+- *(install)* Honor the desktop_integration settings ([#290](https://github.com/pkgforge/soar/pull/290)) - ([b950920](https://github.com/pkgforge/soar/commit/b950920f9750e0218afba9afaf0116670def4fdb))
+- *(install)* Keep url install identity across releases ([#265](https://github.com/pkgforge/soar/pull/265)) - ([12a4516](https://github.com/pkgforge/soar/commit/12a4516406deae7ce0ca1625b9acf5a8fad809ac))
+- *(package)* Refresh the icon theme after changing icons ([#292](https://github.com/pkgforge/soar/pull/292)) - ([a9bda26](https://github.com/pkgforge/soar/commit/a9bda260d529e461727755035126670fe94e189b))
+- *(package)* Name icons after the package that ships them ([#278](https://github.com/pkgforge/soar/pull/278)) - ([68edb0e](https://github.com/pkgforge/soar/commit/68edb0edc4eb11699adad29893bc47040c25e8d4))
+- *(package)* Match windows to renamed desktop entries ([#266](https://github.com/pkgforge/soar/pull/266)) - ([7e5b56e](https://github.com/pkgforge/soar/commit/7e5b56e538a2bfc3c49d03b3853a4cd893e0ba9b))
+- *(package)* Link svg icons under hicolor/scalable - ([16e2946](https://github.com/pkgforge/soar/commit/16e2946c5e8206f6e38affd6469d977c8bb59276))
+- *(use)* Keep desktop entries of url and local installs ([#271](https://github.com/pkgforge/soar/pull/271)) - ([9352b3f](https://github.com/pkgforge/soar/commit/9352b3f9bd5f235d666f07259ed7fefad3ae108e))
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.8.1](https://github.com/pkgforge/soar/compare/soar-package-v0.8.0...soar-package-v0.8.1) - 2026-11-15
 
 ### ⛰️  Features
