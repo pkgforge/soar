@@ -1,4 +1,31 @@
 
+## [0.16.0](https://github.com/pkgforge/soar/compare/soar-config-v0.15.0...soar-config-v0.16.0) - 2026-12-21
+
+### ⛰️  Features
+
+- *(config)* Install packages from recipes in soar.stav ([#260](https://github.com/pkgforge/soar/pull/260)) - ([6737342](https://github.com/pkgforge/soar/commit/6737342550e5583a209d56f349398e3d62072083))
+- *(config)* Write stav host interfaces for editors ([#259](https://github.com/pkgforge/soar/pull/259)) - ([b42f909](https://github.com/pkgforge/soar/commit/b42f90975e0135ce2cbb42fb0802bbc340ef8d5c))
+- *(config)* Edit soar.stav in place for repo and config set ([#258](https://github.com/pkgforge/soar/pull/258)) - ([16ca00b](https://github.com/pkgforge/soar/commit/16ca00b4f6c917085d8cbe6d4ae9a733a539e889))
+- *(config)* Move settings to soar.stav and deprecate TOML ([#257](https://github.com/pkgforge/soar/pull/257)) - ([85e3fde](https://github.com/pkgforge/soar/commit/85e3fdedef400598f18ddd66dc5ea80f718b65c9))
+- *(config)* Lock every declared package in soar.lock.stav ([#256](https://github.com/pkgforge/soar/pull/256)) - ([8eee584](https://github.com/pkgforge/soar/commit/8eee5849aedb19f807c05bdd90560b812f4965ba))
+- *(config)* Declare packages in stav ([#255](https://github.com/pkgforge/soar/pull/255)) - ([c41f228](https://github.com/pkgforge/soar/commit/c41f228f0967fc19d36ecce2b8a2bb8549316f7e))
+- *(install)* Refuse a package built for another machine ([#291](https://github.com/pkgforge/soar/pull/291)) - ([38058f6](https://github.com/pkgforge/soar/commit/38058f68dbe35d8f4f239d68b9c43fe55ea4ec0b))
+- *(install)* Let a package opt out of desktop integration ([#289](https://github.com/pkgforge/soar/pull/289)) - ([0cc367d](https://github.com/pkgforge/soar/commit/0cc367d409a16063b3fb5d7f496c886b6a77cf5e))
+
+### 🐛 Bug Fixes
+
+- *(apply)* Honor explicit stav versions with commands - ([8cdeb16](https://github.com/pkgforge/soar/commit/8cdeb16c6ce57f152dd06c6a3d6244d597835b61))
+- *(config)* Expand variables in paths and apply declared portable paths ([#262](https://github.com/pkgforge/soar/pull/262)) - ([cc0041a](https://github.com/pkgforge/soar/commit/cc0041a5b898b4f7cb1f833dd5d855ae3bdd3d90))
+- *(install)* Honor the desktop_integration settings ([#290](https://github.com/pkgforge/soar/pull/290)) - ([b950920](https://github.com/pkgforge/soar/commit/b950920f9750e0218afba9afaf0116670def4fdb))
+
+### 📚 Documentation
+
+- Fix run cache, removal and system mode paths ([#279](https://github.com/pkgforge/soar/pull/279)) - ([4277613](https://github.com/pkgforge/soar/commit/4277613030087fa1b323a54051de0b72fb34267f))
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.15.0](https://github.com/pkgforge/soar/compare/soar-config-v0.14.0...soar-config-v0.15.0) - 2026-11-14
 
 ### ⛰️  Features

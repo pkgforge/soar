@@ -1,4 +1,43 @@
 
+## [0.19.0](https://github.com/pkgforge/soar/compare/soar-core-v0.18.2...soar-core-v0.19.0) - 2026-12-21
+
+### ⛰️  Features
+
+- *(cli)* [**breaking**] Remove the #all selector ([#276](https://github.com/pkgforge/soar/pull/276)) - ([d2f931e](https://github.com/pkgforge/soar/commit/d2f931e67b3c2ca28caa23d2023ccaf149c341cd))
+- *(config)* Install packages from recipes in soar.stav ([#260](https://github.com/pkgforge/soar/pull/260)) - ([6737342](https://github.com/pkgforge/soar/commit/6737342550e5583a209d56f349398e3d62072083))
+- *(config)* Lock every declared package in soar.lock.stav ([#256](https://github.com/pkgforge/soar/pull/256)) - ([8eee584](https://github.com/pkgforge/soar/commit/8eee5849aedb19f807c05bdd90560b812f4965ba))
+- *(install)* Keep an app's own desktop entry with its install ([#293](https://github.com/pkgforge/soar/pull/293)) - ([d067b33](https://github.com/pkgforge/soar/commit/d067b335d22df21f3de45e56e363945c3c37bcc2))
+- *(install)* Refuse a package built for another machine ([#291](https://github.com/pkgforge/soar/pull/291)) - ([38058f6](https://github.com/pkgforge/soar/commit/38058f68dbe35d8f4f239d68b9c43fe55ea4ec0b))
+- *(install)* Let a package opt out of desktop integration ([#289](https://github.com/pkgforge/soar/pull/289)) - ([0cc367d](https://github.com/pkgforge/soar/commit/0cc367d409a16063b3fb5d7f496c886b6a77cf5e))
+- *(install)* Keep other versions with --keep ([#267](https://github.com/pkgforge/soar/pull/267)) - ([479e5d1](https://github.com/pkgforge/soar/commit/479e5d197302d34d159fb96c3e65d12007090f7d))
+- *(install)* Keep several versions of a package side by side ([#250](https://github.com/pkgforge/soar/pull/250)) - ([069fcb2](https://github.com/pkgforge/soar/commit/069fcb2df39b479f664f61f080d983acb8e8c581))
+- *(package)* Detect packages modified outside soar ([#247](https://github.com/pkgforge/soar/pull/247)) - ([75f9446](https://github.com/pkgforge/soar/commit/75f9446312669e41e39bbf5de3282bd5c9ec48f6))
+- *(package)* Support per-file environment variables via bin wrappers ([#246](https://github.com/pkgforge/soar/pull/246)) - ([abd1d9b](https://github.com/pkgforge/soar/commit/abd1d9b9ee549b49d9fa263030f160db43ea366b))
+- *(recipe)* Add the stav recipe format ([#253](https://github.com/pkgforge/soar/pull/253)) - ([9fb30a5](https://github.com/pkgforge/soar/commit/9fb30a512ae11b9d2eeb40d49a72c6bcd7f2be2d))
+
+### 🐛 Bug Fixes
+
+- *(apply)* Keep working installs when replacements fail - ([0dede9c](https://github.com/pkgforge/soar/commit/0dede9c2c77a682c698d5a130270a6de414d0b25))
+- *(config)* Expand variables in paths and apply declared portable paths ([#262](https://github.com/pkgforge/soar/pull/262)) - ([cc0041a](https://github.com/pkgforge/soar/commit/cc0041a5b898b4f7cb1f833dd5d855ae3bdd3d90))
+- *(db)* Read an older schema through a migrated copy ([#252](https://github.com/pkgforge/soar/pull/252)) - ([be27b3a](https://github.com/pkgforge/soar/commit/be27b3a5bc0e036172cc03e716147deb0eb0db1f))
+- *(download)* Preserve existing HTTP outputs by default - ([b6ab09e](https://github.com/pkgforge/soar/commit/b6ab09e9d1f8f2bd1ffbe5316698cca3daff75c3))
+- *(download)* Preserve skipped and declined OCI blobs - ([df436fa](https://github.com/pkgforge/soar/commit/df436fa14ebf3fd9050748c1a1f92e1f2db2b2eb))
+- *(install)* Leave nothing behind when an install fails ([#282](https://github.com/pkgforge/soar/pull/282)) - ([95cb753](https://github.com/pkgforge/soar/commit/95cb75363048a6ae72b904604aac953e6706ca94))
+- *(install)* Keep url install identity across releases ([#265](https://github.com/pkgforge/soar/pull/265)) - ([12a4516](https://github.com/pkgforge/soar/commit/12a4516406deae7ce0ca1625b9acf5a8fad809ac))
+- *(install)* Drop the stale record on a reinstall in place ([#248](https://github.com/pkgforge/soar/pull/248)) - ([a3eeb24](https://github.com/pkgforge/soar/commit/a3eeb241dc90d81ef1aeae5312a1a48c910e7173))
+- *(package)* Refresh the icon theme after changing icons ([#292](https://github.com/pkgforge/soar/pull/292)) - ([a9bda26](https://github.com/pkgforge/soar/commit/a9bda260d529e461727755035126670fe94e189b))
+- *(profile)* Record the profile a package installs into ([#283](https://github.com/pkgforge/soar/pull/283)) - ([b6be0ef](https://github.com/pkgforge/soar/commit/b6be0ef0c927b0ead1d20017e4fc2061ec17072d))
+- *(run)* Make extracted binaries executable - ([16fed65](https://github.com/pkgforge/soar/commit/16fed6511ea8f02d0494128571dd23a1b0f7900c))
+- *(update)* Keep previous versions when requested - ([c4fead4](https://github.com/pkgforge/soar/commit/c4fead424a63219c1513c6b8f04be530dfe90d05))
+
+### 🚜 Refactor
+
+- *(core)* Replace chrono with jiff - ([38e9314](https://github.com/pkgforge/soar/commit/38e9314a660301848833bcfd9283249b1b39d031))
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.18.2](https://github.com/pkgforge/soar/compare/soar-core-v0.18.1...soar-core-v0.18.2) - 2026-11-15
 
 ### ⛰️  Features

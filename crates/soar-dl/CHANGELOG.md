@@ -1,4 +1,24 @@
 
+## [0.14.1](https://github.com/pkgforge/soar/compare/soar-dl-v0.14.0...soar-dl-v0.14.1) - 2026-12-21
+
+### ⛰️  Features
+
+- *(config)* Declare packages in stav ([#255](https://github.com/pkgforge/soar/pull/255)) - ([c41f228](https://github.com/pkgforge/soar/commit/c41f228f0967fc19d36ecce2b8a2bb8549316f7e))
+
+### 🐛 Bug Fixes
+
+- *(cli)* Stop panicking when stdout is a closed pipe ([#280](https://github.com/pkgforge/soar/pull/280)) - ([0213f0c](https://github.com/pkgforge/soar/commit/0213f0c69494c404f8fa9c966c6b53113a7319e8))
+- *(download)* Extract bare output names into the current directory - ([36ae4ff](https://github.com/pkgforge/soar/commit/36ae4ff4e7467ba9dc0d49bab5702a9efbc50edb))
+- *(download)* Preserve approved replacement files on failure - ([95c29ee](https://github.com/pkgforge/soar/commit/95c29eec15047002af3131d145467e318c80a0ee))
+- *(download)* Preserve existing HTTP outputs by default - ([b6ab09e](https://github.com/pkgforge/soar/commit/b6ab09e9d1f8f2bd1ffbe5316698cca3daff75c3))
+- *(download)* Preserve OCI manifest outputs on failure - ([4cba7a6](https://github.com/pkgforge/soar/commit/4cba7a64b57053c6a23c92b4c2005feed79d074c))
+- *(download)* Preserve skipped and declined OCI blobs - ([df436fa](https://github.com/pkgforge/soar/commit/df436fa14ebf3fd9050748c1a1f92e1f2db2b2eb))
+- *(install)* Leave nothing behind when an install fails ([#282](https://github.com/pkgforge/soar/pull/282)) - ([95cb753](https://github.com/pkgforge/soar/commit/95cb75363048a6ae72b904604aac953e6706ca94))
+
+### 🧪 Testing
+
+- Move tests into _tests.rs files and drop coverage-only tests ([#254](https://github.com/pkgforge/soar/pull/254)) - ([9fce54b](https://github.com/pkgforge/soar/commit/9fce54ba3f02dc5653eab892357040ba0eb6b782))
+
 ## [0.14.0](https://github.com/pkgforge/soar/compare/soar-dl-v0.13.0...soar-dl-v0.14.0) - 2026-11-14
 
 ### ⛰️  Features
