@@ -2487,3 +2487,158 @@ async fn a_declaration_with_the_arch_check_asks_for_it() {
 
     assert_eq!(diff.to_install[0].1.arch_check, Some(true));
 }
+
+#[tokio::test]
+async fn a_declaration_without_verification_accepts_a_rebuilt_locked_version() {
+    let fx = fixture(&[entry("1.0", "rebuilt", "foo")]);
+    let lock = Locked {
+        bsum: Some("original".to_owned()),
+        ..locked("1.0")
+    };
+    let mut pkg = declared(Some(lock));
+    pkg.verify = Some(false);
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(diff.not_found.is_empty());
+    assert!(diff.to_install[0].1.no_verify);
+}
+
+#[tokio::test]
+async fn an_unverified_url_package_is_not_installed_again_over_its_declared_checksum() {
+    let fx = fixture(&[]);
+    let url = "https://example.com/foo";
+    installed(&fx, "local", "1.0", "served", Some(url));
+    let mut pkg = ResolvedPackage {
+        url: Some(url.to_owned()),
+        bsum: Some("declared".to_owned()),
+        ..declared(None)
+    };
+    let url_pkg = UrlPackage::from_remote(url, Some("foo"), Some("1.0"), None, None).unwrap();
+    let status = |pkg: &ResolvedPackage| {
+        check_url_package_status(&url_pkg, pkg, fx.ctx.diesel_core_db().unwrap()).unwrap()
+    };
+
+    assert!(matches!(status(&pkg), UrlPackageStatus::ToUpdate(_)));
+    pkg.verify = Some(false);
+    assert!(matches!(status(&pkg), UrlPackageStatus::InSync(_)));
+}
+
+#[tokio::test]
+async fn only_the_package_declared_without_verification_skips_its_checksum() {
+    if rerun_prune("only_the_package_declared_without_verification_skips_its_checksum") {
+        return;
+    }
+    let program = crate::test_http::PROGRAM;
+    let port = serve(program.as_bytes().to_vec());
+    let stale = |name: &str| {
+        serde_json::json!({
+            "pkg_name": name, "version": "1", "description": "fixture",
+            "download_url": format!("http://127.0.0.1:{port}/{name}"),
+            "bsum": soar_utils::hash::hash_string("replaced upstream"),
+        })
+        .to_string()
+    };
+    let fx = fixture(&[stale("rolling"), stale("stable")]);
+    let path = fx.root.path().join("soar.stav");
+    let path = path.to_str().unwrap();
+    fs::write(
+        path,
+        "package rolling { verify = false }\npackage stable {}\n",
+    )
+    .unwrap();
+
+    let diff = prune_plan(&fx, path).await;
+    let report = execute_apply(&fx.ctx, diff, false, path).await.unwrap();
+
+    assert_eq!(report.installed_count, 1);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].pkg_name, "stable");
+    assert!(report.failed[0].error.contains("verify = false"));
+    assert!(fx.root.path().join("bin/rolling").exists());
+    assert!(!fx.root.path().join("bin/stable").exists());
+
+    let again = prune_plan(&fx, path).await;
+    assert_eq!(again.in_sync, ["rolling@1"]);
+    assert_eq!(again.to_install.len(), 1);
+    let rolling = again.read.iter().find(|p| p.name == "rolling").unwrap();
+    assert_eq!(
+        rolling.locked.as_ref().unwrap().bsum,
+        Some(soar_utils::hash::hash_string(program))
+    );
+
+    // The option for every package covers the one that was refused.
+    let report = execute_apply(&fx.ctx, again, true, path).await.unwrap();
+    assert_eq!(report.installed_count, 1);
+}
+
+#[tokio::test]
+async fn another_build_of_the_locked_version_stays_without_verification() {
+    let fx = fixture(&[entry("1.0", "original", "foo")]);
+    installed(&fx, REPO, "1.0", "other", None);
+    let lock = Locked {
+        bsum: Some("original".to_owned()),
+        ..locked("1.0")
+    };
+    let mut pkg = declared(Some(lock));
+    pkg.verify = Some(false);
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(!diff.has_changes());
+    assert_eq!(diff.in_sync.len(), 1);
+}
+
+#[tokio::test]
+async fn another_build_of_a_locked_url_package_stays_without_verification() {
+    let fx = fixture(&[]);
+    installed(&fx, "local", "1.0", "bb", Some("https://a.example/foo"));
+    let mut pkg = url_declared(url_lock("https://a.example/foo"));
+    pkg.verify = Some(false);
+
+    let diff = diff_of(&fx, pkg).await;
+
+    assert!(!diff.has_changes());
+    assert_eq!(diff.in_sync.len(), 1);
+}
+
+#[tokio::test]
+async fn an_interrupted_install_is_retried_with_verification_turned_off_or_on() {
+    if rerun_prune("an_interrupted_install_is_retried_with_verification_turned_off_or_on") {
+        return;
+    }
+    let bsum = soar_utils::hash::hash_string(crate::test_http::PROGRAM);
+    for no_verify in [true, false] {
+        let fx = replacement();
+        let path = fx.root.path().join("soar.stav");
+        let path = path.to_str().unwrap();
+        fs::write(path, "package foo { repo = \"main\" }\n").unwrap();
+        let diff = prune_plan(&fx, path).await;
+        let attempt = fx
+            .root
+            .path()
+            .join("packages")
+            .join(crate::install::install_dir_name(target(&diff.to_install)));
+        fs::create_dir_all(&attempt).unwrap();
+        fs::write(attempt.join("foo"), "part of another build").unwrap();
+        // The attempt was verified when the retry is not, and the reverse.
+        let marker = soar_core::package::install::InstallMarker {
+            pkg_id: None,
+            version: "2".into(),
+            bsum: no_verify.then(|| bsum.clone()),
+        };
+        fs::write(
+            attempt.join(soar_core::constants::INSTALL_MARKER_FILE),
+            serde_json::to_string(&marker).unwrap(),
+        )
+        .unwrap();
+
+        let report = execute_apply(&fx.ctx, diff, no_verify, path).await.unwrap();
+
+        assert_eq!(report.installed_count, 1, "{:?}", report.failed);
+        assert_eq!(
+            fs::read(fx.root.path().join("bin/foo")).unwrap(),
+            crate::test_http::PROGRAM.as_bytes()
+        );
+    }
+}

@@ -448,3 +448,22 @@ fn a_package_block_can_turn_off_the_arch_check() {
     let resolved = config.packages["dostoevsky"].resolve("dostoevsky", None);
     assert_eq!(resolved.arch_check, Some(false));
 }
+
+#[test]
+fn a_package_block_can_turn_off_verification() {
+    let dir = TempDir::new().unwrap();
+    let entry = write(
+        &dir,
+        "soar.stav",
+        "package vita3k {\n  verify = false\n}\n\npackage bat {}\n",
+    );
+
+    let config = load(&entry).unwrap();
+
+    assert!(
+        config.packages["vita3k"]
+            .resolve("vita3k", None)
+            .skips_verify()
+    );
+    assert!(!config.packages["bat"].resolve("bat", None).skips_verify());
+}

@@ -1265,6 +1265,62 @@ async fn a_declared_arch_check_reaches_a_repository_update() {
 }
 
 #[tokio::test]
+async fn a_declaration_without_verification_reaches_a_repository_update() {
+    use std::fs;
+
+    use crate::install::perform_installation;
+
+    let Some(ctx) =
+        update_fixture("a_declaration_without_verification_reaches_a_repository_update")
+    else {
+        return;
+    };
+    fs::create_dir_all(ctx.config().get_bin_path().unwrap()).unwrap();
+    let program = crate::test_http::PROGRAM;
+    let url = format!(
+        "http://127.0.0.1:{}/tool",
+        crate::test_http::serve(program.as_bytes().to_vec())
+    );
+    let entries = serde_json::json!([{
+        "pkg_name": "tool", "pkg_family": "a", "version": "2",
+        "description": "fixture", "download_url": url,
+        "bsum": soar_utils::hash::hash_string("replaced upstream"),
+    }]);
+    fs::write("catalog.json", entries.to_string()).unwrap();
+    fs::write("packages.stav", "package tool { repo = \"main\" }\n").unwrap();
+    let old = InstallTarget {
+        package: Package {
+            pkg_name: "tool".to_owned(),
+            repo_name: "main".to_owned(),
+            pkg_family: Some("a".to_owned()),
+            version: "1".to_owned(),
+            download_url: url,
+            bsum: Some(soar_utils::hash::hash_string(program)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let initial = perform_installation(&ctx, vec![old], &InstallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(initial.installed.len(), 1, "{:?}", initial.failed);
+
+    let tool = ["tool".to_owned()];
+    let plan = check_updates(&ctx, Some(&tool)).await.unwrap();
+    let refused = perform_update(&ctx, plan, false, false).await.unwrap();
+    assert_eq!(refused.failed.len(), 1);
+
+    fs::write(
+        "packages.stav",
+        "package tool {\n  repo = \"main\"\n  verify = false\n}\n",
+    )
+    .unwrap();
+    let plan = check_updates(&ctx, Some(&tool)).await.unwrap();
+    let report = perform_update(&ctx, plan, false, false).await.unwrap();
+    assert_eq!(report.updated.len(), 1, "{:?}", report.failed);
+}
+
+#[tokio::test]
 async fn an_update_moves_the_apps_own_entry_to_the_new_version() {
     use std::fs;
 

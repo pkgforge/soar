@@ -6,7 +6,7 @@ Soar is a distro-independent package manager for Linux. It installs prebuilt por
 
 - **No remote code execution by default.** Never run repository-supplied code automatically. Execution requires an explicit user request, such as `soar run` or a locally configured hook.
 - **Ownership.** Switch variants by database row ID. On removal, unlink only commands pointing into that installation. Leave regular files and other packages’ links alone. The one exception is a desktop entry that an app wrote for itself and whose `Exec` program is inside the removed installation. Move such an entry to the install that takes over, or delete it.
-- **Reproducibility.** When a `soar.lock.stav` entry applies, `soar apply` must reject downloads whose BLAKE3 checksum differs, even if the version matches.
+- **Reproducibility.** When a `soar.lock.stav` entry applies, `soar apply` must reject downloads whose BLAKE3 checksum differs, even if the version matches. The only exceptions are explicit: `--no-verify`, or `verify = false` in the package's block.
 - **Persistence.** Preserve installed package records across core database migrations. Only the metadata database is a rebuildable cache.
 - **Output.** Queries with `--json` write one document to stdout and progress to stderr. Define public fields in `json_output.rs` independently of internal models.
 

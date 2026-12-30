@@ -208,7 +208,8 @@ async fn plan(
             .next()
             .unwrap();
 
-        if let Some(locked_sum) = locked.and_then(|l| l.bsum.as_deref())
+        if !pkg.skips_verify()
+            && let Some(locked_sum) = locked.and_then(|l| l.bsum.as_deref())
             && let Some(sum) = metadata_pkg.bsum.as_deref()
             && !sum.eq_ignore_ascii_case(locked_sum)
         {
@@ -251,7 +252,7 @@ async fn plan(
             let version_matches = version.is_none_or(|v| existing.version == v);
             // Another build of the locked version is installed again, so the
             // lock keeps the build it records.
-            let other_build = locked.is_some_and(|l| !has_locked_sum(existing, l));
+            let other_build = locked.is_some_and(|l| !keeps_locked_build(pkg, existing, l));
 
             if version_matches && existing.version == metadata_pkg.version && !other_build {
                 diff.in_sync
@@ -618,7 +619,7 @@ fn installed_at_lock(
         pkg.family
             .as_deref()
             .is_none_or(|f| ip.pkg_family.as_deref() == Some(f))
-            && has_locked_sum(ip, locked)
+            && keeps_locked_build(pkg, ip, locked)
     }))
 }
 
@@ -631,6 +632,16 @@ fn has_locked_sum(installed: &InstalledPackage, locked: &Locked) -> bool {
         (Some(_), None) => false,
         (None, _) => true,
     }
+}
+
+/// Whether `installed` stands for the build `locked` records. Any build of the
+/// version does for a package that is declared without verification.
+fn keeps_locked_build(
+    pkg: &ResolvedPackage,
+    installed: &InstalledPackage,
+    locked: &Locked,
+) -> bool {
+    pkg.skips_verify() || has_locked_sum(installed, locked)
 }
 
 /// The entries the repositories list for `pkg`, at `version` when given.
@@ -1062,7 +1073,7 @@ fn handle_local_package(
         if let Some(ref existing) = installed
             && existing.version == locked.version
             && existing.download_url.as_deref() == Some(url.as_str())
-            && has_locked_sum(existing, locked)
+            && keeps_locked_build(pkg, existing, locked)
         {
             local_in_sync(diff, pkg, existing);
             return Ok(());
@@ -1325,7 +1336,7 @@ fn check_url_package_status(
     if let Some(existing) = installed {
         if url_pkg.version != existing.version
             || is_other_download(&existing, &url_pkg.url)
-            || is_other_checksum(&existing, pkg.bsum.as_deref())
+            || (!pkg.skips_verify() && is_other_checksum(&existing, pkg.bsum.as_deref()))
         {
             let target = create_url_install_target(url_pkg, pkg, Some(existing));
             Ok(UrlPackageStatus::ToUpdate(target))
@@ -1368,6 +1379,7 @@ pub(crate) fn create_install_target(
         desktop_integration: resolved.desktop_integration,
         arch_check: resolved.arch_check,
         skip_arch_check: false,
+        no_verify: resolved.skips_verify(),
     }
 }
 
@@ -1408,6 +1420,7 @@ fn create_url_install_target(
         desktop_integration: resolved.desktop_integration,
         arch_check: resolved.arch_check,
         skip_arch_check: false,
+        no_verify: resolved.skips_verify(),
     }
 }
 

@@ -3,12 +3,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use soar_db::models::types::{PackageExtra, PackageFile};
+use soar_db::models::types::{PackageExtra, PackageFile, PackageProvide};
 use tempfile::tempdir;
 
 use super::{
-    Package, apply_file_layout, calculate_checksum, clear_for_promotion, install_extras,
-    relative_to, resolve_source, validate_relative_path,
+    Package, apply_file_layout, calculate_checksum, checksummed_binary, clear_for_promotion,
+    install_extras, relative_to, resolve_source, validate_relative_path,
 };
 
 /// Runs `install_extras`, which never waits on anything, to completion.
@@ -921,5 +921,27 @@ fn a_new_build_of_the_same_version_takes_the_apps_entry() {
     assert_eq!(
         fs::read_to_string(desktop.join("Foo.desktop")).unwrap(),
         entry(&new)
+    );
+}
+
+#[test]
+fn the_checksum_of_an_oci_package_describes_the_program_it_provides() {
+    let dir = tempdir().unwrap();
+    let mut package = Package {
+        pkg_name: "tool".into(),
+        ..Default::default()
+    };
+    assert_eq!(checksummed_binary(&package, dir.path()), None);
+
+    fs::write(dir.path().join("tool"), "named after the package").unwrap();
+    let named = Some(dir.path().join("tool"));
+    assert_eq!(checksummed_binary(&package, dir.path()), named);
+
+    package.provides = Some(vec![PackageProvide::from_string("tl")]);
+    assert_eq!(checksummed_binary(&package, dir.path()), named);
+    fs::write(dir.path().join("tl"), "provided").unwrap();
+    assert_eq!(
+        checksummed_binary(&package, dir.path()),
+        Some(dir.path().join("tl"))
     );
 }

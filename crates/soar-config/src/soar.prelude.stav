@@ -109,6 +109,9 @@ struct Package {
   ## `false` installs a download built for a machine this system does not
   ## run, for a system that runs it through an emulator.
   arch_check:      Option<Bool>
+  ## `false` installs the download without checking its checksum, for a
+  ## package whose upstream replaces its files in place.
+  verify:          Option<Bool>
 }
 
 ## A shell that soar links package completions for.

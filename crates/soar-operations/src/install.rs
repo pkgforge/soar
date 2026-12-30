@@ -25,7 +25,10 @@ use soar_core::{
     },
     error::{ErrorContext, SoarError},
     package::{
-        install::{InstallMarker, InstallTarget, PackageInstaller, holds_resumable_download},
+        install::{
+            InstallMarker, InstallTarget, PackageInstaller, checksummed_binary,
+            holds_resumable_download, main_binary,
+        },
         local::LocalPackage,
         onelf_sets,
         query::PackageQuery,
@@ -41,6 +44,7 @@ use soar_db::{
         metadata::{MetadataRepository, narrow_by_pkg_id},
     },
 };
+use soar_dl::error::DownloadError;
 use soar_events::{InstallStage, SoarEvent, UpdateCleanupStage, VerifyStage};
 use soar_package::{
     app_entries,
@@ -812,7 +816,7 @@ pub(crate) async fn install_targets(
         let completed = completed.clone();
         let failed_count = failed_count.clone();
         let binary_only = options.binary_only;
-        let no_verify = options.no_verify;
+        let no_verify = options.no_verify || target.no_verify;
         let cli_portable = PortableConfig {
             path: options.portable.clone(),
             home: options.portable_home.clone(),
@@ -1108,6 +1112,13 @@ fn has_linked_version(target: &InstallTarget, db: &DieselDatabase) -> SoarResult
     Ok(linked)
 }
 
+/// The refusal of a download that is not the build its package names.
+fn checksum_refusal(pkg_name: &str, expected: &str, got: &str) -> SoarError {
+    SoarError::Custom(format!(
+        "Refusing to install {pkg_name}: checksum mismatch, expected {expected}, got {got}. Upstream may have replaced the file (use --no-verify, or `verify = false` in soar.stav, to install it anyway)"
+    ))
+}
+
 // Reads install_patterns while the OCI path exists; see the field's deprecation.
 #[allow(deprecated)]
 async fn install_single_package(
@@ -1121,6 +1132,15 @@ async fn install_single_package(
 ) -> SoarResult<(PathBuf, Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, PathBuf)>)> {
     let op_id = next_op_id();
     let events = ctx.events().clone();
+    let dir_name = install_dir_name(&target.package);
+    // Every step checks a checksum that the package names, so an unverified
+    // install names none. It then records the checksum of what it downloaded.
+    let unverified = no_verify.then(|| {
+        let mut target = target.clone();
+        target.package.bsum = None;
+        target
+    });
+    let target = unverified.as_ref().unwrap_or(target);
     let pkg = &target.package;
 
     debug!(
@@ -1235,20 +1255,10 @@ async fn install_single_package(
         }
     }
 
-    let dir_name = install_dir_name(pkg);
     let install_dir = config
         .get_packages_path(target.profile.clone())?
         .join(dir_name);
-    let main_binary_name = pkg
-        .provides
-        .as_ref()
-        .and_then(|provides| provides.iter().find(|p| !p.symlink_to_bin))
-        .map(|p| p.name.as_str())
-        // An unsafe provides name falls back to the package name, matching
-        // the link step which skips it.
-        .filter(|name| is_safe_component(name))
-        .unwrap_or(&pkg.pkg_name);
-    let real_bin = install_dir.join(main_binary_name);
+    let real_bin = main_binary(pkg, &install_dir);
 
     let existing = target.existing_install.as_ref();
     // An install publishes its commands, so it is the linked one. An update
@@ -1261,7 +1271,7 @@ async fn install_single_package(
     target.validate_post_install_sandbox(config)?;
 
     let owns_dir = !install_dir.exists()
-        || InstallMarker::read_from_dir(&install_dir).is_some_and(|m| m.matches_package(pkg))
+        || InstallMarker::read_from_dir(&install_dir).is_some_and(|m| m.names_package(pkg))
         || existing.is_some_and(|e| is_same_path(Path::new(&e.installed_path), &install_dir));
     if !owns_dir {
         return Err(SoarError::Custom(format!(
@@ -1282,7 +1292,9 @@ async fn install_single_package(
             }
         }
     } else {
-        false
+        // A partial download of a build that was verified otherwise is not
+        // resumed, or the file could mix two builds.
+        InstallMarker::read_from_dir(&install_dir).is_some_and(|m| !m.matches_package(pkg))
     };
 
     let replaced = target.existing_install.as_ref().filter(|e| e.is_installed);
@@ -1345,7 +1357,15 @@ async fn install_single_package(
         .map(|e| KeptLinks::new(&bin_dir, Path::new(&e.installed_path), &install_dir));
     let mut pending_commands = journaled.then(PendingCommands::default);
 
-    let downloaded_checksum = installer.download_package().await?;
+    let downloaded_checksum = installer.download_package().await.map_err(|err| {
+        match err {
+            SoarError::DownloadError(DownloadError::ChecksumMismatch {
+                expected,
+                got,
+            }) => checksum_refusal(&pkg.pkg_name, &expected, &got),
+            err => err,
+        }
+    })?;
 
     let mut verified_sig_count = 0usize;
     if let Some(repository) = config.get_repository(&pkg.repo_name) {
@@ -1383,17 +1403,14 @@ async fn install_single_package(
             stage: VerifyStage::Checksum,
         });
 
-        let final_checksum = if pkg.ghcr_pkg.is_some() {
-            let fallback_bin = install_dir.join(&pkg.pkg_name);
-            if real_bin.exists() {
-                Some(calculate_checksum(&real_bin)?)
-            } else if fallback_bin.exists() {
-                Some(calculate_checksum(&fallback_bin)?)
-            } else {
-                None
+        // A hook can be what puts the binary of an OCI package in place.
+        let final_checksum = match &downloaded_checksum {
+            None if pkg.ghcr_pkg.is_some() => {
+                checksummed_binary(pkg, &install_dir)
+                    .map(calculate_checksum)
+                    .transpose()?
             }
-        } else {
-            downloaded_checksum.clone()
+            checksum => checksum.clone(),
         };
 
         match (final_checksum, pkg.bsum.as_ref()) {
@@ -1403,9 +1420,7 @@ async fn install_single_package(
                     pkg_name: pkg.pkg_name.clone(),
                     stage: VerifyStage::Failed("checksum mismatch".into()),
                 });
-                return Err(SoarError::Custom(
-                    "Invalid checksum, skipped installation.".into(),
-                ));
+                return Err(checksum_refusal(&pkg.pkg_name, expected, &calculated));
             }
             (Some(ref calculated), Some(expected)) if calculated == expected => {
                 events.emit(SoarEvent::Verifying {

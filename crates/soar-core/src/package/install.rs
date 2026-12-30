@@ -724,6 +724,31 @@ fn validate_path_containment(
 
 use crate::utils::substitute_placeholders;
 
+/// The program that `package` is installed for, in `install_dir`: the first
+/// one it provides under a name of its own, or else the one it is named after.
+pub fn main_binary(package: &Package, install_dir: &Path) -> PathBuf {
+    let name = package
+        .provides
+        .as_ref()
+        .and_then(|provides| provides.iter().find(|p| !p.symlink_to_bin))
+        .map(|p| p.name.as_str())
+        // An unsafe provides name falls back to the package name, matching
+        // the link step which skips it.
+        .filter(|name| is_safe_component(name))
+        .unwrap_or(&package.pkg_name);
+    install_dir.join(name)
+}
+
+/// The file in `install_dir` that the checksum of an OCI `package` describes.
+pub fn checksummed_binary(package: &Package, install_dir: &Path) -> Option<PathBuf> {
+    [
+        main_binary(package, install_dir),
+        install_dir.join(&package.pkg_name),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
 /// Marker content to verify partial install matches current package
 #[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct InstallMarker {
@@ -740,10 +765,16 @@ impl InstallMarker {
         serde_json::from_str(&content).ok()
     }
 
+    /// Whether an install of `package` left the marker, also one that expected
+    /// another checksum, or none.
+    pub fn names_package(&self, package: &Package) -> bool {
+        self.pkg_id == package.pkg_id && self.version == package.version
+    }
+
+    /// Whether the partial install that left the marker can be resumed as an
+    /// install of `package`.
     pub fn matches_package(&self, package: &Package) -> bool {
-        self.pkg_id == package.pkg_id
-            && self.version == package.version
-            && self.bsum == package.bsum
+        self.names_package(package) && self.bsum == package.bsum
     }
 }
 
@@ -828,6 +859,9 @@ pub struct InstallTarget {
     /// Skip the arch check for this install alone, as for a recipe, which
     /// names the machine of each artifact it installs.
     pub skip_arch_check: bool,
+    /// Install the download without checking it against a checksum, as the
+    /// `no_verify` option does for every target.
+    pub no_verify: bool,
 }
 
 impl InstallTarget {
@@ -1274,16 +1308,18 @@ impl PackageInstaller {
     /// transfers especially so: what they verify against comes from the
     /// artifact's own host, whereas a pinned checksum comes from the
     /// repository.
-    fn verify_pinned_checksum(&self, path: &Path, source: &str) -> SoarResult<()> {
+    fn verify_pinned_checksum(&self, path: &Path) -> SoarResult<()> {
         let Some(ref bsum) = self.package.bsum else {
             return Ok(());
         };
         let actual = calculate_checksum(path)?;
         if &actual != bsum {
             fs::remove_file(path).ok();
-            return Err(SoarError::Custom(format!(
-                "Checksum mismatch for {source}: expected {bsum}, got {actual}"
-            )));
+            return Err(DownloadError::ChecksumMismatch {
+                expected: bsum.clone(),
+                got: actual,
+            }
+            .into());
         }
         Ok(())
     }
@@ -1313,7 +1349,7 @@ impl PackageInstaller {
         fs::copy(src, dest)
             .with_context(|| format!("copying {} to {}", src.display(), dest.display()))?;
 
-        self.verify_pinned_checksum(dest, &src.display().to_string())?;
+        self.verify_pinned_checksum(dest)?;
 
         // ELF binaries (including AppImages) need the executable bit; archives
         // are extracted below instead of being run directly.
@@ -1356,7 +1392,7 @@ impl PackageInstaller {
             )));
         }
 
-        self.verify_pinned_checksum(src, &src.display().to_string())?;
+        self.verify_pinned_checksum(src)?;
 
         if is_elf(src) {
             let mode = fs::metadata(src)
@@ -1474,17 +1510,20 @@ impl PackageInstaller {
             // A layer is checked against its digest, but the digest comes from
             // the registry. The binary is held to the repository's checksum
             // before any hook or build step runs against it.
-            let binary = self.install_dir.join(&self.package.pkg_name);
-            if binary.is_file() {
-                self.verify_pinned_checksum(&binary, url)?;
-            }
+            let checksum = match checksummed_binary(&self.package, &self.install_dir) {
+                Some(binary) => {
+                    self.verify_pinned_checksum(&binary)?;
+                    Some(calculate_checksum(&binary)?)
+                }
+                None => None,
+            };
 
             // For OCI packages, content is directly placed, so post_extract also applies
             self.run_post_download_hook()?;
             self.run_post_extract_hook()?;
             self.run_build()?;
 
-            Ok(None)
+            Ok(checksum)
         } else {
             let extract_dir = get_extract_dir(&self.install_dir);
 
@@ -1507,7 +1546,7 @@ impl PackageInstaller {
                     output_path,
                     callback.map(|cb| move |p| cb(p)),
                 )?;
-                self.verify_pinned_checksum(output_path, &seed.url)?;
+                self.verify_pinned_checksum(output_path)?;
                 output_path.to_path_buf()
             } else if let Some(local_src) = local_path_from_url(url) {
                 // Only soar builds packages under the reserved `local` name.
