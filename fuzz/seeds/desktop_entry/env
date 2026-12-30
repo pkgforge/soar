@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Exec=env A=1 @/app %U
+Path=@

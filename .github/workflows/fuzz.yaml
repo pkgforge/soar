@@ -1,0 +1,85 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "How long to fuzz each target"
+        type: number
+        default: 300
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: dtolnay/rust-toolchain@6d653acede28d24f02e3cd41383119e8b1b35921
+        with:
+          toolchain: nightly
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@0e09747a63ae497bf945b3dcaf38fef0050d0109
+        with:
+          tool: cargo-fuzz
+
+      # Each run starts from the inputs that the runs before it found.
+      - name: Restore the corpus
+        uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+
+      # The prebuilt cargo-fuzz targets musl by default, which the address
+      # sanitizer cannot link.
+      - name: Build
+        run: cargo +nightly fuzz build --target "$TARGET"
+
+      - name: Fuzz
+        env:
+          SECONDS_EACH: ${{ inputs.seconds || 300 }}
+        run: |
+          failed=()
+          for target in $(cargo +nightly fuzz list); do
+            mkdir -p "fuzz/corpus/$target"
+            echo "::group::$target"
+            cargo +nightly fuzz run --target "$TARGET" "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" -- \
+              -max_total_time="$SECONDS_EACH" -max_len=16384 -timeout=10 || failed+=("$target")
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            {
+              echo "## Fuzzing broke: ${failed[*]}"
+              echo
+              echo "The inputs are in the \`fuzz-artifacts\` artifact of this run."
+              echo "CONTRIBUTING.md describes how to reproduce and fix them."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Save the corpus
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+
+      - name: Upload the inputs that broke soar
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore

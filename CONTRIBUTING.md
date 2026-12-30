@@ -121,6 +121,29 @@ cargo clippy --all-targets --all-features -- -D warnings
 Clippy runs with warnings denied, and formatting uses the nightly toolchain,
 which honours options stable `rustfmt` ignores.
 
+### Fuzzing
+
+`fuzz/` holds a [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) target
+for the main parsers that read untrusted input. `fuzz/src/lib.rs` describes what
+each target checks. Fuzzing needs a nightly toolchain:
+
+```sh
+cargo +nightly fuzz list
+mkdir -p fuzz/corpus/url
+cargo +nightly fuzz run url fuzz/corpus/url fuzz/seeds/url -- -max_total_time=60
+```
+
+CI fuzzes every target each night, and keeps an input that breaks soar as an
+artifact of that run. To fix one:
+
+1. Reproduce it with `cargo +nightly fuzz run <target> <file>`.
+2. Add a unit test for the bug, and fix the bug.
+3. Move the input to `fuzz/seeds/<target>/`, under a name that says what it
+   broke.
+
+`cargo test --manifest-path fuzz/Cargo.toml` replays every seed on a stable
+toolchain. CI runs it on each pull request, so a fixed bug stays fixed.
+
 ### Database Migrations
 
 Migrations under `crates/soar-db/migrations` are the one part of a change that

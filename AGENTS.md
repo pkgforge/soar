@@ -39,6 +39,7 @@ Soar is a distro-independent package manager for Linux. It installs prebuilt por
   ```
 
 - Name tests after the behavior they protect, such as `skips_symlink_owned_by_another_package`. Use `#[tokio::test]` for async tests. Test migrations against populated databases. CI has no coverage threshold.
+- `fuzz/` is a separate workspace with targets for the main parsers of untrusted input. When fuzzing finds a bug, add a unit test and keep the input in `fuzz/seeds/<target>/`. `cargo test --manifest-path fuzz/Cargo.toml` replays the seeds.
 
 ## Validation gates
 

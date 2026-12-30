@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=App
+Exec="@/app" --flag %U
+TryExec=@/app
+Icon=@/app.png
+
+[Desktop Action new]
+Exec=@/app --new
