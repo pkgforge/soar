@@ -186,3 +186,20 @@ fn versions_that_can_be_ordered_ignore_dates() {
         Ordering::Greater
     );
 }
+
+#[test]
+fn a_number_of_any_length_is_a_number() {
+    let huge = "20555555555555555555555";
+    assert_eq!(compare_versions(huge, "9"), Ordering::Greater);
+    assert_eq!(compare_versions(huge, "rc"), Ordering::Greater);
+    assert_eq!(
+        compare_versions(&format!("1.{huge}"), "1"),
+        Ordering::Greater
+    );
+    assert_eq!(
+        compare_versions(huge, "20555555555555555555556"),
+        Ordering::Less
+    );
+    assert_eq!(compare_versions("1.007", "1.7"), Ordering::Equal);
+    assert_eq!(compare_versions("1.0", "1.00"), Ordering::Equal);
+}
