@@ -156,25 +156,25 @@ pub fn section_data(path: impl AsRef<Path>, name: &str) -> Option<Vec<u8>> {
     let shentsize = read_u16(&mut file, 0x3A)? as u64;
     let shnum = read_u16(&mut file, 0x3C)? as u64;
     let shstrndx = read_u16(&mut file, 0x3E)? as u64;
-    if shoff == 0 || shnum == 0 || shstrndx >= shnum {
+    if shoff == 0 || shnum == 0 || shstrndx >= shnum || shentsize < SECTION_HEADER_SIZE {
         return None;
     }
 
     let names = {
         let entry = shoff.checked_add(shstrndx.checked_mul(shentsize)?)?;
-        let offset = read_u64(&mut file, entry + 0x18)?;
-        let size = read_u64(&mut file, entry + 0x20)?;
+        let offset = read_u64(&mut file, entry.checked_add(0x18)?)?;
+        let size = read_u64(&mut file, entry.checked_add(0x20)?)?;
         read_at(&mut file, offset, size)?
     };
 
     for i in 0..shnum {
         let entry = shoff.checked_add(i.checked_mul(shentsize)?)?;
         let name_offset = read_u32(&mut file, entry)? as usize;
-        if section_name(&names, name_offset)? != name {
+        if !names_section(&names, name_offset, name) {
             continue;
         }
-        let offset = read_u64(&mut file, entry + 0x18)?;
-        let size = read_u64(&mut file, entry + 0x20)?;
+        let offset = read_u64(&mut file, entry.checked_add(0x18)?)?;
+        let size = read_u64(&mut file, entry.checked_add(0x20)?)?;
         let mut data = read_at(&mut file, offset, size)?;
         while data.last() == Some(&0) {
             data.pop();
@@ -184,12 +184,19 @@ pub fn section_data(path: impl AsRef<Path>, name: &str) -> Option<Vec<u8>> {
     None
 }
 
-/// The NUL-terminated name starting at `offset` in the section name table.
-fn section_name(names: &[u8], offset: usize) -> Option<&str> {
-    let rest = names.get(offset..)?;
-    let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
-    std::str::from_utf8(&rest[..end]).ok()
+/// Whether the NUL-terminated name at `offset` in the section name table is
+/// `name`. It reads no further than that, since a file can hold many sections
+/// that all name one long string.
+fn names_section(names: &[u8], offset: usize, name: &str) -> bool {
+    names
+        .get(offset..)
+        .and_then(|rest| rest.strip_prefix(name.as_bytes()))
+        .is_some_and(|rest| rest.first().is_none_or(|b| *b == 0))
 }
+
+/// The size of a section header in a 64-bit file. A smaller one would let a
+/// small file claim many sections.
+const SECTION_HEADER_SIZE: u64 = 64;
 
 /// Guards against a section header claiming a size no file could hold.
 const MAX_SECTION: u64 = 1 << 20;

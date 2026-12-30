@@ -180,3 +180,26 @@ fn a_program_for_a_cpu_no_host_runs_counts() {
     assert_eq!(program_machine(&mips), Some(8));
     assert!(!arch_runs("x86_64", 8));
 }
+
+#[test]
+fn a_section_table_at_the_end_of_the_address_space_holds_nothing() {
+    let mut elf = elf_with_section(".upd_info", b"x");
+    elf[0x28..0x30].copy_from_slice(&(u64::MAX - 8).to_le_bytes());
+    let (_dir, path) = write(&elf);
+    assert_eq!(section_data(&path, ".upd_info"), None);
+}
+
+#[test]
+fn a_section_whose_name_only_starts_like_the_wanted_one_is_skipped() {
+    let (_dir, path) = write(&elf_with_section(".upd_info_old", b"x"));
+    assert_eq!(section_data(&path, ".upd_info"), None);
+}
+
+#[test]
+fn section_headers_smaller_than_the_format_allows_are_refused() {
+    let mut elf = elf_with_section(".upd_info", b"x");
+    elf[0x3A..0x3C].copy_from_slice(&0u16.to_le_bytes());
+    elf[0x3C..0x3E].copy_from_slice(&u16::MAX.to_le_bytes());
+    let (_dir, path) = write(&elf);
+    assert_eq!(section_data(&path, ".upd_info"), None);
+}
