@@ -138,12 +138,18 @@ fn extra_segment_order(segment: &str) -> Ordering {
 }
 
 fn compare_segment(a: &str, b: &str) -> Ordering {
-    match (a.parse::<u64>(), b.parse::<u64>()) {
-        (Ok(x), Ok(y)) => x.cmp(&y),
+    let is_number = |segment: &str| segment.starts_with(|c: char| c.is_ascii_digit());
+    match (is_number(a), is_number(b)) {
+        // Compared as digits, since a number too large for an integer would
+        // otherwise count as text and leave the ordering intransitive.
+        (true, true) => {
+            let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+        }
         // A numeric segment outranks a textual one, so 1.2 beats 1.2rc.
-        (Ok(_), Err(_)) => Ordering::Greater,
-        (Err(_), Ok(_)) => Ordering::Less,
-        (Err(_), Err(_)) => a.cmp(b),
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => a.cmp(b),
     }
 }
 

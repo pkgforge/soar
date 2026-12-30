@@ -1,0 +1,65 @@
+[package]
+name = "soar-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+http = "1"
+libfuzzer-sys = "0.4.13"
+onelf-format = "0.6.2"
+soar-core = { path = "../crates/soar-core" }
+soar-dl = { path = "../crates/soar-dl" }
+soar-package = { path = "../crates/soar-package" }
+soar-registry = { path = "../crates/soar-registry" }
+soar-utils = { path = "../crates/soar-utils" }
+stipplefs = { version = "0.2.0", default-features = false, features = ["write", "zstd"] }
+tempfile = "3.27.0"
+zstd = "0.14.4"
+
+[[bin]]
+name = "desktop_entry"
+path = "fuzz_targets/desktop_entry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf"
+path = "fuzz_targets/elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "index"
+path = "fuzz_targets/index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "onelf"
+path = "fuzz_targets/onelf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url"
+path = "fuzz_targets/url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "version"
+path = "fuzz_targets/version.rs"
+test = false
+doc = false
+bench = false
