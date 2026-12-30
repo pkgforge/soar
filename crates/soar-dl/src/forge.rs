@@ -137,7 +137,7 @@ impl fmt::Display for Forge {
 }
 
 /// A file of a GitHub release.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubAsset {
     /// The project, as `owner/repo` in lowercase.
     pub project: String,
@@ -148,30 +148,29 @@ pub struct GithubAsset {
 }
 
 impl GithubAsset {
-    /// GitHub ignores the letter case of a project and of a file name, but
-    /// not that of a tag.
-    fn new(project: &str, tag: &str, name: &str) -> Self {
-        Self {
-            project: project.to_ascii_lowercase(),
-            tag: tag.to_owned(),
-            name: name.to_ascii_lowercase(),
-        }
-    }
-
     /// Reads the download URL of a release file. `None` for any other URL.
+    ///
+    /// GitHub ignores the letter case of a project and of a file name, but not
+    /// that of a tag.
     pub fn from_url(url: &str) -> Option<Self> {
+        let url = url.split(['?', '#']).next()?;
         let (project, asset) = url
             .strip_prefix("https://github.com/")?
             .split_once("/releases/download/")?;
         let (tag, name) = asset.rsplit_once('/')?;
         let decode = |text| percent_decode_str(text).decode_utf8().ok();
-        Some(Self::new(project, &decode(tag)?, &decode(name)?))
+        Some(Self {
+            project: project.to_ascii_lowercase(),
+            tag: decode(tag)?.into_owned(),
+            name: decode(name)?.to_ascii_lowercase(),
+        })
     }
 }
 
-/// The SHA-256 checksums that GitHub reports for release files.
+/// The SHA-256 checksums that GitHub reports for release files, by the project
+/// and tag of a release, and by file name in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AssetChecksums(HashMap<GithubAsset, String>);
+pub struct AssetChecksums(HashMap<(String, String), HashMap<String, String>>);
 
 impl AssetChecksums {
     /// Reads the checksums out of an API response that describes a release of
@@ -183,25 +182,41 @@ impl AssetChecksums {
             return Self::default();
         };
         let releases = body.as_array().map_or(std::slice::from_ref(&body), |r| r);
-        let mut checksums = HashMap::new();
-        for release in releases {
-            let (Some(tag), Some(assets)) =
-                (release["tag_name"].as_str(), release["assets"].as_array())
-            else {
-                continue;
-            };
-            checksums.extend(assets.iter().filter_map(|asset| {
-                let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
-                let file = GithubAsset::new(project, tag, asset["name"].as_str()?);
-                Some((file, sha256.to_ascii_lowercase()))
-            }));
-        }
-        Self(checksums)
+        Self(
+            releases
+                .iter()
+                .filter_map(|release| {
+                    let tag = release["tag_name"].as_str()?;
+                    let files = release["assets"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|asset| {
+                            let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+                            let name = asset["name"].as_str()?.to_ascii_lowercase();
+                            Some((name, sha256.to_ascii_lowercase()))
+                        })
+                        .collect();
+                    Some(((project.to_ascii_lowercase(), tag.to_owned()), files))
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether the release that `asset` belongs to was read, even when GitHub
+    /// reports no checksum for the file.
+    pub fn covers(&self, asset: &GithubAsset) -> bool {
+        self.0
+            .contains_key(&(asset.project.clone(), asset.tag.clone()))
     }
 
     /// The checksum of the file at `url`, in lowercase hexadecimal.
     pub fn get(&self, url: &str) -> Option<&str> {
-        self.0.get(&GithubAsset::from_url(url)?).map(String::as_str)
+        let GithubAsset {
+            project,
+            tag,
+            name,
+        } = GithubAsset::from_url(url)?;
+        self.0.get(&(project, tag))?.get(&name).map(String::as_str)
     }
 
     /// Adds the checksums of `other`.

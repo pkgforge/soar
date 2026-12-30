@@ -197,8 +197,8 @@ pub fn resolve(root: &Path, name: &str, options: Options) -> Result<Outcome, Pro
 }
 
 /// Returns the URL and the SHA-256 checksum of each file that `pinned`
-/// records.
-fn pinned_files(pinned: &Package) -> impl Iterator<Item = (&str, &str)> {
+/// records, once for a file that several architectures share.
+fn pinned_files(pinned: &Package) -> BTreeSet<(&str, &str)> {
     let extras = pinned
         .artifacts
         .values()
@@ -211,26 +211,19 @@ fn pinned_files(pinned: &Package) -> impl Iterator<Item = (&str, &str)> {
         .map(|a| (&a.url, &a.sha256))
         .chain(extras)
         .filter_map(|(url, sha256)| Some((url.as_deref()?, sha256.as_deref()?)))
+        .collect()
 }
 
-/// Adds what GitHub reports for the files of `pinned` outside the repository
-/// it tracks. `checksums` already covers the tracked one.
+/// Adds what GitHub reports for the files of `pinned` whose release
+/// `checksums` does not cover: one of another repository, or one too old for
+/// the list of releases.
 fn add_other_checksums(checksums: &mut AssetChecksums, pinned: &Package) -> Result<(), String> {
-    let tracked = match &pinned.update {
-        Update::Github {
-            repo, ..
-        } => Some(repo),
-        Update::Html {
-            ..
-        } => None,
-    };
-    let others: BTreeSet<(String, String)> = pinned_files(pinned)
-        .filter_map(|(url, _)| GithubAsset::from_url(url))
-        .filter(|asset| !tracked.is_some_and(|repo| repo.eq_ignore_ascii_case(&asset.project)))
-        .map(|asset| (asset.project, asset.tag))
-        .collect();
-    for (project, tag) in others {
-        checksums.extend(github_releases(&project, Some(&tag))?.1);
+    for (url, _) in pinned_files(pinned) {
+        if let Some(asset) = GithubAsset::from_url(url)
+            && !checksums.covers(&asset)
+        {
+            checksums.extend(github_releases(&asset.project, Some(&asset.tag))?.1);
+        }
     }
     Ok(())
 }
@@ -239,6 +232,7 @@ fn add_other_checksums(checksums: &mut AssetChecksums, pinned: &Package) -> Resu
 /// the SHA-256 checksum of what a URL serves now, if that is known.
 fn changed<'a>(pinned: &Package, served: impl Fn(&str) -> Option<&'a str>) -> Vec<Changed> {
     pinned_files(pinned)
+        .into_iter()
         .filter_map(|(url, old)| {
             let new = served(url)?;
             (!new.eq_ignore_ascii_case(old)).then(|| {

@@ -171,15 +171,16 @@ fn a_file_replaced_under_the_same_version_is_noticed() {
 
     // A side file is downloaded on install too.
     let artifact = pinned.artifacts.remove("x86_64").unwrap();
-    pinned.extras.insert(
-        "bin/ghd".to_owned(),
-        Extra {
-            repo: None,
-            path: None,
-            url: artifact.url,
-            blake3: artifact.blake3,
-            sha256: artifact.sha256,
-        },
-    );
+    let extra = Extra {
+        repo: None,
+        path: None,
+        url: artifact.url,
+        blake3: artifact.blake3,
+        sha256: artifact.sha256,
+    };
+    pinned.extras.insert("bin/ghd".to_owned(), extra.clone());
+    assert_eq!(replaced(&pinned, &reports("sha256:00")), found);
+    // One that several architectures share is reported once.
+    pinned.extras.insert("bin/ghd2".to_owned(), extra);
     assert_eq!(replaced(&pinned, &reports("sha256:00")), found);
 }
