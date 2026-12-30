@@ -127,15 +127,16 @@ macro_rules! outln {
 pub(crate) use outln;
 
 /// Prints a line to stderr as `eprintln!` does, but drops it once the reader
-/// has closed the pipe. See [`ignore_broken_pipe`].
+/// has closed the pipe. See [`ignore_broken_pipe`]. The line is written in one
+/// piece, so output of other threads cannot land inside it.
 macro_rules! errln {
     () => {
         $crate::utils::errln!("")
     };
     ($($arg:tt)*) => {
-        $crate::utils::ignore_broken_pipe(std::io::Write::write_fmt(
+        $crate::utils::ignore_broken_pipe(std::io::Write::write_all(
             &mut std::io::stderr(),
-            format_args!("{}\n", format_args!($($arg)*)),
+            format!("{}\n", format_args!($($arg)*)).as_bytes(),
         ))
     };
 }

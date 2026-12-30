@@ -2,6 +2,7 @@
 //! artifact and extra, measures them, and writes `<version>.pin.stav`.
 
 use std::{
+    collections::{BTreeSet, HashMap},
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -9,7 +10,10 @@ use std::{
 
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use soar_dl::{forge::Forge, http_client::SHARED_AGENT};
+use soar_dl::{
+    forge::{self, AssetChecksums, GithubAsset},
+    http_client::SHARED_AGENT,
+};
 
 use crate::{
     Extra, PIN_SUFFIX, Package, Update,
@@ -42,7 +46,8 @@ pub struct Options {
 /// What resolving a package did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// The current release was already pinned.
+    /// The current release was already pinned, and upstream has not replaced
+    /// its files as far as it tells.
     Current {
         /// The current version.
         version: String,
@@ -56,7 +61,21 @@ pub enum Outcome {
         /// Pins of other versions that were removed, because they named a
         /// URL that now serves this release.
         replaced: Vec<PathBuf>,
+        /// The files that this version was pinned with before, and that
+        /// upstream has replaced since.
+        changed: Vec<Changed>,
     },
+}
+
+/// A file that upstream replaced without a new version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    /// Where it is downloaded from.
+    pub url: String,
+    /// The SHA-256 checksum that was pinned.
+    pub old: String,
+    /// The SHA-256 checksum of what is served now.
+    pub new: String,
 }
 
 /// A release of a package.
@@ -68,6 +87,8 @@ pub struct Release {
     pub date: String,
     /// Its downloadable files, as names and URLs.
     pub assets: Vec<(String, String)>,
+    /// The checksums that the forge reports for them, if it reports any.
+    pub checksums: AssetChecksums,
 }
 
 /// Pins the current release of the package `name` in the repository at
@@ -96,10 +117,23 @@ pub fn resolve(root: &Path, name: &str, options: Options) -> Result<Outcome, Pro
         return Err(Problem::file(&recipe, message));
     }
     let pin_path = dir.join(format!("{}{PIN_SUFFIX}", release.version));
-    if pin_path.exists() && !options.force {
-        return Ok(Outcome::Current {
-            version: release.version,
-        });
+    let previous = match pin_path
+        .exists()
+        .then(|| read(&release.version, Some(&pin_path)))
+    {
+        Some(Err(_)) if options.force => None,
+        pinned => pinned.transpose()?,
+    };
+    let mut checksums = release.checksums.clone();
+    if let Some(pinned) = &previous
+        && !options.force
+    {
+        add_other_checksums(&mut checksums, pinned).map_err(|m| Problem::file(&pin_path, m))?;
+        if changed(pinned, |url| checksums.get(url)).is_empty() {
+            return Ok(Outcome::Current {
+                version: release.version,
+            });
+        }
     }
 
     let package = read(&release.version, None)?;
@@ -140,11 +174,76 @@ pub fn resolve(root: &Path, name: &str, options: Options) -> Result<Outcome, Pro
         }
     }
 
+    // The new pin may name files of a newer release of the same version, so
+    // what GitHub reports still counts for a file that was not downloaded.
+    let downloaded: HashMap<&str, &str> = artifacts
+        .iter()
+        .flat_map(|a| std::iter::once(&a.file).chain(a.extras.iter().map(|(_, file)| file)))
+        .chain(extras.iter().map(|(_, file)| file))
+        .map(|file| (file.url.as_str(), file.sha256.as_str()))
+        .collect();
+    let changed = previous.map_or_else(Vec::new, |pinned| {
+        changed(&pinned, |url| {
+            downloaded.get(url).copied().or_else(|| checksums.get(url))
+        })
+    });
+
     Ok(Outcome::Pinned {
         version: release.version,
         path: pin_path,
         replaced,
+        changed,
     })
+}
+
+/// Returns the URL and the SHA-256 checksum of each file that `pinned`
+/// records, once for a file that several architectures share.
+fn pinned_files(pinned: &Package) -> BTreeSet<(&str, &str)> {
+    let extras = pinned
+        .artifacts
+        .values()
+        .flat_map(|a| a.extras.values())
+        .chain(pinned.extras.values())
+        .map(|e| (&e.url, &e.sha256));
+    pinned
+        .artifacts
+        .values()
+        .map(|a| (&a.url, &a.sha256))
+        .chain(extras)
+        .filter_map(|(url, sha256)| Some((url.as_deref()?, sha256.as_deref()?)))
+        .collect()
+}
+
+/// Adds what GitHub reports for the files of `pinned` whose release
+/// `checksums` does not cover: one of another repository, or one too old for
+/// the list of releases.
+fn add_other_checksums(checksums: &mut AssetChecksums, pinned: &Package) -> Result<(), String> {
+    for (url, _) in pinned_files(pinned) {
+        if let Some(asset) = GithubAsset::from_url(url)
+            && !checksums.covers(&asset)
+        {
+            checksums.extend(github_releases(&asset.project, Some(&asset.tag))?.1);
+        }
+    }
+    Ok(())
+}
+
+/// Returns the files of `pinned` that upstream replaced, where `served` gives
+/// the SHA-256 checksum of what a URL serves now, if that is known.
+fn changed<'a>(pinned: &Package, served: impl Fn(&str) -> Option<&'a str>) -> Vec<Changed> {
+    pinned_files(pinned)
+        .into_iter()
+        .filter_map(|(url, old)| {
+            let new = served(url)?;
+            (!new.eq_ignore_ascii_case(old)).then(|| {
+                Changed {
+                    url: url.to_owned(),
+                    old: old.to_owned(),
+                    new: new.to_owned(),
+                }
+            })
+        })
+        .collect()
 }
 
 /// Whether `version` is a single file name, which a pin file can be named
@@ -204,6 +303,20 @@ pub fn release(update: &Update, version: &str) -> Result<Release, String> {
     find(update, Some(version))
 }
 
+fn github_releases(
+    repo: &str,
+    tag: Option<&str>,
+) -> Result<(Vec<soar_dl::releasekit::Release>, AssetChecksums), String> {
+    forge::fetch_github_releases(repo, tag).map_err(|e| {
+        let text = e.to_string();
+        if text.contains("HTTP 403") || text.contains("HTTP 429") {
+            format!("{RATE_LIMITED}; set GITHUB_TOKEN to raise it ({text})")
+        } else {
+            format!("fetching the releases of {repo}: {text}")
+        }
+    })
+}
+
 fn find(update: &Update, wanted: Option<&str>) -> Result<Release, String> {
     match update {
         Update::Github {
@@ -212,14 +325,7 @@ fn find(update: &Update, wanted: Option<&str>) -> Result<Release, String> {
             prerelease,
         } => {
             let pattern = whole(tag)?;
-            let releases = Forge::GitHub.fetch_releases(repo, None).map_err(|e| {
-                let text = e.to_string();
-                if text.contains("HTTP 403") || text.contains("HTTP 429") {
-                    format!("{RATE_LIMITED}; set GITHUB_TOKEN to raise it ({text})")
-                } else {
-                    format!("fetching the releases of {repo}: {text}")
-                }
-            })?;
+            let (releases, checksums) = github_releases(repo, None)?;
             releases
                 .iter()
                 .filter(|r| *prerelease || !r.is_prerelease())
@@ -236,6 +342,7 @@ fn find(update: &Update, wanted: Option<&str>) -> Result<Release, String> {
                             .iter()
                             .map(|a| (a.name().to_owned(), a.url().to_owned()))
                             .collect(),
+                        checksums: checksums.clone(),
                     })
                 })
                 .ok_or_else(|| {
@@ -265,6 +372,7 @@ fn find(update: &Update, wanted: Option<&str>) -> Result<Release, String> {
                 version,
                 date: now(),
                 assets: Vec::new(),
+                checksums: AssetChecksums::default(),
             })
         }
     }

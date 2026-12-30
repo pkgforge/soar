@@ -124,3 +124,63 @@ fn a_rate_limit_is_marked_only_for_github() {
     assert!(refused("https://api.github.com/repos/a/b", &limited).contains(RATE_LIMITED));
     assert!(!refused("https://github.com/a/b", &"http status: 404").contains(RATE_LIMITED));
 }
+
+const GH_X86_64: &str =
+    "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz";
+const GH_X86_64_SHA256: &str = "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033";
+
+/// The gh fixture at the version it pins.
+fn pinned() -> Package {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gh");
+    let host = crate::disk_host(crate::Known {
+        packages: vec!["gh".to_owned()],
+        maintainers: vec!["qaidvoid".to_owned()],
+    });
+    let pin = dir.join("2.106.0.pin.stav");
+    let evaluated = crate::evaluate(&host, &dir, "2.106.0", Some(&pin)).unwrap();
+    crate::package(&evaluated).unwrap()
+}
+
+#[test]
+fn a_file_replaced_under_the_same_version_is_noticed() {
+    let mut pinned = pinned();
+    let reports = |digest: &str| {
+        AssetChecksums::from_response(
+            "cli/cli",
+            &format!(
+                r#"{{"tag_name": "v2.106.0", "assets": [
+                    {{"name": "gh_2.106.0_linux_amd64.tar.gz", "digest": "{digest}"}}
+                ]}}"#
+            ),
+        )
+    };
+    let replaced =
+        |pinned: &Package, checksums: &AssetChecksums| changed(pinned, |url| checksums.get(url));
+
+    let found = [Changed {
+        url: GH_X86_64.to_owned(),
+        old: GH_X86_64_SHA256.to_owned(),
+        new: "00".to_owned(),
+    }];
+    assert_eq!(replaced(&pinned, &reports("sha256:00")), found);
+    let same = format!("sha256:{GH_X86_64_SHA256}");
+    assert!(replaced(&pinned, &reports(&same)).is_empty());
+    // Nothing is known about a file that the forge reports no checksum for.
+    assert!(replaced(&pinned, &AssetChecksums::default()).is_empty());
+    assert!(replaced(&pinned, &reports("sha512:00")).is_empty());
+
+    // A side file is downloaded on install too.
+    let artifact = pinned.artifacts.remove("x86_64").unwrap();
+    let extra = Extra {
+        repo: None,
+        path: None,
+        url: artifact.url,
+        blake3: artifact.blake3,
+        sha256: artifact.sha256,
+    };
+    pinned.extras.insert("bin/ghd".to_owned(), extra.clone());
+    assert_eq!(replaced(&pinned, &reports("sha256:00")), found);
+    // One that several architectures share is reported once.
+    pinned.extras.insert("bin/ghd2".to_owned(), extra);
+    assert_eq!(replaced(&pinned, &reports("sha256:00")), found);
+}
