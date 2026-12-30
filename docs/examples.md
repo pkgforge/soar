@@ -498,6 +498,10 @@ soar recipe index --arch aarch64-linux -o dist/aarch64-linux.json
   package directory is complete in itself.
 - `soar recipe resolve` pins the newest release again. Write the index again
   after it.
+- A project sometimes replaces the files of a release without a new version.
+  For files on GitHub, `soar recipe resolve` compares the checksums GitHub
+  reports with the pinned ones. It pins a replaced file again and prints both
+  checksums. Find out why the file changed before you publish the new pin.
 
 ## Putting It Together
 

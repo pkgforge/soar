@@ -8,6 +8,7 @@ fn release(names: &[&str]) -> Release {
             .iter()
             .map(|n| ((*n).to_owned(), format!("https://example.com/{n}")))
             .collect(),
+        checksums: Default::default(),
     }
 }
 

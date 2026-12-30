@@ -214,12 +214,22 @@ fn report(name: &str, outcome: &Outcome) {
             version,
             path,
             replaced,
+            changed,
         } => {
             outln!("{name}: pinned {version} in {}", path.display());
             for old in replaced {
                 outln!(
                     "{name}: removed {}, whose URL now serves {version}",
                     old.display()
+                );
+            }
+            // The update workflow of soarpkgs lists these in its pull request.
+            for file in changed {
+                outln!(
+                    "{name}: {version} was replaced upstream: {} had sha256 {}, now {}",
+                    file.url,
+                    file.old,
+                    file.new
                 );
             }
         }

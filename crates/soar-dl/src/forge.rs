@@ -1,11 +1,14 @@
 //! Release fetching from git forges.
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fmt,
+    rc::Rc,
     sync::{LazyLock, PoisonError, RwLock},
 };
 
+use percent_encoding::percent_decode_str;
 use releasekit::{
     Forge as _, Release,
     client::{HeaderMap, HttpClient, Response},
@@ -130,6 +133,109 @@ impl fmt::Display for Forge {
                 instance,
             } => write!(f, "{instance}"),
         }
+    }
+}
+
+/// A file of a GitHub release.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GithubAsset {
+    /// The project, as `owner/repo` in lowercase.
+    pub project: String,
+    /// The tag of the release.
+    pub tag: String,
+    /// The name of the file, in lowercase.
+    pub name: String,
+}
+
+impl GithubAsset {
+    /// GitHub ignores the letter case of a project and of a file name, but
+    /// not that of a tag.
+    fn new(project: &str, tag: &str, name: &str) -> Self {
+        Self {
+            project: project.to_ascii_lowercase(),
+            tag: tag.to_owned(),
+            name: name.to_ascii_lowercase(),
+        }
+    }
+
+    /// Reads the download URL of a release file. `None` for any other URL.
+    pub fn from_url(url: &str) -> Option<Self> {
+        let (project, asset) = url
+            .strip_prefix("https://github.com/")?
+            .split_once("/releases/download/")?;
+        let (tag, name) = asset.rsplit_once('/')?;
+        let decode = |text| percent_decode_str(text).decode_utf8().ok();
+        Some(Self::new(project, &decode(tag)?, &decode(name)?))
+    }
+}
+
+/// The SHA-256 checksums that GitHub reports for release files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssetChecksums(HashMap<GithubAsset, String>);
+
+impl AssetChecksums {
+    /// Reads the checksums out of an API response that describes a release of
+    /// `project` or a list of them. They are kept under the name that was
+    /// asked for, since a renamed project answers with its new one. GitHub
+    /// reports none for a file uploaded before it began to calculate them.
+    pub fn from_response(project: &str, body: &str) -> Self {
+        let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else {
+            return Self::default();
+        };
+        let releases = body.as_array().map_or(std::slice::from_ref(&body), |r| r);
+        let mut checksums = HashMap::new();
+        for release in releases {
+            let (Some(tag), Some(assets)) =
+                (release["tag_name"].as_str(), release["assets"].as_array())
+            else {
+                continue;
+            };
+            checksums.extend(assets.iter().filter_map(|asset| {
+                let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+                let file = GithubAsset::new(project, tag, asset["name"].as_str()?);
+                Some((file, sha256.to_ascii_lowercase()))
+            }));
+        }
+        Self(checksums)
+    }
+
+    /// The checksum of the file at `url`, in lowercase hexadecimal.
+    pub fn get(&self, url: &str) -> Option<&str> {
+        self.0.get(&GithubAsset::from_url(url)?).map(String::as_str)
+    }
+
+    /// Adds the checksums of `other`.
+    pub fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+}
+
+/// Fetches the releases of the GitHub `project`, or the single release `tag`
+/// names, with the checksums GitHub reports for their assets. Both come out
+/// of one request.
+pub fn fetch_github_releases(
+    project: &str,
+    tag: Option<&str>,
+) -> Result<(Vec<Release>, AssetChecksums), DownloadError> {
+    let client = KeepsBody::default();
+    let releases = GitHub::new(client.clone())
+        .with_token_from_env(&["GITHUB_TOKEN", "GH_TOKEN"])
+        .fetch_releases(project, tag)?;
+    let checksums = AssetChecksums::from_response(project, &client.body.borrow());
+    Ok((releases, checksums))
+}
+
+/// Keeps the last response, for the fields that `releasekit` does not read.
+#[derive(Clone, Default)]
+struct KeepsBody {
+    body: Rc<RefCell<String>>,
+}
+
+impl HttpClient for KeepsBody {
+    fn get(&self, url: &str, headers: &HeaderMap) -> releasekit::error::Result<Response> {
+        let response = SoarClient.get(url, headers)?;
+        self.body.borrow_mut().clone_from(&response.body);
+        Ok(response)
     }
 }
 
