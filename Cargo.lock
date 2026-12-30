@@ -2410,11 +2410,11 @@ dependencies = [
  "soar-recipe",
  "soar-registry",
  "soar-utils",
+ "stav",
  "tabled",
  "tempfile",
  "terminal_size",
  "tokio",
- "toml",
  "tracing",
  "tracing-subscriber",
  "ureq",
@@ -2692,27 +2692,28 @@ dependencies = [
 
 [[package]]
 name = "stav"
-version = "0.5.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f279c077129927af4d89b95b1284007e379ed01318727e47d01f66d9f5a3e9c"
+checksum = "303cd8186ac59013034baf7eb16cc31c1e64c8d90610f203d916aba9a119b84a"
 dependencies = [
  "blake3",
  "libc",
  "normpath",
- "regex",
+ "regex-automata",
  "regex-syntax",
  "rustix",
  "serde",
  "serde_json",
  "stacker",
- "toml",
+ "toml_datetime",
+ "toml_parser",
 ]
 
 [[package]]
 name = "stav-caps"
-version = "0.5.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e195bdd9399385c17c3594ad8a95f786a7ff1cfd998bca7d2ca1aabb009718f"
+checksum = "1be61186a8c051852c56558c2761da6f1b435c344c04a8e266c48b8318d360d9"
 dependencies = [
  "blake3",
  "rustix",

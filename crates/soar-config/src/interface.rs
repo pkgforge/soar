@@ -171,14 +171,16 @@ fn program(packages: Vec<String>) -> Result<String> {
         .filter(|value| !value.contains('@'))
         .cloned()
         .collect();
-    let mut text = String::new();
-    for values in [values, names, BTreeSet::new()] {
-        text = program_with(values)?;
-        if text.len() <= MAX_SIZE {
-            break;
+    // stav refuses to write an interface over its own limit, so a failed
+    // attempt is one that did not fit. Any other error shows on the last.
+    for values in [values, names] {
+        if let Ok(text) = program_with(values)
+            && text.len() <= MAX_SIZE
+        {
+            return Ok(text);
         }
     }
-    Ok(text)
+    program_with(BTreeSet::new())
 }
 
 fn program_with(values: BTreeSet<String>) -> Result<String> {
