@@ -28,6 +28,9 @@ use crate::error::DownloadError;
 /// let no_name = filename_from_url("https://example.com/path/to/");
 /// assert_eq!(no_name, None);
 ///
+/// let encoded = filename_from_url("https://example.com/..%2F..%2Ffile.txt");
+/// assert_eq!(encoded.as_deref(), Some("file.txt"));
+///
 /// let invalid = filename_from_url("not a url");
 /// assert_eq!(invalid, None);
 /// ```
@@ -35,14 +38,18 @@ pub fn filename_from_url(url: &str) -> Option<String> {
     Url::parse(url).ok().and_then(|u| {
         u.path_segments()
             .and_then(|mut s| s.next_back())
-            .filter(|s| !s.is_empty())
-            .and_then(|s| {
-                percent_decode_str(s)
-                    .decode_utf8()
-                    .ok()
-                    .map(|cow| cow.into_owned())
-            })
+            .and_then(|s| percent_decode_str(s).decode_utf8().ok())
+            .and_then(|name| last_component(&name))
     })
+}
+
+/// The final path component of a name that a server or a URL chose, or `None`
+/// when that is empty, only dots, or holds a NUL. The name is decoded first,
+/// since an encoded separator would otherwise lead out of the directory that
+/// the file is saved to.
+fn last_component(name: &str) -> Option<String> {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    (!name.trim_matches('.').is_empty() && !name.contains('\0')).then(|| name.to_string())
 }
 
 /// Extracts a filename from a `Content-Disposition` header value.
@@ -84,9 +91,7 @@ pub fn filename_from_header(value: &HeaderValue) -> Option<String> {
         }
     }
 
-    let name = extended.or(plain)?;
-    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    (!name.trim_matches('.').is_empty()).then(|| name.to_string())
+    last_component(&extended.or(plain)?)
 }
 
 /// Opens a download's output at `path` for writing, refusing to follow a
