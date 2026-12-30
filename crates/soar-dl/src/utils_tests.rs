@@ -44,6 +44,20 @@ fn test_filename_from_url_percent_encoded() {
 }
 
 #[test]
+fn an_encoded_separator_in_a_url_cannot_leave_the_directory() {
+    for (url, name) in [
+        ("https://example.com/x/..%2F..%2Fescaped", Some("escaped")),
+        ("https://example.com/%2Fetc%2Fpasswd", Some("passwd")),
+        ("https://example.com/..%5C..%5Cescaped", Some("escaped")),
+        ("https://example.com/dir%2F..", None),
+        ("https://example.com/dir%2F", None),
+        ("https://example.com/file%00.txt", None),
+    ] {
+        assert_eq!(filename_from_url(url).as_deref(), name, "{url}");
+    }
+}
+
+#[test]
 fn test_filename_from_url_query_params() {
     assert_eq!(
         filename_from_url("https://example.com/file.txt?version=1"),

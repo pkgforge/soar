@@ -195,9 +195,10 @@ impl OciLayer {
     }
 }
 
-/// Resolves an untrusted OCI layer title into a path confined to `output_dir`.
+/// Resolves an untrusted OCI layer title or package name into a path confined
+/// to `output_dir`.
 ///
-/// Only the final path component of the title is used, so titles such as
+/// Only the final path component is used, so titles such as
 /// `../../etc/passwd`, `/etc/passwd`, or `..` cannot escape `output_dir`.
 fn safe_layer_path(output_dir: &Path, title: &str) -> Result<PathBuf, DownloadError> {
     let name = Path::new(title).file_name().ok_or_else(|| {
@@ -1037,14 +1038,15 @@ impl OciDownload {
             .unwrap_or(&self.reference.tag);
 
         let output = match self.output.as_deref() {
-            Some(dir) if matches!(self.policy, OutputPolicy::InstallCache) => {
+            Some(dir)
+                if matches!(self.policy, OutputPolicy::InstallCache)
+                    || dir.ends_with('/')
+                    || Path::new(dir).is_dir() =>
+            {
                 safe_layer_path(Path::new(dir), filename)?
             }
-            Some(dir) if dir.ends_with('/') || Path::new(dir).is_dir() => {
-                Path::new(dir).join(filename)
-            }
             Some(path) => PathBuf::from(path),
-            None => PathBuf::from(filename),
+            None => safe_layer_path(Path::new(""), filename)?,
         };
 
         let url = registry_url(

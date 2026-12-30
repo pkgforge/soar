@@ -1286,6 +1286,27 @@ fn a_blob_lands_in_an_output_directory_under_the_package_name() {
     assert_eq!(std::fs::read(&paths[0]).unwrap(), bytes);
 }
 
+#[test]
+fn a_blob_whose_package_names_a_parent_directory_is_refused() {
+    let digest = format!("sha256:{}", sha256_hex(b"blob"));
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+    std::fs::create_dir(&output).unwrap();
+    let blob = OciDownload::new(format!("127.0.0.1:9/a/..@{digest}").as_str());
+
+    for blob in [
+        blob.clone(),
+        blob.clone().output(output.to_string_lossy()),
+        blob.output(format!("{}/", output.display())),
+    ] {
+        let result = blob.overwrite(OverwriteMode::Force).execute();
+        assert!(
+            matches!(result, Err(DownloadError::UnsafeLayerPath { .. })),
+            "{result:?}"
+        );
+    }
+}
+
 fn check_preserved_blob(mode: OverwriteMode, local: &[u8]) {
     let remote = b"blob";
     let digest = format!("sha256:{}", sha256_hex(remote));
