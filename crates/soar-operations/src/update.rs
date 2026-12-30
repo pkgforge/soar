@@ -801,6 +801,7 @@ fn resolve_local_update(
         desktop_integration: resolved.desktop_integration,
         arch_check: resolved.arch_check,
         skip_arch_check: false,
+        no_verify: resolved.skips_verify(),
     };
 
     Ok(Some(UpdateInfo {
@@ -1254,13 +1255,16 @@ pub async fn perform_update(
         .into_iter()
         .map(|mut u| {
             u.target.keep_others |= keep_old;
-            if u.declared
-                && let Some(check) = resolved_packages
-                    .iter()
-                    .filter(|r| declares(r, &u.target.package))
-                    .find_map(|r| r.arch_check)
-            {
-                u.target.arch_check = Some(check);
+            if u.declared {
+                let declarations = || {
+                    resolved_packages
+                        .iter()
+                        .filter(|r| declares(r, &u.target.package))
+                };
+                let arch_check = declarations().find_map(|r| r.arch_check);
+                let no_verify = declarations().any(|r| r.skips_verify());
+                u.target.arch_check = arch_check.or(u.target.arch_check);
+                u.target.no_verify |= no_verify;
             }
             u.target
         })

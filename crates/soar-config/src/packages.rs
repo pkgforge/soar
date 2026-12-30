@@ -351,6 +351,11 @@ pub struct PackageOptions {
     /// an emulator.
     pub arch_check: Option<bool>,
 
+    /// Whether soar checks the download against its checksum. `false`
+    /// installs whatever is served, for a package whose upstream replaces
+    /// its files in place.
+    pub verify: Option<bool>,
+
     /// Custom architecture name mapping.
     /// Maps standard architecture names (e.g., "x86_64", "aarch64") to custom values
     /// used by the package source (e.g., "amd64", "arm64", "x64").
@@ -426,6 +431,9 @@ pub struct ResolvedPackage {
     /// not run. `None` when the declaration does not say, which keeps the
     /// check.
     pub arch_check: Option<bool>,
+    /// Whether soar checks the download against its checksum. `None` when
+    /// the declaration does not say, which keeps the check.
+    pub verify: Option<bool>,
     /// What the lock file records for this package, when its declaration
     /// names no version.
     pub locked: Option<Locked>,
@@ -482,6 +490,7 @@ impl PackageSpec {
                     system: defaults.and_then(|d| d.system).unwrap_or(false),
                     arch_map: None,
                     arch_check: None,
+                    verify: None,
                     locked: None,
                     declared: None,
                     recipe: None,
@@ -546,6 +555,7 @@ impl PackageSpec {
                         .unwrap_or(false),
                     arch_map: opts.arch_map.clone(),
                     arch_check: opts.arch_check,
+                    verify: opts.verify,
                     locked: None,
                     declared: None,
                     recipe: None,
@@ -578,6 +588,11 @@ impl PackageSpec {
 }
 
 impl ResolvedPackage {
+    /// Whether the declaration turns off the checksum check.
+    pub fn skips_verify(&self) -> bool {
+        self.verify == Some(false)
+    }
+
     /// Whether this package installs from a forge release rather than a
     /// registry or a fixed URL.
     pub fn has_forge_source(&self) -> bool {

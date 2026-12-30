@@ -128,6 +128,7 @@ portable = { home = "~/.pkg", config = "~/.pkg/config" }
 | `binary_only` | Boolean | Only extract binaries, skip other files |
 | `desktop_integration` | Boolean | `false` installs the package without a desktop entry or icon, for an app that adds its own. `soar apply` uses it when it installs or updates the package, and later updates keep it |
 | `arch_check` | Boolean | `false` installs a package built for a machine this system does not run, for a system that runs it through an emulator. `true` checks it again after an install without the check. Unset keeps the setting of the installed package (default: checked) |
+| `verify` | Boolean | `false` installs the download without checking its checksum, for a package whose upstream replaces its files in place (see [Packages Without Verification](#packages-without-verification)) |
 | `binaries` | Array | Map multiple binaries to custom names (see [Binary Mappings](#binary-mappings)) |
 | `install_patterns` | Array | **Deprecated.** Only the OCI download path applies these; the declarative format does not use them |
 | `portable` | Object | Configure portable directories (see [Portable](#portable)) |
@@ -909,6 +910,27 @@ AppImage that updated itself, stays as it is while its declaration does not
 change. Soar shows a warning for it. See
 [Modified Packages](./health.md#modified-packages).
 
+### Packages Without Verification
+
+Some projects replace the files of a release in place, such as a nightly build
+that keeps one URL. The published checksum is then out of date, and soar
+refuses the download. Set `verify = false` to install that package anyway:
+
+```stav
+package some-nightly {
+  verify = false
+}
+```
+
+`soar apply`, and `soar update` for the declared package, then skip the checksum
+of this package and still check every other one. The setting also covers the
+checksum in the lock file, so two machines can install different builds of the
+same version. Soar records the checksum of the build it installed.
+
+Without the check, only the connection to the server protects the download.
+Remove the setting once the published checksum is right again. A recipe has no
+such setting, because it names its own checksums.
+
 ### Apply Options
 
 | Option | Flag | Description |
@@ -917,7 +939,7 @@ change. Soar shows a warning for it. See
 | Dry run | `--dry-run` | Show what would be done without making changes |
 | Yes | `--yes` | Auto-confirm all prompts |
 | Config | `--packages <path>` | Read the packages from another file |
-| No verify | `--no-verify` | Skip checksum verification (security risk) |
+| No verify | `--no-verify` | Skip checksum verification for every package (security risk). To skip it for one, set `verify = false` in its block |
 | Only system | `--only-system` | With `--system`, apply only the packages marked `system = true`. `soar apply` passes this to the privileged pass itself |
 
 ### Pruning Unlisted Packages
