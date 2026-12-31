@@ -1,0 +1,106 @@
+# A copy of the manifest schema aeris reads, from
+# https://github.com/pkgforge/aeris/blob/main/src/adapters/command/manifest.stav
+# The tests check the manifest soar prints against it.
+
+## How an operation's output is read.
+type Read =
+  ## Shown as it comes and not read, for an operation that changes things.
+  | text
+  ## One record for each line `pattern` matches. The names of its captures
+  ## are the fields, so `(?P<name>\S+)` fills `name`. `skip` drops that many
+  ## lines first.
+  | lines(pattern: Str, skip: Int where 0.. = 0, allow_empty: Bool = false)
+  ## One JSON document. `select` picks the records, as `$.items[*]`, and
+  ## `fields` maps each field aeris knows to the key the manager uses.
+  | json(select: Option<Str>, fields: Map<Str, Str> = {}, allow_empty: Bool = false)
+  ## One JSON object a line, written as the work happens. `progress` names
+  ## the keys of a progress event: `event`, `stage`, `current`, `total` and
+  ## `message`.
+  | ndjson(fields: Map<Str, Str> = {}, progress: Map<Str, Str> = {})
+  ## A name and a value to a line, about one package.
+  | keyvalue(separator: Str = ":", fields: Map<Str, Str> = {})
+
+## One more thing the manager reports about a package, shown as given.
+struct Extra {
+  label: Str
+  field: Str
+}
+
+struct Op {
+  args:     List<Str> where nonEmpty
+  read:     Read = text
+  ## The rest of what an `info` operation reports, in the order shown.
+  extra:    List<Extra> = []
+  ## Runs on a terminal, for a manager that gives up without one or stops to
+  ## ask a question.
+  terminal: Bool = false
+  ## Asks for privilege for this operation alone. Left out, the scope decides.
+  elevate:  Option<Bool>
+  ## A line holding this means nothing was found, for a manager that fails
+  ## a search that matches nothing. The operation then answers with no
+  ## records, whatever its exit status says.
+  nothing_found: Option<Str>
+}
+
+## The control a setting is edited with.
+type SettingKind = text | toggle | number | select(options: List<Str>) | path_list
+
+## A setting, read and changed through the `get_config`, `set_config` and
+## `unset_config` operations.
+struct Setting {
+  key:         Str
+  label:       Str
+  kind:        SettingKind
+  description: Option<Str>
+  section:     Option<Str>
+  default:     Option<Data>
+}
+
+struct Detect {
+  ## The binary whose presence makes the manager usable.
+  command:     Str where nonEmpty
+  ## The arguments that print its version.
+  version:     List<Str> = []
+  min_version: Option<Str>
+}
+
+## How the manager acts for everyone rather than for the person running it.
+struct SystemMode {
+  ## Another binary, for a manager that ships one for each scope.
+  command: Option<Str>
+  args:    List<Str> = []
+  elevate: Bool = false
+}
+
+## How the manager is told to act for the person running it alone.
+struct UserMode {
+  args: List<Str> = []
+}
+
+struct Manifest {
+  schema_version:  Int
+  ## Left out, the id is the file name or the label in a registry.
+  id:              Option<Str>
+  name:            Str where nonEmpty
+  ## The revision of this manifest, which a registry raises with each fix.
+  revision:        Int where 1.. = 1
+  description:     Str = ""
+  homepage:        Option<Str>
+  icon:            Option<Str>
+  detect:          Detect
+  ## How a package is named to the manager, most specific first.
+  selector:        List<Str> = []
+  ## Where a package's icon is on disk, most specific first. Each fills its
+  ## `{field}`s from the listed record and `{arch}` with this machine's
+  ## architecture, and the first that names a file is used.
+  package_icon:    List<Str> = []
+  ## Cleans colour out of the output before it is read.
+  strip_ansi:      Bool = false
+  ## A line that means the manager failed, whatever its exit status says.
+  failure_pattern: Option<Str>
+  system:          Option<SystemMode>
+  user:            Option<UserMode>
+  system_only:     Bool = false
+  config:          List<Setting> = []
+  ops:             Map<Str, Op> = {} block op
+}
