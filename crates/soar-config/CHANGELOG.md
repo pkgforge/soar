@@ -1,4 +1,14 @@
 
+## [0.17.0](https://github.com/pkgforge/soar/compare/soar-config-v0.16.0...soar-config-v0.17.0) - 2027-01-01
+
+### ⛰️  Features
+
+- *(apply)* Add a per-package verify option ([#295](https://github.com/pkgforge/soar/pull/295)) - ([7aa5585](https://github.com/pkgforge/soar/commit/7aa55855bc76750b15b1cf09240feb9647b61721))
+
+### ⚙️ Miscellaneous Tasks
+
+- Upgrade stav to 0.8 - ([5e61782](https://github.com/pkgforge/soar/commit/5e61782b505858d9a10b7becd48b2125ad797246))
+
 ## [0.16.0](https://github.com/pkgforge/soar/compare/soar-config-v0.15.0...soar-config-v0.16.0) - 2026-12-21
 
 ### ⛰️  Features

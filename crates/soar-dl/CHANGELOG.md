@@ -1,4 +1,11 @@
 
+## [0.14.2](https://github.com/pkgforge/soar/compare/soar-dl-v0.14.1...soar-dl-v0.14.2) - 2027-01-01
+
+### 🐛 Bug Fixes
+
+- *(dl)* Keep downloads inside their directory ([#298](https://github.com/pkgforge/soar/pull/298)) - ([07247d2](https://github.com/pkgforge/soar/commit/07247d25e57371f811ad25ee3b8ba57d2a094490))
+- *(recipe)* Re-pin files replaced under the same version ([#297](https://github.com/pkgforge/soar/pull/297)) - ([4489be3](https://github.com/pkgforge/soar/commit/4489be3fcbf9698bcb534e7087e49fd2dd6b822a))
+
 ## [0.14.1](https://github.com/pkgforge/soar/compare/soar-dl-v0.14.0...soar-dl-v0.14.1) - 2026-12-21
 
 ### ⛰️  Features

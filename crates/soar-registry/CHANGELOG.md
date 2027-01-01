@@ -1,4 +1,10 @@
 
+## [0.8.1](https://github.com/pkgforge/soar/compare/soar-registry-v0.8.0...soar-registry-v0.8.1) - 2027-01-01
+
+### ⚙️ Miscellaneous Tasks
+
+- Updated the following local packages: soar-utils, soar-dl, soar-config - ([0000000](https://github.com/pkgforge/soar/commit/0000000))
+
 ## [0.8.0](https://github.com/pkgforge/soar/compare/soar-registry-v0.7.1...soar-registry-v0.8.0) - 2026-12-21
 
 ### ⛰️  Features

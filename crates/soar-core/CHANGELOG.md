@@ -1,4 +1,10 @@
 
+## [0.20.0](https://github.com/pkgforge/soar/compare/soar-core-v0.19.0...soar-core-v0.20.0) - 2027-01-01
+
+### ⛰️  Features
+
+- *(apply)* Add a per-package verify option ([#295](https://github.com/pkgforge/soar/pull/295)) - ([7aa5585](https://github.com/pkgforge/soar/commit/7aa55855bc76750b15b1cf09240feb9647b61721))
+
 ## [0.19.0](https://github.com/pkgforge/soar/compare/soar-core-v0.18.2...soar-core-v0.19.0) - 2026-12-21
 
 ### ⛰️  Features

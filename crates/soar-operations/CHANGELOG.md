@@ -1,4 +1,10 @@
 
+## [0.8.1](https://github.com/pkgforge/soar/compare/soar-operations-v0.8.0...soar-operations-v0.8.1) - 2027-01-01
+
+### ⛰️  Features
+
+- *(apply)* Add a per-package verify option ([#295](https://github.com/pkgforge/soar/pull/295)) - ([7aa5585](https://github.com/pkgforge/soar/commit/7aa55855bc76750b15b1cf09240feb9647b61721))
+
 ## [0.8.0](https://github.com/pkgforge/soar/compare/soar-operations-v0.7.2...soar-operations-v0.8.0) - 2026-12-21
 
 ### ⛰️  Features
