@@ -1,4 +1,24 @@
 
+## [0.15.1](https://github.com/pkgforge/soar/compare/v0.15.0...v0.15.1) - 2027-01-01
+
+### ⛰️  Features
+
+- *(apply)* Add a per-package verify option ([#295](https://github.com/pkgforge/soar/pull/295)) - ([7aa5585](https://github.com/pkgforge/soar/commit/7aa55855bc76750b15b1cf09240feb9647b61721))
+- *(plugin)* Print the aeris manifest in stav - ([e9818fc](https://github.com/pkgforge/soar/commit/e9818fccd6a7ab916d15a5825d3e39419a0d0ea1))
+
+### 🐛 Bug Fixes
+
+- *(dl)* Keep downloads inside their directory ([#298](https://github.com/pkgforge/soar/pull/298)) - ([07247d2](https://github.com/pkgforge/soar/commit/07247d25e57371f811ad25ee3b8ba57d2a094490))
+- *(recipe)* Re-pin files replaced under the same version ([#297](https://github.com/pkgforge/soar/pull/297)) - ([4489be3](https://github.com/pkgforge/soar/commit/4489be3fcbf9698bcb534e7087e49fd2dd6b822a))
+
+### 🧪 Testing
+
+- Fuzz the parsers that read untrusted input ([#299](https://github.com/pkgforge/soar/pull/299)) - ([1f38bc0](https://github.com/pkgforge/soar/commit/1f38bc0e4775a4b21528567267f74bfe10d33729))
+
+### ⚙️ Miscellaneous Tasks
+
+- Upgrade stav to 0.8 - ([5e61782](https://github.com/pkgforge/soar/commit/5e61782b505858d9a10b7becd48b2125ad797246))
+
 ## [0.15.0](https://github.com/pkgforge/soar/compare/v0.14.2...v0.15.0) - 2026-12-21
 
 ### ⛰️  Features

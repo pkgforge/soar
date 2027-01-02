@@ -1,4 +1,10 @@
 
+## [0.6.2](https://github.com/pkgforge/soar/compare/soar-utils-v0.6.1...soar-utils-v0.6.2) - 2027-01-01
+
+### 🧪 Testing
+
+- Fuzz the parsers that read untrusted input ([#299](https://github.com/pkgforge/soar/pull/299)) - ([1f38bc0](https://github.com/pkgforge/soar/commit/1f38bc0e4775a4b21528567267f74bfe10d33729))
+
 ## [0.6.1](https://github.com/pkgforge/soar/compare/soar-utils-v0.6.0...soar-utils-v0.6.1) - 2026-12-21
 
 ### ⛰️  Features

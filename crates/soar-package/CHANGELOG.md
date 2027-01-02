@@ -1,4 +1,10 @@
 
+## [0.9.1](https://github.com/pkgforge/soar/compare/soar-package-v0.9.0...soar-package-v0.9.1) - 2027-01-01
+
+### ⚙️ Miscellaneous Tasks
+
+- Updated the following local packages: soar-utils, soar-config - ([0000000](https://github.com/pkgforge/soar/commit/0000000))
+
 ## [0.9.0](https://github.com/pkgforge/soar/compare/soar-package-v0.8.1...soar-package-v0.9.0) - 2026-12-21
 
 ### ⛰️  Features

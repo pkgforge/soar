@@ -1,4 +1,10 @@
 
+## [0.2.0](https://github.com/pkgforge/soar/compare/soar-recipe-v0.1.0...soar-recipe-v0.2.0) - 2027-01-01
+
+### 🐛 Bug Fixes
+
+- *(recipe)* Re-pin files replaced under the same version ([#297](https://github.com/pkgforge/soar/pull/297)) - ([4489be3](https://github.com/pkgforge/soar/commit/4489be3fcbf9698bcb534e7087e49fd2dd6b822a))
+
 ## [0.1.0] - 2026-12-21
 
 ### ⛰️  Features

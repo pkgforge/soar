@@ -1,6 +1,6 @@
 [package]
 name = "soar-recipe"
-version = "0.1.0"
+version = "0.2.0"
 description = "Package recipes for soar, written in stav"
 edition.workspace = true
 rust-version.workspace = true
